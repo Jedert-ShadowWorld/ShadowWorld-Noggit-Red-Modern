@@ -20,6 +20,8 @@
 #include <noggit/formats/adt/UidRepair.hpp>
 #include <noggit/formats/adt/UidRepairGeometry.hpp>
 #include <noggit/formats/adt/ShadowlandsADTCodec.hpp>
+#include <noggit/formats/adt/RetailResourceSave.hpp>
+#include <noggit/formats/adt/SplitAdtSaveTransaction.hpp>
 #include <noggit/ui/UidRepairReview.hpp>
 #include <QApplication>
 #include <QOpenGLContext>
@@ -38,9 +40,24 @@
 #include <QFileInfo>
 
 #include <forward_list>
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <sstream>
+
+namespace
+{
+  std::optional<QByteArray> readLooseWdt(QString const& path)
+  {
+    QFile file(path);
+    if (!file.exists()) return std::nullopt;
+    if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot read the saved Retail WDT");
+    auto bytes = file.readAll();
+    if (file.error() != QFile::NoError) throw std::runtime_error("Cannot read the saved Retail WDT");
+    return bytes;
+  }
+}
 
 MapIndex::TileRange<false> MapIndex::loaded_tiles()
 {
@@ -91,6 +108,7 @@ MapIndex::MapIndex (const std::string &pBasename, int map_id, World* world,
   , _world (world)
   , _context(context)
 {
+  Noggit::Formats::ADT::ShadowlandsADTCodec::recoverPendingSaves();
 
   QSettings settings;
   _unload_interval = settings.value("unload_interval", 30).toInt();
@@ -122,7 +140,8 @@ MapIndex::MapIndex (const std::string &pBasename, int map_id, World* world,
   std::stringstream filename;
   filename << "World\\Maps\\" << basename << "\\" << basename << ".wdt";
 
-  BlizzardArchive::ClientFile theFile(filename.str(), Noggit::Application::NoggitApplication::instance()->clientData());
+  auto* const client = Noggit::Application::NoggitApplication::instance()->clientData();
+  BlizzardArchive::ClientFile theFile(filename.str(), client);
 
   uint32_t fourcc;
   uint32_t size;
@@ -145,13 +164,20 @@ MapIndex::MapIndex (const std::string &pBasename, int map_id, World* world,
 
   assert(fourcc == 'MPHD');
 
-  theFile.read(&mphd, sizeof(MPHD));
+  auto const headerBytes = theFile.read(&mphd, sizeof(MPHD));
+  if (client->version() == BlizzardArchive::ClientVersion::RETAIL
+      && fourcc == 'MPHD' && size == sizeof(MPHD) && headerBytes == sizeof(MPHD))
+  {
+    // The second word of Retail MPHD references the map's _lgt.wdt.
+    _retail_map_light_fdid = mphd.something;
+    _retail_mphd = true;
+  }
 
   mHasAGlobalWMO = mphd.flags & FLAG_GLOBAL_OBJECT;
   mBigAlpha = mphd.flags & FLAG_BIG_ALPHA;
   _sort_models_by_size_class = mphd.flags & FLAG_DOODADS_SORT;
 
-  if (!(mphd.flags & FLAG_SHADING))
+  if (client->version() != BlizzardArchive::ClientVersion::RETAIL && !(mphd.flags & FLAG_SHADING))
   {
     mphd.flags |= FLAG_SHADING;
     changed = true;
@@ -185,7 +211,7 @@ MapIndex::MapIndex (const std::string &pBasename, int map_id, World* world,
 
       mTiles[j][i].onDisc = Noggit::Application::NoggitApplication::instance()->clientData()->existsOnDisk(adt_filename.str());
 
-			if (mTiles[j][i].onDisc)
+			if (mTiles[j][i].onDisc && client->version() != BlizzardArchive::ClientVersion::RETAIL)
 			{
 				mTiles[j][i].flags |= 1;
 				changed = true;
@@ -305,6 +331,22 @@ bool MapIndex::saveall (World* world, derived_save_policy derived)
   return success;
 }
 
+std::vector<char> MapIndex::serializeRetailWdt()
+{
+  if (mHasAGlobalWMO || _needs_wdt_creation)
+    throw std::runtime_error("Retail WDT creation/global WMO rewriting is unsupported; existing file was preserved");
+  auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
+  BlizzardArchive::ClientFile source("world/maps/" + basename + "/" + basename + ".wdt", client);
+  std::vector<std::uint32_t> tiles;
+  tiles.reserve(4096);
+  for (int z = 0; z < 64; ++z)
+    for (int x = 0; x < 64; ++x) tiles.push_back(mTiles[z][x].flags);
+  auto const flags = (mphd.flags & FLAG_SHADING) | (mBigAlpha ? FLAG_BIG_ALPHA : 0)
+    | (_sort_models_by_size_class ? FLAG_DOODADS_SORT : 0);
+  return Noggit::Formats::RetailWorldTables::updateWdt(
+    {source.getBuffer(), source.getBuffer() + source.getSize()}, flags, tiles);
+}
+
 void MapIndex::save()
 {
   std::stringstream filename;
@@ -313,22 +355,14 @@ void MapIndex::save()
   if (auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
       client->version() == BlizzardArchive::ClientVersion::RETAIL)
   {
-    if (mHasAGlobalWMO || _needs_wdt_creation)
-      throw std::runtime_error("Retail WDT creation/global WMO rewriting is unsupported; existing file was preserved");
-    BlizzardArchive::ClientFile source(filename.str(), client);
-    std::vector<std::uint32_t> tiles;
-    tiles.reserve(4096);
-    for (int y = 0; y < 64; ++y)
-      for (int x = 0; x < 64; ++x) tiles.push_back(mTiles[y][x].flags);
-    auto flags = FLAG_SHADING | (mBigAlpha ? FLAG_BIG_ALPHA : 0)
-      | (_sort_models_by_size_class ? FLAG_DOODADS_SORT : 0);
-    auto bytes = Noggit::Formats::RetailWorldTables::updateWdt(
-      {source.getBuffer(), source.getBuffer() + source.getSize()}, flags, tiles);
-    auto path = QString::fromStdString(client->getDiskPath(filename.str()));
-    if (!QDir().mkpath(QFileInfo(path).absolutePath())) throw std::runtime_error("Cannot create WDT directory");
-    QSaveFile output(path);
-    if (!output.open(QIODevice::WriteOnly) || output.write(bytes.data(), bytes.size()) != qint64(bytes.size()) || !output.commit())
-      throw std::runtime_error("Cannot atomically save Retail WDT");
+    using namespace Noggit::Formats::ADT;
+    auto const path = QString::fromStdString("world/maps/" + basename + "/" + basename + ".wdt");
+    auto const project = QString::fromStdString(Noggit::Project::CurrentProject::get()->ProjectPath);
+    auto const previous = readLooseWdt(QDir(project).filePath(path));
+    auto const bytes = serializeRetailWdt();
+    SplitAdtSave::SharedPart const wdt{{path, QByteArray(bytes.data(), static_cast<int>(bytes.size()))}, previous};
+    RetailResourceSave::saveGroup(project, {},
+      [](QString const& line) { Log << line.toStdString() << std::endl; }, wdt);
     changed = false;
     return;
   }
@@ -453,16 +487,47 @@ void MapIndex::update_model_tile(const TileIndex& tile, model_update type, Scene
     return;
 
   adt->wait_until_loaded();
-  adt->changed = true;
+  if (adt->loading_failed())
+    return;
 
-  if (type == model_update::add)
+  bool modified = true;
+  if (type == model_update::add || type == model_update::reattach)
+    modified = adt->add_model(instance) || type == model_update::add;
+  else if (type == model_update::remove)
+    modified = adt->remove_model(instance);
+  if (modified)
+    markObjectTileChanged(*adt, instance->uid);
+}
+
+void MapIndex::markObjectTileChanged(MapTile& tile, std::uint32_t uid)
+{
+  std::lock_guard const lock(_object_changes_mutex);
+  auto& associated = _object_changed_tiles[uid];
+  std::erase_if(associated, [this](TileIndex const& index) { return !has_unsaved_changes(index); });
+  tile.changed = true;
+  associated.insert(tile.index);
+}
+
+std::vector<TileIndex> MapIndex::relatedDirtyTiles(std::vector<TileIndex> const& requested)
+{
+  std::set<TileIndex> closure(requested.begin(), requested.end());
+  std::lock_guard const lock(_object_changes_mutex);
+  bool expanded;
+  do
   {
-    adt->add_model(instance);
+    auto const size = closure.size();
+    for (auto const& [uid, associated] : _object_changed_tiles)
+    {
+      if (std::any_of(associated.begin(), associated.end(),
+          [&](TileIndex const& tile) { return closure.contains(tile) && has_unsaved_changes(tile); }))
+        for (auto const& tile : associated)
+          if (has_unsaved_changes(tile))
+            closure.insert(tile);
+    }
+    expanded = closure.size() != size;
   }
-  else if(type == model_update::remove)
-  {
-    adt->remove_model(instance);
-  }
+  while (expanded);
+  return {closure.begin(), closure.end()};
 }
 
 void MapIndex::setChanged(const TileIndex& tile)
@@ -547,7 +612,7 @@ void MapIndex::reloadTile(const TileIndex& tile)
 {
   if (tileLoaded(tile))
   {
-    mTiles[tile.z][tile.x].tile.reset();
+    unloadTile(tile);
     loadTile(tile, true);
   }
 }
@@ -640,6 +705,86 @@ bool MapIndex::saveTile(const TileIndex& tile, World* world, bool save_unloaded,
     return true;
 	}
   return false;
+}
+
+void MapIndex::saveTileGroup(std::vector<TileIndex> const& tiles, World* world,
+                             std::vector<std::string>& files)
+{
+  using namespace Noggit::Formats::ADT;
+  world->wait_for_all_tile_updates();
+  if (tiles.empty())
+  {
+    if (hasUnsavedMapDefinition()) save();
+    return;
+  }
+  if (relatedDirtyTiles(tiles).size() != tiles.size())
+    throw std::runtime_error("The object dependency list changed. Review the affected tiles and retry.");
+
+  for (auto const& index : tiles)
+  {
+    if (!tileLoaded(index) || getTile(index)->loading_failed())
+      throw std::runtime_error("Tile " + std::to_string(index.x) + "_" + std::to_string(index.z)
+                               + " is unavailable for saving.");
+    getTile(index)->validateRetailObjectReferences(world);
+  }
+
+  std::vector<SplitAdtSave::TileParts> staged;
+  staged.reserve(tiles.size());
+  auto const& project = Noggit::Project::CurrentProject::get()->ProjectPath;
+  {
+    Noggit::DerivedMapState::Writer writer(project, basename);
+    RetailResourceSave::MaterialSession materialSession;
+    for (auto const& index : tiles)
+    {
+      auto* tile = getTile(index);
+      if (!tile->saveTile(world, derived_save_policy::defer, &staged.emplace_back()))
+        throw std::runtime_error("Cannot serialize tile " + std::to_string(index.x)
+                                 + "_" + std::to_string(index.z) + ". See the editor log.");
+    }
+
+    auto const wdt = QString::fromStdString("world/maps/" + basename + "/" + basename + ".wdt");
+    auto const previous = readLooseWdt(QDir(QString::fromStdString(project)).filePath(wdt));
+    std::optional<SplitAdtSave::SharedPart> wdtUpdate;
+    if (hasUnsavedMapDefinition() || !previous)
+    {
+      std::vector<char> bytes;
+      if (hasUnsavedMapDefinition()) bytes = serializeRetailWdt();
+      else
+      {
+        BlizzardArchive::ClientFile source(wdt.toStdString(), Noggit::Application::NoggitApplication::instance()->clientData());
+        bytes.assign(source.getBuffer(), source.getBuffer() + source.getSize());
+      }
+      wdtUpdate = SplitAdtSave::SharedPart{{wdt, QByteArray(bytes.data(), static_cast<int>(bytes.size()))}, previous};
+    }
+
+    auto const written = RetailResourceSave::saveGroup(QString::fromStdString(project), staged,
+      [](QString const& line) { Log << line.toStdString() << std::endl; }, wdtUpdate, [&] {
+        // Checkpoint pending work before committing inputs so it survives an interrupted save.
+        writer.mark(tiles);
+        if (uid_storage::getMaxUID(_map_id) < highestGUID)
+        {
+          saveMaxUID();
+          files.emplace_back("uid.ini");
+        }
+      });
+    for (auto const& path : written)
+      files.push_back(path.toStdString());
+  }
+  changed = false;
+  MapTile::commitRetailObjectSources(world, tiles);
+
+  for (auto const& index : tiles)
+  {
+    auto* tile = getTile(index);
+    tile->finishRetailSave(world, false);
+    world->horizon.update_horizon_tile(tile);
+    tile->changed = false;
+  }
+  std::lock_guard const lock(_object_changes_mutex);
+  std::erase_if(_object_changed_tiles, [this](auto const& entry) {
+    return std::none_of(entry.second.begin(), entry.second.end(),
+      [this](TileIndex const& index) { return has_unsaved_changes(index); });
+  });
 }
 
 bool MapIndex::saveChanged (World* world, bool save_unloaded, derived_save_policy derived)
@@ -1391,6 +1536,18 @@ uid_fix_status MapIndex::reviewAndFixUIDs(World* world, bool projectOnly)
           if (updates.count(name) && !originals.at(name).existed)
           { dependencies.emplace_back(tile.x, tile.z); break; }
   auto const projectPath = project.toStdString();
+  // The review above is read-only. Hold the writer from validation through
+  // publication and any rollback so a terrain rebuild cannot consume old OBJ1s.
+  std::optional<Noggit::DerivedMapState::Writer> terrainWriter;
+  try
+  {
+    terrainWriter.emplace(projectPath, basename);
+  }
+  catch (std::exception const& error)
+  {
+    LogError << "[UID repair] Cannot start: " << error.what() << std::endl;
+    return uid_fix_status::failed;
+  }
   try
   {
     // Dependencies are recorded before any OBJ file is written.
@@ -1400,8 +1557,7 @@ uid_fix_status MapIndex::reviewAndFixUIDs(World* world, bool projectOnly)
         Noggit::DerivedMapState::ObjectDependency);
       std::erase_if(dependencies, [&](TileIndex const& tile)
         { return std::find(flagged.begin(), flagged.end(), tile) != flagged.end(); });
-      Noggit::DerivedMapState::mark(projectPath, basename, dependencies,
-        Noggit::DerivedMapState::ObjectDependency);
+      terrainWriter->mark(dependencies, Noggit::DerivedMapState::ObjectDependency);
     }
     for(auto const& [name,asset]:assetStates)
     {
@@ -1435,8 +1591,7 @@ uid_fix_status MapIndex::reviewAndFixUIDs(World* world, bool projectOnly)
     std::vector<TileIndex> pendingObjectLod;
     for (auto const& coordinates : plan.changedObjectLodTiles)
       pendingObjectLod.emplace_back(coordinates[0], coordinates[1]);
-    Noggit::DerivedMapState::mark(projectPath, basename, pendingObjectLod,
-      Noggit::DerivedMapState::Lod);
+    terrainWriter->mark(pendingObjectLod, Noggit::DerivedMapState::Lod);
     _uid_fix_all_in_progress=true;
     for(int z=0;z<64;++z)for(int x=0;x<64;++x)if(mTiles[z][x].tile)
     {mTiles[z][x].tile->wait_until_loaded();unloadTile(mTiles[z][x].tile->index);}

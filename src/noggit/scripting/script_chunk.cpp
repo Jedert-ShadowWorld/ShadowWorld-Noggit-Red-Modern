@@ -204,7 +204,9 @@ namespace Noggit
     void register_chunk(script_context * state)
     {
       state->set_function("get_chunk", [state](glm::vec3 const& pos) {
-        return chunk(state,state->tool()->get_view()->_world->getChunkAt(pos));
+        auto* loaded = state->tool()->get_view()->_world->getChunkAt(pos);
+        if (!loaded) throw script_exception("get_chunk", "No loaded chunk at the requested position.");
+        return chunk(state, loaded);
       });
 
       state->new_usertype<chunk>("chunk"

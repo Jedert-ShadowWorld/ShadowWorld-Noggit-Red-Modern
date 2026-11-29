@@ -15,7 +15,8 @@ enum class model_update
 {
   add,
   remove,
-  none
+  none,
+  reattach
 };
 
 // Source saves can defer expensive Retail terrain outputs to the export queue.

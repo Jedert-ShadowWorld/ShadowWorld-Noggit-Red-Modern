@@ -97,6 +97,21 @@ without requiring maps to be converted back to WotLK. The workflow is:
 
 Version-specific readers and writers handle the differences between clients.
 
+### Startup and listfile updates
+
+The project folder setting identifies a collection, so opening the menu does
+not load a project from that folder. Automatic opening uses the explicit
+favorite-project preference. Client validation follows the selected project;
+Retail uses CASC and does not require a WotLK `realmlist.wtf`.
+
+Modern projects reuse an unchanged, recently checked listfile without a network
+request for six hours. Later checks use the release ETag before downloading a
+changed CSV. A failed check retains a usable local file and waits ten minutes
+before retrying; missing or changed files bypass this cache. MPQ clients use
+their archive file lists. Startup logs separately time the update check and
+client/archive initialization. CASC root names are hydrated once per opening,
+without an extra full CSV scan for diagnostics.
+
 ### Retail Models and Preview
 
 Retail model loading, layered materials, asynchronous texture readiness and
@@ -483,12 +498,15 @@ tested, and nobody has built distributable packages in years.
 
 # SUBMODULES
 
-To pull the latest version of submodules use the following command at
-the root directory.
+Initialize and update the submodules at the revisions recorded by the
+superproject. Run the following command at the root directory.
 
 ``` bash
-git submodule update --recursive --remote
+git submodule update --init --recursive
 ```
+
+Do not use `--remote` while local submodule patches are present: it moves each
+submodule to its newest upstream commit and would discard those local patches.
 
 # CODING GUIDELINES
 

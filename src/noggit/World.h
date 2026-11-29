@@ -9,6 +9,7 @@
 #include <noggit/world_tile_update_queue.hpp>
 #include <noggit/world_model_instances_storage.hpp>
 #include <noggit/ContextObject.hpp>
+#include <noggit/TextureManager.h>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -222,9 +223,14 @@ public:
   void flattenTerrain(glm::vec3 const& pos, float remain, float radius, int BrushType, flatten_mode const& mode, const glm::vec3& origin, math::degrees angle, math::degrees orientation);
   std::vector<std::pair<SceneObject*, float>> getObjectsGroundDistance(glm::vec3 const& pos, float radius, bool iter_wmos_, bool iter_m2s);
   void blurTerrain(glm::vec3 const& pos, float remain, float radius, int BrushType, flatten_mode const& mode);
-  bool paintTexture(glm::vec3 const& pos, Brush *brush, float strength, float pressure, scoped_blp_texture_reference texture);
-  bool stampTexture(glm::vec3 const& pos, Brush *brush, float strength, float pressure, scoped_blp_texture_reference texture, QImage* img, bool paint);
-  bool sprayTexture(glm::vec3 const& pos, Brush *brush, float strength, float pressure, float spraySize, float sprayPressure, scoped_blp_texture_reference texture);
+  bool paintTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure,
+                    scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited = {});
+  bool stampTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure,
+                    scoped_blp_texture_reference texture, QImage* img, bool paint,
+                    std::optional<texture_heightmapping_data> inherited = {});
+  bool sprayTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure, float spraySize,
+                    float sprayPressure, scoped_blp_texture_reference texture,
+                    std::optional<texture_heightmapping_data> inherited = {});
   bool replaceTexture(glm::vec3 const& pos, float radius, scoped_blp_texture_reference const& old_texture, scoped_blp_texture_reference new_texture, bool entire_chunk = false, bool entire_tile = false);
 
   void eraseTextures(glm::vec3 const& pos);
@@ -302,6 +308,7 @@ public:
       , Noggit::object_paste_params*
       , bool ignore_params
       , bool action
+      , std::shared_ptr<Noggit::Formats::ADT::RetailObjectTransfer::PlacementSource const> source = {}
   );
 
   WMOInstance* addWMOAndGetInstance ( BlizzardArchive::Listfile::FileKey const& file_key

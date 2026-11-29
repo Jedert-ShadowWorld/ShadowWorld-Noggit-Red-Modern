@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <noggit/formats/adt/RetailRootLayout.hpp>
 using Bytes=std::vector<std::uint8_t>;
 void check(bool b){if(!b)throw std::runtime_error("Retail root layout regression");}
@@ -18,6 +19,12 @@ int main()
   put(b,0,0x10000);put(b,20,0xaabbccdd);put(b,24,0x12345678);
   fixed=finalizeRetailRootLayout(b);
   check(read(fixed,20)==0xaabbccdd && read(fixed,24)==0x12345678);
+  auto extended=b;
+  add(extended,"MPTX",16);extended.back()=2;
+  add(extended,"MPTX",16);extended.back()=5;
+  auto saved=finalizeRetailRootLayout(extended);
+  check(std::equal(extended.end()-48,extended.end(),saved.end()-48));
+  check(finalizeRetailRootLayout(saved)==saved);
   b.pop_back();bool rejected=false;
   try{finalizeRetailRootLayout(b);}catch(std::runtime_error const&){rejected=true;}check(rejected);
 }

@@ -2,6 +2,9 @@
 
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
 #include <noggit/application/NoggitApplication.hpp>
+#include <noggit/ActionManager.hpp>
+#include <noggit/Camera.hpp>
+#include <noggit/MapTile.h>
 #include <noggit/MapView.h>
 #include <noggit/project/CurrentProject.hpp>
 #include <noggit/TabletManager.hpp>
@@ -9,14 +12,20 @@
 #include <noggit/ui/Checkbox.hpp>
 #include <noggit/ui/CurrentTexture.h>
 #include <noggit/ui/GroundEffectsTool.hpp>
+#include <noggit/ui/minimap_widget.hpp>
 #include <noggit/ui/texture_swapper.hpp>
+#include <noggit/ui/TexturingGUI.h>
 #include <noggit/ui/texturing_tool.hpp>
 #include <noggit/ui/tools/UiCommon/expanderwidget.h>
 #include <noggit/ui/tools/UiCommon/ExtendedSlider.hpp>
 #include <noggit/ui/tools/UiCommon/ImageMaskSelector.hpp>
 #include <noggit/World.h>
 
+#include <ClientData.hpp>
 #include <QClipboard>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QHeaderView>
 #include <QMessageBox>
 #include <QPainter>
 #include <QSettings>
@@ -29,6 +38,7 @@
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QTabWidget>
+#include <QtWidgets/QTableWidget>
 
 #define _USE_MATH_DEFINES
 #include <math.h>
@@ -218,6 +228,8 @@ namespace Noggit
 
       // Mists HeightMapping, only enable if modern feature setting is on
       bool modern_features = Noggit::Application::NoggitApplication::instance()->getConfiguration()->modern_features;
+      auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
+      bool const retail = client_data->version() == BlizzardArchive::ClientVersion::RETAIL;
 
       // Define UI elements regardless of modern_features being enabled because they're used later on as well.
       _heightmapping_group = new QGroupBox("Height Mapping", tool_widget);
@@ -240,7 +252,7 @@ namespace Noggit
 
           auto heightmapping_group_layout(new QFormLayout(_heightmapping_group));
 
-          heightmapping_scale_spin->setRange(0, 512);
+          heightmapping_scale_spin->setRange(0, retail ? 15 : 512);
           heightmapping_scale_spin->setSingleStep(1);
           heightmapping_scale_spin->setDecimals(0);
           heightmapping_scale_spin->setValue(0);
@@ -279,6 +291,13 @@ namespace Noggit
           heightmapping_btngroup_layout->addWidget(_heightmapping_copy_btn);
 
           heightmapping_group_layout->addRow(heightmapping_buttons_widget);
+
+          if (retail)
+          {
+              auto* transfer = new QPushButton(tr("Compare and transfer ADT settings"), _heightmapping_group);
+              heightmapping_group_layout->addRow(transfer);
+              connect(transfer, &QPushButton::clicked, this, &texturing_tool::transferAdtMaterials);
+          }
 
           tool_layout->addWidget(_heightmapping_group);
       }
@@ -478,20 +497,56 @@ namespace Noggit
 
       if (modern_features)
       {
+          auto* settings_source = new QLabel(_heightmapping_group);
+          static_cast<QFormLayout*>(_heightmapping_group->layout())->insertRow(0, settings_source);
           connect(_current_texture, &Noggit::Ui::current_texture::texture_updated
               , [=]()
               {
-                  auto proj = Noggit::Project::CurrentProject::get();
-                  auto foundTexture = proj->ExtraMapData.TextureHeightData_Global.find(_current_texture->filename());
-                  if (foundTexture != proj->ExtraMapData.TextureHeightData_Global.end())
-                  {
-                      heightmapping_scale_spin->setValue(foundTexture->second.uvScale);
-                      heightmapping_heightscale_spin->setValue(foundTexture->second.heightScale);
-                      heightmapping_heightoffset_spin->setValue(foundTexture->second.heightOffset);
-                  }
-
+                  auto const filename = _current_texture->filename();
+                  auto const selected = selected_texture::get();
+                  auto const sample = selected && (*selected)->file_key().filepath() == filename
+                    ? selected_texture::sampleHeightMapping(*selected) : std::nullopt;
+                  auto* world = _map_view->getWorld();
+                  auto* tile = world->mapIndex.getTile(TileIndex(_map_view->cursorPosition()));
+                  auto const id = client_data->listfile()->getFileDataID(filename);
+                  auto const settings = tile && retail ? tile->textureMaterialSettings()
+                    : std::map<std::uint32_t, texture_heightmapping_data>{};
+                  auto const found = settings.find(id);
+                  auto const data = sample ? *sample : found != settings.end() ? found->second
+                    : Noggit::Project::CurrentProject::get()->ExtraMapData.GetTextureHeightDataForADT(
+                        world->mapIndex._map_id, TileIndex(_map_view->cursorPosition()), filename);
+                  settings_source->setText(sample ? tr("Sampled material") : found != settings.end()
+                    ? tr("Cursor ADT") : tr("Project settings"));
+                  heightmapping_scale_spin->setValue(data.uvScale);
+                  heightmapping_heightscale_spin->setValue(data.heightScale);
+                  heightmapping_heightoffset_spin->setValue(data.heightOffset);
               }
           );
+
+          if (retail)
+              connect(_heightmapping_apply_adt_btn, &QPushButton::clicked, this, [=]
+              {
+                  auto* tile = _map_view->getWorld()->mapIndex.getTile(TileIndex(_map_view->cursorPosition()));
+                  auto const id = client_data->listfile()->getFileDataID(_current_texture->filename());
+                  if (!tile || !id || NOGGIT_CUR_ACTION)
+                      return;
+                  auto const sample = tile->textureMaterialSettings();
+                  auto const found = sample.find(id);
+                  if (found == sample.end())
+                      return;
+                  auto const& data = found->second;
+                  if (data.uvScale == textureHeightmappingData.uvScale &&
+                      data.heightScale == textureHeightmappingData.heightScale &&
+                      data.heightOffset == textureHeightmappingData.heightOffset)
+                      return;
+                  _map_view->makeCurrent();
+                  OpenGL::context::scoped_setter const scope(::gl, _map_view->context());
+                  NOGGIT_ACTION_MGR->beginAction(_map_view, ActionFlags::eCHUNKS_TEXTURE);
+                  tile->setTextureMaterialSettings(id, textureHeightmappingData, true, true, true);
+                  NOGGIT_ACTION_MGR->endAction();
+                  settings_source->setText(tr("Cursor ADT"));
+                  _map_view->update();
+              });
 
           connect(_heightmapping_copy_btn, &QPushButton::pressed
               , [=]()
@@ -532,6 +587,211 @@ namespace Noggit
         // _ground_effect_tool->delete_renderer();
         // delete _ground_effect_tool;
       unload();
+    }
+
+    void texturing_tool::transferAdtMaterials()
+    {
+      auto& index = _map_view->getWorld()->mapIndex;
+      TileIndex source(_map_view->cursorPosition());
+      if (!source.is_valid() || !index.hasTile(source))
+        source = TileIndex(_map_view->getCamera()->position);
+
+      QDialog dialog(this);
+      dialog.setWindowTitle(tr("Compare and transfer ADT settings"));
+      auto* layout = new QVBoxLayout(&dialog);
+      auto* status = new QLabel(&dialog);
+      status->setWordWrap(true);
+      layout->addWidget(status);
+      std::vector<char> selected(64 * 64);
+      auto* minimap = new minimap_widget(&dialog);
+      minimap->world(_map_view->getWorld());
+      minimap->use_selection(&selected);
+      minimap->setFixedSize(256, 256);
+      layout->addWidget(minimap, 0, Qt::AlignHCenter);
+
+      auto* fields = new QHBoxLayout;
+      auto* uv = new QCheckBox(tr("UV scale"), &dialog);
+      auto* height_scale = new QCheckBox(tr("Height scale"), &dialog);
+      auto* height_offset = new QCheckBox(tr("Height offset"), &dialog);
+      fields->addWidget(uv);
+      fields->addWidget(height_scale);
+      fields->addWidget(height_offset);
+      uv->setChecked(true);
+      layout->addLayout(fields);
+
+      auto* table = new QTableWidget(0, 5, &dialog);
+      table->setHorizontalHeaderLabels({tr("Transfer"), tr("ADT"), tr("Material"), tr("Source UV / height scale / offset"),
+                                        tr("Target UV / height scale / offset")});
+      table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+      table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+      table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+      layout->addWidget(table);
+      auto* buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Close, &dialog);
+      auto* compare = buttons->addButton(tr("Compare"), QDialogButtonBox::ActionRole);
+      auto* apply = buttons->button(QDialogButtonBox::Apply);
+      apply->setEnabled(false);
+      layout->addWidget(buttons);
+      connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+      struct Difference
+      {
+        TileIndex tile;
+        std::uint32_t id;
+        texture_heightmapping_data source;
+        texture_heightmapping_data target;
+      };
+      std::vector<Difference> differences;
+      auto const tile_name = [](TileIndex const& tile) {
+        return QStringLiteral("%1_%2").arg(tile.x).arg(tile.z);
+      };
+      auto const material_value = [](texture_heightmapping_data const& data) {
+        return QStringLiteral("%1 / %2 / %3").arg(data.uvScale).arg(data.heightScale).arg(data.heightOffset);
+      };
+      auto const update_status = [&] {
+        status->setText(tr("Source ADT %1. Double-click a source tile or click target tiles, then compare. "
+                           "Ctrl+click removes a target. Compare loads selected tiles as needed.").arg(tile_name(source)));
+      };
+      update_status();
+      auto const update_checks = [&] {
+        for (int row = 0; row < table->rowCount(); ++row)
+        {
+          auto* item = table->item(row, 0);
+          int const change_index = item->data(Qt::UserRole).toInt();
+          if (change_index < 0)
+            continue;
+          auto const& d = differences.at(change_index);
+          bool const differs = (uv->isChecked() && d.source.uvScale != d.target.uvScale)
+            || (height_scale->isChecked() && d.source.heightScale != d.target.heightScale)
+            || (height_offset->isChecked() && d.source.heightOffset != d.target.heightOffset);
+          item->setCheckState(differs ? Qt::Checked : Qt::Unchecked);
+        }
+      };
+      for (auto* field : {uv, height_scale, height_offset})
+        connect(field, &QCheckBox::toggled, &dialog, update_checks);
+
+      connect(minimap, &minimap_widget::tile_clicked, &dialog, [&] { apply->setEnabled(false); });
+      connect(minimap, &minimap_widget::reset_selection, &dialog, [&] { apply->setEnabled(false); });
+      connect(minimap, &minimap_widget::map_clicked, &dialog, [&](glm::vec3 const& point) {
+        source = TileIndex(point);
+        apply->setEnabled(false);
+        update_status();
+      });
+      connect(compare, &QPushButton::clicked, &dialog, [&] {
+        table->setRowCount(0);
+        differences.clear();
+        auto* src_tile = index.loadTile(source);
+        if (!src_tile || !src_tile->finishedLoading())
+        {
+          status->setText(tr("Source ADT %1 is not ready. Choose Compare again after loading.")
+                            .arg(tile_name(source)));
+          apply->setEnabled(false);
+          return;
+        }
+        auto const materials = src_tile->textureMaterialSettings();
+        auto* listfile = Noggit::Application::NoggitApplication::instance()->clientData()->listfile();
+        int unloaded = 0;
+        for (std::size_t x = 0; x < 64; ++x)
+          for (std::size_t z = 0; z < 64; ++z)
+          {
+            TileIndex target(x, z);
+            if (!selected[64 * x + z] || target == source)
+              continue;
+            auto* tile = index.loadTile(target);
+            if (!tile || !tile->finishedLoading())
+            {
+              ++unloaded;
+              continue;
+            }
+            auto const target_settings = tile->textureMaterialSettings();
+            for (auto const& [id, value] : materials)
+            {
+              int const row = table->rowCount();
+              table->insertRow(row);
+              auto* check = new QTableWidgetItem;
+              auto const found = target_settings.find(id);
+              check->setData(Qt::UserRole, -1);
+              check->setFlags(Qt::ItemIsEnabled);
+              if (found != target_settings.end())
+              {
+                check->setData(Qt::UserRole, static_cast<int>(differences.size()));
+                check->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+                differences.push_back({target, id, value, found->second});
+              }
+              table->setItem(row, 0, check);
+              table->setItem(row, 1, new QTableWidgetItem(tile_name(target)));
+              auto const path = QString::fromStdString(listfile->getPath(id));
+              auto* material = new QTableWidgetItem(path.section('/', -1) + QStringLiteral(" [%1]").arg(id));
+              material->setToolTip(path);
+              table->setItem(row, 2, material);
+              table->setItem(row, 3, new QTableWidgetItem(material_value(value)));
+              table->setItem(row, 4, new QTableWidgetItem(found == target_settings.end()
+                ? tr("Material missing") : material_value(found->second)));
+            }
+          }
+        update_checks();
+        status->setText(unloaded
+          ? tr("%1 target ADTs are not ready. Choose Compare again after loading.").arg(unloaded)
+          : tr("Source ADT %1. Compared %2 shared material entries.").arg(tile_name(source)).arg(differences.size()));
+        apply->setEnabled(!unloaded && !differences.empty());
+      });
+      connect(apply, &QPushButton::clicked, &dialog, [&] {
+        if (NOGGIT_CUR_ACTION || !(uv->isChecked() || height_scale->isChecked() || height_offset->isChecked()))
+          return;
+        auto const differs = [&](texture_heightmapping_data const& a, texture_heightmapping_data const& b) {
+          return (uv->isChecked() && a.uvScale != b.uvScale)
+            || (height_scale->isChecked() && a.heightScale != b.heightScale)
+            || (height_offset->isChecked() && a.heightOffset != b.heightOffset);
+        };
+        auto* src_tile = index.getTile(source);
+        if (!src_tile || !src_tile->finishedLoading())
+        {
+          status->setText(tr("The source ADT was unloaded. Choose Compare again."));
+          apply->setEnabled(false);
+          return;
+        }
+        auto const source_settings = src_tile->textureMaterialSettings();
+        std::map<TileIndex, std::map<std::uint32_t, texture_heightmapping_data>> live_targets;
+        std::vector<std::pair<MapTile*, Difference const*>> transfers;
+        for (int row = 0; row < table->rowCount(); ++row)
+        {
+          auto* check = table->item(row, 0);
+          if (check->checkState() != Qt::Checked || check->data(Qt::UserRole).toInt() < 0)
+            continue;
+          auto const& d = differences.at(check->data(Qt::UserRole).toInt());
+          auto* target = index.getTile(d.tile);
+          auto const source_value = source_settings.find(d.id);
+          if (target && !live_targets.contains(d.tile))
+            live_targets.emplace(d.tile, target->textureMaterialSettings());
+          auto const settings = live_targets.find(d.tile);
+          if (!target || settings == live_targets.end() || !settings->second.contains(d.id)
+              || source_value == source_settings.end() || differs(d.source, source_value->second)
+              || differs(d.target, settings->second.at(d.id)))
+          {
+            status->setText(tr("Material settings changed since the preview. Choose Compare again."));
+            apply->setEnabled(false);
+            return;
+          }
+          if (differs(d.source, d.target))
+            transfers.emplace_back(target, &d);
+        }
+        if (transfers.empty())
+          return;
+        _map_view->makeCurrent();
+        OpenGL::context::scoped_setter const scope(::gl, _map_view->context());
+        NOGGIT_ACTION_MGR->beginAction(_map_view, ActionFlags::eCHUNKS_TEXTURE);
+        int changed = 0;
+        for (auto const& [target, d] : transfers)
+          changed += target->setTextureMaterialSettings(d->id, d->source, uv->isChecked(),
+                                                        height_scale->isChecked(), height_offset->isChecked());
+        NOGGIT_ACTION_MGR->endAction();
+        status->setText(tr("Updated %1 material entries. Save the affected ADTs to keep these settings.").arg(changed));
+        apply->setEnabled(false);
+        _map_view->update();
+      });
+
+      dialog.resize(870, 650);
+      dialog.exec();
+      minimap->use_selection(nullptr);
     }
 
     void texturing_tool::unload()
@@ -760,19 +1020,20 @@ namespace Noggit
         case (texturing_mode::paint):
           {
               float strength = 1.0f - pow(1.0f - _pressure_slider->value(), dt * 10.0f);
+              auto const sample = selected_texture::sampleHeightMapping(texture);
               if (_spray_mode_group->isChecked())
               {
-                  world->sprayTexture(pos, &_spray_brush, alpha_target(), strength, static_cast<float>(_radius_slider->value()), _spray_pressure, texture);
+                  world->sprayTexture(pos, &_spray_brush, alpha_target(), strength, static_cast<float>(_radius_slider->value()), _spray_pressure, texture, sample);
 
                   if (_inner_radius_cb->isChecked())
                   {
                       if (!_image_mask_group->isEnabled())
                       {
-                          world->paintTexture(pos, &_inner_brush, alpha_target(), strength, texture);
+                          world->paintTexture(pos, &_inner_brush, alpha_target(), strength, texture, sample);
                       }
                       else
                       {
-                          world->stampTexture(pos, &_inner_brush, alpha_target(), strength, texture, &_mask_image, _image_mask_group->getBrushMode());
+                          world->stampTexture(pos, &_inner_brush, alpha_target(), strength, texture, &_mask_image, _image_mask_group->getBrushMode(), sample);
                       }
                   }
               }
@@ -780,11 +1041,11 @@ namespace Noggit
               {
                   if (!_image_mask_group->isEnabled())
                   {
-                      world->paintTexture(pos, &_texture_brush, alpha_target(), strength, texture);
+                      world->paintTexture(pos, &_texture_brush, alpha_target(), strength, texture, sample);
                   }
                   else
                   {
-                      world->stampTexture(pos, &_texture_brush, alpha_target(), strength, texture, &_mask_image, _image_mask_group->getBrushMode());
+                      world->stampTexture(pos, &_texture_brush, alpha_target(), strength, texture, &_mask_image, _image_mask_group->getBrushMode(), sample);
                   }
               }
               break;

@@ -1,0 +1,5362 @@
+[
+  {
+    "name": "render_road_preview",
+    "description": "Draw a road preview's centerline, roadbed and shoulders over a live orthographic frame. Defaults to the affected ADTs. For long roads, pass a smaller rectangle of up to 4 by 4 ADTs.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation_id"
+      ],
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        },
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "max_size": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1024
+        }
+      }
+    }
+  },
+  {
+    "name": "compare_adt_materials",
+    "description": "Compare matching Retail materials by actual UV and height settings on resident ADTs.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "materials": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "minItems": 1,
+          "maxItems": 256
+        },
+        "uv_scale": {
+          "type": "boolean"
+        },
+        "height_scale": {
+          "type": "boolean"
+        },
+        "height_offset": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "targets"
+      ]
+    }
+  },
+  {
+    "name": "transfer_adt_materials",
+    "description": "Preview a texture-settings transfer; apply by calling again with only operation_id. Defaults to UV scale.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "materials": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "minItems": 1,
+          "maxItems": 256
+        },
+        "uv_scale": {
+          "type": "boolean"
+        },
+        "height_scale": {
+          "type": "boolean"
+        },
+        "height_offset": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "pick_frame_points",
+    "description": "Project up to 200 points from one frame onto terrain or the nearest visible object. Selection stays intact.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "camera": {
+          "type": "string",
+          "enum": [
+            "editor",
+            "assistant"
+          ]
+        },
+        "view_id": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 200
+        },
+        "objects": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "view_id",
+        "points"
+      ]
+    }
+  },
+  {
+    "name": "terrain_transects",
+    "description": "Sample terrain height, slope and dominant material across a world-space line. Request detailed layers when needed.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "positions": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -100000,
+              "maximum": 100000
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 2,
+          "maxItems": 512
+        },
+        "intervals": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 40
+        },
+        "half_width": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 128
+        },
+        "detailed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "positions"
+      ]
+    }
+  },
+  {
+    "name": "draw_road",
+    "description": "Preview one road with branches, surface and shoulders or an explicit grade. Apply with only operation_id. Width is full width; shoulders are per side.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "position": {
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "minimum": -100000,
+                        "maximum": 100000
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "width": {
+                      "type": "number",
+                      "minimum": 0.25,
+                      "maximum": 160
+                    }
+                  },
+                  "required": [
+                    "position"
+                  ]
+                }
+              ]
+            },
+            "minItems": 2,
+            "maxItems": 512
+          },
+          "minItems": 1,
+          "maxItems": 32
+        },
+        "frame": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "camera": {
+              "type": "string",
+              "enum": [
+                "editor",
+                "assistant"
+              ]
+            },
+            "view_id": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "minItems": 1,
+              "maxItems": 200
+            },
+            "objects": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "view_id",
+            "points"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 160
+        },
+        "left_shoulder": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 80
+        },
+        "right_shoulder": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 80
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 1
+        },
+        "surface": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          ]
+        },
+        "shoulder": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          ]
+        },
+        "sample_tile": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "grade": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "object_row",
+    "description": "Preview evenly distributing UIDs or copying one source along a line. Apply with only operation_id. Move uses supplied UID order; omit positions to use first and last UIDs as anchors.",
+    "roles": [
+      "objects"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "positions": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -100000,
+              "maximum": 100000
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 2,
+          "maxItems": 512
+        },
+        "uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 1,
+          "maxItems": 200
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "move",
+            "copy"
+          ]
+        },
+        "step": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 1024
+        },
+        "side_offset": {
+          "type": "number",
+          "minimum": -1024,
+          "maximum": 1024
+        },
+        "height_offset": {
+          "type": "number",
+          "minimum": -1024,
+          "maximum": 1024
+        },
+        "yaw_offset": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360
+        },
+        "orient": {
+          "type": "boolean"
+        },
+        "snap": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "export_terrain_mask",
+    "description": "Save selected FileDataID weights at their world-grid coordinates in a named project mask.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "materials": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tile": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "chunk": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "tile",
+              "chunk"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 2048
+        }
+      },
+      "required": [
+        "name",
+        "materials",
+        "chunks"
+      ]
+    }
+  },
+  {
+    "name": "apply_terrain_mask",
+    "description": "Preview restoring a named same-map mask. Apply with only operation_id. Nonzero texels are blended into resident chunks.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "stage_client_package",
+    "description": "Stage saved Retail project tile overrides, direct loose ADT textures/models and matching custom mapping rows into .noggit/client-packages. The package contains files/ and mappings/ for a client with the matching assets. Returns its path and contents.",
+    "roles": [
+      "all"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            }
+          }
+        }
+      },
+      "required": [
+        "tiles"
+      ]
+    }
+  },
+  {
+    "name": "save_selected_tiles",
+    "description": "Preview writing selected ADTs and review dependent object references and pending derived stages. If a save reports required_file_data_ids, ask the user for IDs and include file_data_ids in a new preview. Apply with only operation_id. A completed save returns object_warnings for placements that need a draw-distance profile.",
+    "roles": [
+      "all"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "include_related_edits": {
+          "type": "boolean"
+        },
+        "file_data_ids": {
+          "description": "Explicit user-assigned FileDataIDs keyed by canonical lowercase game path.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "reload_selected_tiles",
+    "description": "Preview loading or reloading selected ADTs without moving the camera. Dirty resident tiles block reload. Apply with only operation_id.",
+    "roles": [
+      "all"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "edit_retail_terrain",
+    "description": "Preview an exact edit to a clean saved Retail ADT. Apply with only operation_id to save and reload the tile. Coordinates and slots are zero-based. clip_liquid uses a tile-local [x,z] center and explicit MH2O bitmaps.",
+    "roles": [
+      "all"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tile": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          }
+        },
+        "edit": {
+          "type": "string",
+          "enum": [
+            "swap_overlays",
+            "set_hole",
+            "clip_liquid",
+            "normalize_m2_fdid",
+            "restore_m2_lod"
+          ]
+        },
+        "model_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "donor_tile": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          }
+        },
+        "sync_existing_uids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        },
+        "chunk": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
+          }
+        },
+        "slots": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 15
+          }
+        },
+        "expected_ids": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        },
+        "file_data_ids": {
+          "type": "object",
+          "description": "Explicit user-assigned IDs for previously unbound resources, keyed by canonical game path.",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        },
+        "cell": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7
+          }
+        },
+        "hole": {
+          "type": "boolean"
+        },
+        "center": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "number"
+          }
+        },
+        "radius": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "selection_radius": {
+          "type": "number",
+          "minimum": 4,
+          "maximum": 132
+        },
+        "level": {
+          "type": "number",
+          "minimum": -100000,
+          "maximum": 100000
+        },
+        "liquid_type": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "update_terrain_results",
+    "description": "Preview pending terrain results for selected saved Retail ADTs. Set force_rebuild to rebuild LOD, both map textures and WDL for just these tiles. Apply with only operation_id to queue the export. recover_from_retained permits recovery from a verified retained or client source. Preview without force_rebuild after export to check remaining pending stages.",
+    "roles": [
+      "all"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            }
+          }
+        },
+        "recover_from_retained": {
+          "type": "boolean"
+        },
+        "force_rebuild": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "get_minimap",
+    "description": "Read a north-up minimap with world bounds. overview uses the editor horizon map. scene renders resident tiles orthographically including current edits, up to 4 by 4 tiles. Supply inclusive [min_x,min_z,max_x,max_z]. Visibility filters apply only in scene mode.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "overview",
+            "scene"
+          ]
+        },
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "max_size": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1024
+        },
+        "visibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "m2": {
+              "type": "boolean"
+            },
+            "wmo": {
+              "type": "boolean"
+            },
+            "terrain": {
+              "type": "boolean"
+            },
+            "water": {
+              "type": "boolean"
+            },
+            "doodads": {
+              "type": "boolean"
+            },
+            "sky": {
+              "type": "boolean"
+            },
+            "fog": {
+              "type": "boolean"
+            },
+            "normals": {
+              "type": "boolean"
+            }
+          },
+          "required": []
+        },
+        "hide_uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "only_uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      }
+    }
+  },
+  {
+    "name": "render_views",
+    "description": "Render five labelled independent PNGs from north, east, south, west and directly overhead around one target. Visibility filters apply to all frames, including hiding or isolating placed object UIDs. Uses resident scene geometry.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "distance"
+      ],
+      "properties": {
+        "target": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "distance": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 8000
+        },
+        "elevation": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 80
+        },
+        "max_size": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 768
+        },
+        "require_ready": {
+          "type": "boolean"
+        },
+        "visibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "m2": {
+              "type": "boolean"
+            },
+            "wmo": {
+              "type": "boolean"
+            },
+            "terrain": {
+              "type": "boolean"
+            },
+            "water": {
+              "type": "boolean"
+            },
+            "doodads": {
+              "type": "boolean"
+            },
+            "sky": {
+              "type": "boolean"
+            },
+            "fog": {
+              "type": "boolean"
+            },
+            "normals": {
+              "type": "boolean"
+            }
+          },
+          "required": []
+        },
+        "hide_uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "only_uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      }
+    }
+  },
+  {
+    "name": "browser_links",
+    "description": "Get current URLs allowed for this connection. Open assistant in the connected Chrome browser for independent viewing, view for observation, editor for shared-camera navigation. URLs expire with the map session.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "views": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "assistant",
+              "view",
+              "editor"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 3
+        }
+      }
+    }
+  },
+  {
+    "name": "find_textures",
+    "description": "Search available diffuse terrain textures in the project tileset folder and active client's listfile. Returns asset paths and file_data_id (zero for unindexed project files).",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    }
+  },
+  {
+    "name": "select_texture",
+    "description": "Verify a diffuse BLP and select it for subsequent paint_texture calls on this MCP connection.",
+    "roles": [
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "texture"
+      ],
+      "properties": {
+        "texture": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "paint_texture",
+    "description": "Paint a diffuse texture using exactly one position, ordered positions, frame pixels or a resampled polyline/ellipse path. Optional deterministic spray. Preview validates and returns the same stamps as apply. One undo per stroke, up to 2048 generated dabs.",
+    "roles": [
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "radius"
+      ],
+      "properties": {
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "positions": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -100000,
+              "maximum": 100000
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "Noggit editor [x, height, z] in world units."
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "frame": {
+          "type": "object",
+          "properties": {
+            "view_id": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "camera": {
+              "type": "string",
+              "enum": [
+                "assistant",
+                "editor"
+              ]
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "minItems": 1,
+              "maxItems": 64
+            }
+          },
+          "required": [
+            "view_id",
+            "points"
+          ],
+          "additionalProperties": false
+        },
+        "radius": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 256
+        },
+        "path": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shape": {
+              "type": "string",
+              "enum": [
+                "polyline",
+                "ellipse"
+              ]
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "minItems": 2,
+              "maxItems": 128
+            },
+            "closed": {
+              "type": "boolean"
+            },
+            "center": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -100000,
+                "maximum": 100000
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "radii": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 4096
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "rotation_degrees": {
+              "type": "number",
+              "minimum": -360,
+              "maximum": 360
+            },
+            "spacing": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 256
+            }
+          },
+          "required": [
+            "shape"
+          ]
+        },
+        "spray": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "enum": [
+                "uniform",
+                "centered",
+                "rim"
+              ]
+            },
+            "spread": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 256
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32
+            },
+            "seed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          },
+          "required": [
+            "pattern",
+            "spread",
+            "count"
+          ]
+        },
+        "texture": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          ]
+        },
+        "sample_tile": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "target": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "pressure": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "hardness": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "Validate the entire footprint and return resolved stamps before editing."
+        }
+      }
+    }
+  },
+  {
+    "name": "sculpt_terrain",
+    "description": "Use a linear height brush. Raise/lower require positive amount; flatten requires absolute height. Flatten/smooth accept strength (0–1). Smooth radius up to 48. One undo per stroke. Supply exactly one of position, positions (ordered dabs) or frame (view_id and normalized [u,v] points, assistant camera by default).",
+    "roles": [
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "radius"
+      ],
+      "properties": {
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "positions": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -100000,
+              "maximum": 100000
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "Noggit editor [x, height, z] in world units."
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "frame": {
+          "type": "object",
+          "properties": {
+            "view_id": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "camera": {
+              "type": "string",
+              "enum": [
+                "assistant",
+                "editor"
+              ]
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "minItems": 1,
+              "maxItems": 64
+            }
+          },
+          "required": [
+            "view_id",
+            "points"
+          ],
+          "additionalProperties": false
+        },
+        "tilt_degrees": {
+          "type": "number",
+          "minimum": -80,
+          "maximum": 80
+        },
+        "orientation_degrees": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "raise",
+            "lower",
+            "flatten",
+            "smooth"
+          ]
+        },
+        "radius": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 256
+        },
+        "amount": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 256
+        },
+        "height": {
+          "type": "number",
+          "minimum": -100000,
+          "maximum": 100000
+        },
+        "strength": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "Validate the entire footprint and return resolved stamps before editing."
+        }
+      }
+    }
+  },
+  {
+    "name": "add_script",
+    "description": "Register an in-memory Lua mapping brush on this MCP connection. Source returns function(x,y,z,radius,stroke) returning an array of 1–64 flat stamp tables. Each needs x,y,z,kind,radius. Kinds: texture, raise, lower, flatten, smooth, water. Use the matching paint/sculpt arguments. math library available. Example: return function(x,y,z,r,n) return {{x=x,y=y,z=z,kind=\"raise\",radius=r,amount=1}} end",
+    "roles": [
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24000
+        }
+      }
+    }
+  },
+  {
+    "name": "list_scripts",
+    "description": "List registered mapping Lua brushes on this connection and their next stroke numbers.",
+    "roles": [
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    }
+  },
+  {
+    "name": "restart_script",
+    "description": "Reload a registered Lua mapping brush, optionally replacing its source. Validates first and resets stroke to 1.",
+    "roles": [
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24000
+        }
+      }
+    }
+  },
+  {
+    "name": "run_script",
+    "description": "Execute a registered Lua brush at one world position or one point in a captured frame. Optional preview resolves and validates all stamps without advancing the stroke or editing.",
+    "roles": [
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "radius"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "radius": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 256
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "frame": {
+          "type": "object",
+          "properties": {
+            "view_id": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "camera": {
+              "type": "string",
+              "enum": [
+                "assistant",
+                "editor"
+              ]
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "view_id",
+            "points"
+          ],
+          "additionalProperties": false
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "Validate the entire footprint and return resolved stamps before editing."
+        }
+      }
+    }
+  },
+  {
+    "name": "list_editor_brushes",
+    "description": "List named Lua brushes already loaded by Noggit from its scripts directory.",
+    "roles": [
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "reload_editor_brushes",
+    "description": "Reload installed local Lua scripts using Noggit's scripting panel; returns brush names and the loader log.",
+    "roles": [
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "run_editor_brush",
+    "description": "Invoke an installed Noggit Lua brush by name at a world point. Sends click, one hold and release without moving the mouse or switching tools. The trusted local script defines its effects; the declared footprint is captured for undo. No automatic save.",
+    "roles": [
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "radius": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 64
+        },
+        "inner": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "dt": {
+          "type": "number",
+          "minimum": 0.001,
+          "maximum": 1
+        },
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "position",
+        "radius"
+      ]
+    }
+  },
+  {
+    "name": "browser_view",
+    "description": "Get the local read-only live viewport URL for the current map. Open it in the mapper's browser. Click visible terrain to read [x,height,z] for mapping tools. The URL expires when this map session closes.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_camera_view",
+    "description": "Open the local live browser view with camera navigation. Select terrain, then use the orbit, height, zoom and return buttons. The shared camera moves in Noggit. This tab only controls the camera.",
+    "roles": [
+      "camera",
+      "objects",
+      "water",
+      "lighting",
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_side_view",
+    "description": "Open the independent assistant camera in the browser. Click a model to select its UID and orbit it. Uses the editor's loaded scene and settings while the mapper continues working.",
+    "roles": [
+      "camera",
+      "objects",
+      "water",
+      "lighting",
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "select_model",
+    "description": "Select a loaded M2 or WMO for the assistant by UID from list_models, or by u,v and view_id from the indicated camera. Returns model UID, asset and transform (and surface position for a pick). Empty space clears selection. The independent view shows a cyan bounding box. Editor selection is separate.",
+    "roles": [
+      "camera",
+      "objects",
+      "water",
+      "lighting",
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "camera": {
+          "type": "string",
+          "enum": [
+            "assistant",
+            "editor"
+          ],
+          "default": "assistant"
+        },
+        "uid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "u": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "v": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "view_id": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    }
+  },
+  {
+    "name": "clear_model_selection",
+    "description": "Clear the assistant's object selection and the highlight in its side view.",
+    "roles": [
+      "camera",
+      "objects",
+      "water",
+      "lighting",
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "map_info",
+    "description": "Inspect the connected map, camera angles in degrees, cursor position, loading state, viewport and changed ADT tile count and indices [x,z] before a shared save.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "camera": {
+          "type": "string",
+          "enum": [
+            "editor",
+            "assistant"
+          ],
+          "default": "editor"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "render_view",
+    "description": "Capture a fresh PNG of Noggit's current OpenGL viewport, with the live scene and preview settings. Inspect the image after editing. If assets are loading, retry after the editor has had time to draw.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "visibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "m2": {
+              "type": "boolean"
+            },
+            "wmo": {
+              "type": "boolean"
+            },
+            "terrain": {
+              "type": "boolean"
+            },
+            "water": {
+              "type": "boolean"
+            },
+            "doodads": {
+              "type": "boolean"
+            },
+            "sky": {
+              "type": "boolean"
+            },
+            "fog": {
+              "type": "boolean"
+            },
+            "normals": {
+              "type": "boolean"
+            }
+          },
+          "required": []
+        },
+        "hide_uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "only_uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "camera": {
+          "type": "string",
+          "enum": [
+            "editor",
+            "assistant"
+          ],
+          "description": "Defaults to editor, or assistant when visibility filters are requested."
+        },
+        "max_size": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1280
+        },
+        "require_ready": {
+          "type": "boolean",
+          "description": "Wait for the editor asset loader. Defaults to true for editor and false for the independent camera, which can inspect resident geometry during streaming."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "pick_terrain",
+    "description": "Raycast into loaded terrain from a normalized viewport coordinate. Origin top left, right/bottom are 1. Pass the view_id from render_view when picking from its image. Returns editor coordinates for placement.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "camera": {
+          "type": "string",
+          "enum": [
+            "editor",
+            "assistant"
+          ],
+          "default": "editor"
+        },
+        "view_id": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "u": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "v": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "u",
+        "v"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "set_camera",
+    "description": "Move the shared editor camera to a position and optionally adjust yaw and pitch. After moving, use map_info and render_view to inspect the scene.",
+    "roles": [
+      "all",
+      "camera",
+      "objects",
+      "water",
+      "lighting",
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "camera": {
+          "type": "string",
+          "enum": [
+            "editor",
+            "assistant"
+          ],
+          "default": "editor",
+          "description": "Choose assistant to move only the independent camera."
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "yaw": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "pitch": {
+          "type": "number",
+          "minimum": -80,
+          "maximum": 80
+        }
+      },
+      "required": [
+        "position"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "fly_camera",
+    "description": "Pilot the shared camera relative to its current view. Turn first, then travel forward/back along the view, right/left, and up/down in world units. Positive yaw turns left, positive pitch looks down. Returns the actual pose and return_to arguments for set_camera. Inspect the result in the browser or with render_view.",
+    "roles": [
+      "camera",
+      "objects",
+      "water",
+      "lighting",
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "camera": {
+          "type": "string",
+          "enum": [
+            "editor",
+            "assistant"
+          ],
+          "default": "editor"
+        },
+        "forward": {
+          "type": "number",
+          "minimum": -4096,
+          "maximum": 4096
+        },
+        "right": {
+          "type": "number",
+          "minimum": -4096,
+          "maximum": 4096
+        },
+        "up": {
+          "type": "number",
+          "minimum": -4096,
+          "maximum": 4096
+        },
+        "yaw_delta": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "pitch_delta": {
+          "type": "number",
+          "minimum": -160,
+          "maximum": 160
+        }
+      }
+    }
+  },
+  {
+    "name": "orbit_camera",
+    "description": "Frame a terrain point, model or light at the center of the shared viewport. Pass its [x,height,z], eye distance, azimuth (0 = eye on +Z, 90 = eye on +X) and elevation (positive = above). Leaves this view live in the browser. Change distance to zoom, azimuth to see the other side. Pass return_to to set_camera to go back.",
+    "roles": [
+      "camera",
+      "objects",
+      "water",
+      "lighting",
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "target",
+        "distance",
+        "azimuth",
+        "elevation"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "camera": {
+          "type": "string",
+          "enum": [
+            "editor",
+            "assistant"
+          ],
+          "default": "editor"
+        },
+        "target": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "distance": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 4096
+        },
+        "azimuth": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360
+        },
+        "elevation": {
+          "type": "number",
+          "minimum": -80,
+          "maximum": 80
+        }
+      }
+    }
+  },
+  {
+    "name": "inspect_camera_views",
+    "description": "Inspect one target from 1 to 4 angles, by default on the independent assistant camera. Returns labelled PNGs and view IDs, then restores that camera if still under your control. The editor keeps its pose and controls tile streaming. Choose editor explicitly for a shared-camera survey.",
+    "roles": [
+      "camera",
+      "objects",
+      "water",
+      "lighting",
+      "terrain",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "target",
+        "distance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "camera": {
+          "type": "string",
+          "enum": [
+            "editor",
+            "assistant"
+          ],
+          "default": "assistant"
+        },
+        "target": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "distance": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 4096
+        },
+        "max_size": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1024,
+          "default": 640
+        },
+        "views": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": [
+              "azimuth",
+              "elevation"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "azimuth": {
+                "type": "number",
+                "minimum": -360,
+                "maximum": 360
+              },
+              "elevation": {
+                "type": "number",
+                "minimum": -80,
+                "maximum": 80
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "find_assets",
+    "description": "Search model paths in the active client's listfile by a case-insensitive substring. Results identify candidate M2/WMO assets for placement.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_models",
+    "description": "Find loaded M2/WMO instances near a position, nearest first. Returns UIDs, model paths and transforms.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "radius": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "position"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "place_model",
+    "description": "Place a client-relative M2 or WMO in the open map and return its assigned UID. The change participates in the editor's object history.",
+    "roles": [
+      "objects"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "asset": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 512
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "rotation": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -360,
+            "maximum": 360
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit Euler degrees."
+        },
+        "scale": {
+          "type": "number",
+          "minimum": 0.0009765625,
+          "maximum": 63.9990234375
+        }
+      },
+      "required": [
+        "asset",
+        "position"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "copy_model",
+    "description": "Copy a loaded model instance by UID to an editor position, preserving its orientation and supported placement properties.",
+    "roles": [
+      "objects"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        }
+      },
+      "required": [
+        "uid",
+        "position"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "move_model",
+    "description": "Move a loaded model by UID, preserving its orientation, scale and UID. Returns its new transform. The move participates in editor undo.",
+    "roles": [
+      "objects"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        }
+      },
+      "required": [
+        "uid",
+        "position"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "inspect_terrain",
+    "description": "Sample 1–200 loaded ADT positions for ground height, geometric slope, surface_normal and shading_normal in world XYZ (+Y up), holes, layers and alpha. Results are ordered and may report per-point errors.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assumed_layer_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "description": "Include a 4096-texel weight report per distinct sampled chunk. The limit is a test assumption. Array indices correspond to zero-based MCLY slots."
+        },
+        "positions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number",
+              "minimum": -100000,
+              "maximum": 100000
+            },
+            "description": "Noggit world [x, height, z]."
+          }
+        }
+      },
+      "required": [
+        "positions"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "inspect_water",
+    "description": "Inspect liquid layers and corner heights of the loaded terrain cell at position.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        }
+      },
+      "required": [
+        "position"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "paint_water",
+    "description": "Apply the editor's flat water brush to loaded terrain. With add=false it erases water across layers in the brush area. Use inspect_water and render_view to verify. Supply exactly one of position, positions (ordered dabs) or frame (view_id and normalized [u,v] points, assistant camera by default).",
+    "roles": [
+      "water",
+      "scripts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "radius",
+        "height",
+        "liquid_id"
+      ],
+      "properties": {
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "radius": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 256
+        },
+        "height": {
+          "type": "number",
+          "minimum": -100000,
+          "maximum": 100000
+        },
+        "liquid_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "add": {
+          "type": "boolean",
+          "default": true
+        },
+        "positions": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -100000,
+              "maximum": 100000
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "Noggit editor [x, height, z] in world units."
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "frame": {
+          "type": "object",
+          "properties": {
+            "view_id": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "camera": {
+              "type": "string",
+              "enum": [
+                "assistant",
+                "editor"
+              ]
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "minItems": 1,
+              "maxItems": 64
+            }
+          },
+          "required": [
+            "view_id",
+            "points"
+          ],
+          "additionalProperties": false
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "Validate the entire footprint and return resolved stamps before editing."
+        }
+      }
+    }
+  },
+  {
+    "name": "list_lights",
+    "description": "List nearby Retail map point lights in the active map's _lgt.wdt.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "radius": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128
+        }
+      },
+      "required": [
+        "position"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "place_light",
+    "description": "Add a Retail map point light. Color uses RGB components 0..255. Verify the preview, then explicitly save_lights to persist it.",
+    "roles": [
+      "lighting"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "color": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "inner_radius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "outer_radius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "intensity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        }
+      },
+      "required": [
+        "position"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "update_light",
+    "description": "Edit the specified Retail map point light. Supply at least one changed property. Radius values are in world units and inner must not exceed outer.",
+    "roles": [
+      "lighting"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        },
+        "color": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "inner_radius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "outer_radius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "intensity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "copy_light",
+    "description": "Duplicate a Retail map point light at a new editor position; returns the new ID.",
+    "roles": [
+      "lighting"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Noggit editor [x, height, z] in world units."
+        }
+      },
+      "required": [
+        "id",
+        "position"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "save_lights",
+    "description": "Save all pending Retail point light edits for this map, including pending human edits, to the project's _lgt.wdt.",
+    "roles": [
+      "lighting"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "save_map",
+    "description": "Save all changed terrain/model/water ADTs and dirty DB files in this editor using its normal changed-tiles save. Includes other contributors' pending edits and clears ordinary undo history on success. A completed save returns object_warnings for placements that need a draw-distance profile. Ask the user for any required_file_data_ids before retrying. Map point lights have a separate save_lights tool.",
+    "roles": [
+      "all"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "file_data_ids": {
+          "description": "Explicit user-assigned FileDataIDs keyed by canonical lowercase game path.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "render_map_overlay",
+    "description": "Composite 1-8 read-only diagnostic masks over a north-up base (scene <=4x4 ADTs, wdl/flat <=16x16 ADTs) and return a PNG with world_bounds, world_to_pixel, legend hex colors, stats and markers. Supports texture_alpha, dominant_layer, layer_count (default >8 red outline + badge), uv_scale, holes, water, impass, slope, mcsh, objects, point_lights, zone_lights.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "masks"
+      ],
+      "properties": {
+        "base": {
+          "type": "string",
+          "enum": [
+            "scene",
+            "wdl",
+            "flat"
+          ]
+        },
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "max_size": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1024
+        },
+        "legend": {
+          "type": "boolean"
+        },
+        "grid": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "tiles": {
+                  "type": "boolean"
+                },
+                "chunks": {
+                  "type": "boolean"
+                },
+                "ticks": {
+                  "type": "boolean"
+                },
+                "scale_bar": {
+                  "type": "boolean"
+                },
+                "north": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        },
+        "markers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000
+                },
+                "minItems": 2,
+                "maxItems": 3
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "position"
+                ],
+                "properties": {
+                  "position": {
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "minItems": 2,
+                    "maxItems": 3
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "color": {
+                    "type": "string",
+                    "pattern": "^#[0-9a-fA-F]{6}$"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "masks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "texture_alpha",
+                  "dominant_layer",
+                  "layer_count",
+                  "uv_scale",
+                  "holes",
+                  "water",
+                  "impass",
+                  "slope",
+                  "mcsh",
+                  "objects",
+                  "point_lights",
+                  "zone_lights"
+                ]
+              },
+              "color": {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "texture": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
+                  }
+                ]
+              },
+              "threshold": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 16
+              },
+              "layer": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 15
+              },
+              "min_degrees": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 89
+              },
+              "max_degrees": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 90
+              },
+              "hull": {
+                "type": "boolean"
+              },
+              "aabb": {
+                "type": "boolean"
+              },
+              "pivot": {
+                "type": "boolean"
+              },
+              "obj0_only": {
+                "type": "boolean"
+              },
+              "asset_contains": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            }
+          }
+        },
+        "visibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "m2": {
+              "type": "boolean"
+            },
+            "wmo": {
+              "type": "boolean"
+            },
+            "terrain": {
+              "type": "boolean"
+            },
+            "water": {
+              "type": "boolean"
+            },
+            "doodads": {
+              "type": "boolean"
+            },
+            "sky": {
+              "type": "boolean"
+            },
+            "fog": {
+              "type": "boolean"
+            },
+            "normals": {
+              "type": "boolean"
+            }
+          },
+          "required": []
+        },
+        "hide_uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "only_uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      }
+    }
+  },
+  {
+    "name": "inspect_map_masks",
+    "description": "Evaluate 1-12 diagnostic masks without rendering a PNG (up to 16x16 ADTs). Returns per-mask stats, world/pixel bboxes and item rows.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "masks"
+      ],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "max_size": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1024
+        },
+        "max_items": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "masks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "texture_alpha",
+                  "dominant_layer",
+                  "layer_count",
+                  "uv_scale",
+                  "holes",
+                  "water",
+                  "impass",
+                  "slope",
+                  "mcsh",
+                  "objects",
+                  "point_lights",
+                  "zone_lights"
+                ]
+              },
+              "color": {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "texture": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
+                  }
+                ]
+              },
+              "threshold": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 16
+              },
+              "layer": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 15
+              },
+              "min_degrees": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 89
+              },
+              "max_degrees": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 90
+              },
+              "hull": {
+                "type": "boolean"
+              },
+              "aabb": {
+                "type": "boolean"
+              },
+              "pivot": {
+                "type": "boolean"
+              },
+              "obj0_only": {
+                "type": "boolean"
+              },
+              "asset_contains": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "scan_tile_chunks",
+    "description": "Batch-scan 1-16 resident ADTs without editing. Returns compact 16x16 chunk matrices, per-FDID layer tables and summary including chunks_over_layer_limit (default 8).",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "layer_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        }
+      }
+    }
+  },
+  {
+    "name": "inspect_chunk",
+    "description": "Detailed per-layer breakdown for 1-16 chunks of one resident ADT: FDID/asset, MCLY flags, effect id, MTXP, max/mean weights, coverage/dominant texels, holes, MCSH, liquid layers and area_id.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tile",
+        "chunks"
+      ],
+      "properties": {
+        "tile": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      }
+    }
+  },
+  {
+    "name": "edit_chunk_layers",
+    "description": "Preview then apply 1-128 MCLY/MCAL layer operations (remove, merge, swap, replace, compact, mtxp) on 1-512 chunks in one undo step. Apply with only operation_id.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tile": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "chunk": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "tile",
+              "chunk"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 512
+        },
+        "operations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "remove",
+                  "merge",
+                  "swap",
+                  "replace",
+                  "compact",
+                  "mtxp"
+                ]
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "slot": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 15
+                      },
+                      "file_data_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      },
+                      "fdid": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      }
+                    }
+                  }
+                ]
+              },
+              "if": {
+                "type": "string",
+                "enum": [
+                  "always",
+                  "zero",
+                  "below"
+                ]
+              },
+              "below": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "slot": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 15
+                      },
+                      "file_data_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      },
+                      "fdid": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      }
+                    }
+                  }
+                ]
+              },
+              "into": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "slot": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 15
+                      },
+                      "file_data_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      },
+                      "fdid": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      }
+                    }
+                  }
+                ]
+              },
+              "a": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "slot": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 15
+                      },
+                      "file_data_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      },
+                      "fdid": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      }
+                    }
+                  }
+                ]
+              },
+              "b": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "slot": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 15
+                      },
+                      "file_data_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      },
+                      "fdid": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      }
+                    }
+                  }
+                ]
+              },
+              "to": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
+                  },
+                  {
+                    "type": "string",
+                    "minLength": 4,
+                    "maxLength": 512
+                  }
+                ]
+              },
+              "uv_scale": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 15
+              },
+              "height_scale": {
+                "type": "number",
+                "minimum": -65536,
+                "maximum": 65536
+              },
+              "height_offset": {
+                "type": "number",
+                "minimum": -65536,
+                "maximum": 65536
+              }
+            }
+          }
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "reduce_chunk_layers",
+    "description": "Preview then apply automatic layer reduction on 1-512 chunks to <= target_layers (default 8) in one undo step, protecting slot 0, protect_fdids and dominant layers. Apply with only operation_id.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tile": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "chunk": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "tile",
+              "chunk"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 512
+        },
+        "target_layers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15
+        },
+        "drop_below_weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "protect_fdids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "minItems": 0,
+          "maxItems": 16
+        },
+        "protect_dominant_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "merge_into": {
+          "type": "string",
+          "enum": [
+            "largest",
+            "base"
+          ]
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "delete_models",
+    "description": "Delete 1-256 loaded object instances by UID in one undo step. Pass preview=true to inspect without deleting.",
+    "roles": [
+      "objects"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uids"
+      ],
+      "properties": {
+        "uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "name": "update_models",
+    "description": "Preview then apply batch transforms (translate/position, rotate/rotation, scale/scale_mult, snap_to_ground) to 1-256 UIDs in one undo step. Apply with only operation_id.",
+    "roles": [
+      "objects"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "translate": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "rotate": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3600,
+            "maximum": 3600
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "rotation": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3600,
+            "maximum": 3600
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "scale": {
+          "type": "number",
+          "minimum": 0.0009765625,
+          "maximum": 63.9990234375
+        },
+        "scale_mult": {
+          "type": "number",
+          "minimum": 0.001,
+          "maximum": 1024
+        },
+        "snap_to_ground": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "inspect_object_lod",
+    "description": "Scan 1-16 resident ADTs, group M2/WMO instances by asset/FDID and flag OBJ0-only placements lacking OBJ1 LOD metadata.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      }
+    }
+  },
+  {
+    "name": "set_adt_material",
+    "description": "Preview then apply Retail MTXP material settings (uv_scale 0-15, height_scale, height_offset) per FileDataID on 1-16 resident ADTs without a donor tile. Apply with only operation_id.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "materials": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "file_data_id"
+            ],
+            "properties": {
+              "file_data_id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              },
+              "uv_scale": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 15
+              },
+              "height_scale": {
+                "type": "number",
+                "minimum": -65536,
+                "maximum": 65536
+              },
+              "height_offset": {
+                "type": "number",
+                "minimum": -65536,
+                "maximum": 65536
+              }
+            }
+          }
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "edit_area_id",
+    "description": "Preview then apply area_id to 1-512 chunks in one undo step with before/after histograms. Apply with only operation_id.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tile": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "chunk": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "tile",
+              "chunk"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 512
+        },
+        "area_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "edit_shadows",
+    "description": "Preview then apply MCSH shadow edits (shadow=true sets 85, false clears to 0) on chunks or explicit MCSH cells in one undo step. Apply with only operation_id.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "shadow": {
+          "type": "boolean"
+        },
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tile": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "chunk": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "tile",
+              "chunk"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 512
+        },
+        "cells": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "tile",
+              "chunk",
+              "cell"
+            ],
+            "properties": {
+              "tile": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "chunk": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "cell": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "render_chunk_layer_sheet",
+    "description": "Read-only artist contact sheet for one resident chunk: renders every texture layer 0..N-1 as a crisp 64x64 alpha-weight heat map (4 columns, dark #0f172a background) with per-cell slot/FDID/filename/cov%/maxW captions. Layers from slot 8 on get a bright red border and a >8 HIDDEN badge. Returns image/png plus tile, chunk, layer_count and per-layer stats.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tile",
+        "chunk"
+      ],
+      "properties": {
+        "tile": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "chunk": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "cell_size": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 256,
+          "default": 128
+        }
+      }
+    }
+  },
+  {
+    "name": "list_dirty_changes",
+    "description": "Read the unsaved artist state before saving: changed ADT tiles [x,z] and count, map definition unsaved flag, undo/redo depth, pending map lights and pending derived terrain results. Read-only.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    }
+  },
+  {
+    "name": "undo_last_action",
+    "description": "Undo up to steps shared editor actions (or redo when redo=true). Clamps to available history, finishes terrain updates and refreshes the viewport.",
+    "roles": [
+      "all"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "steps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 1
+        },
+        "redo": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  },
+  {
+    "name": "snapshot_view",
+    "description": "Capture the assistant camera into a named in-memory snapshot (up to 8 retained) and remember its exact pose for compare_view. Defaults to syncing the editor camera.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "default": "before"
+        },
+        "max_size": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1024,
+          "default": 768
+        },
+        "sync_editor": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  },
+  {
+    "name": "compare_view",
+    "description": "Restore a snapshot's exact camera pose, capture AFTER and return one labelled BEFORE | AFTER | DIFF side-by-side PNG plus changed_pixel_ratio and mean_abs_diff.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "default": "before"
+        },
+        "max_size": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1024,
+          "default": 768
+        }
+      }
+    }
+  },
+  {
+    "name": "inspect_chunk_mask",
+    "description": "Read one terrain layer's 64x64 alphamap weights from a resident chunk as a downsampled 8x8 or 16x16 grid of 0-255 weights plus coverage and bbox_texels.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tile",
+        "chunk",
+        "target"
+      ],
+      "properties": {
+        "tile": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "chunk": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "slot"
+              ],
+              "properties": {
+                "slot": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "file_data_id"
+              ],
+              "properties": {
+                "file_data_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                }
+              }
+            }
+          ]
+        },
+        "grid_size": {
+          "type": "integer",
+          "enum": [
+            8,
+            16
+          ],
+          "default": 8
+        }
+      }
+    }
+  },
+  {
+    "name": "paint_chunk_mask",
+    "description": "Preview then apply weighted 64x64 alpha-mask painting of one diffuse terrain texture (FDID or .blp path) using circle, ellipse, rect, ring or gradient shapes, opacity/hardness/modes and protect_over_8 (default true). Apply with only operation_id.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "texture": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          ]
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "center",
+                "radius"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "circle"
+                  ]
+                },
+                "center": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "radius": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 100000
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "center",
+                "rx",
+                "rz"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "ellipse"
+                  ]
+                },
+                "center": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "rx": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 100000
+                },
+                "rz": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 100000
+                },
+                "angle_deg": {
+                  "type": "number",
+                  "minimum": -360,
+                  "maximum": 360
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "min",
+                "max"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "rect"
+                  ]
+                },
+                "min": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "max": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "center",
+                "outer_radius"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "ring"
+                  ]
+                },
+                "center": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "inner_radius": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100000
+                },
+                "outer_radius": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 100000
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "from",
+                "to",
+                "width"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "gradient"
+                  ]
+                },
+                "from": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "to": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "width": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 100000
+                }
+              }
+            }
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "blend",
+            "add",
+            "subtract",
+            "set",
+            "erase"
+          ],
+          "default": "blend"
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.5
+        },
+        "hardness": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.3
+        },
+        "target_weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1.0
+        },
+        "protect_over_8": {
+          "type": "boolean",
+          "default": true
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "inspect_heightmap",
+    "description": "Read-only terrain height audit of 1-4 resident ADTs: min/max/mean heights, border height seams (seam_gaps), holes, impass, empty_layers and single-vertex spikes.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tiles"
+      ],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 4
+        },
+        "seam_threshold": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000,
+          "default": 0.25
+        },
+        "spike_threshold": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000,
+          "default": 15
+        }
+      }
+    }
+  },
+  {
+    "name": "render_heightmap_overlay",
+    "description": "Render a read-only elevation PNG of up to 4x4 resident ADTs with hypsometric ramp, contour lines, hatched holes/impass, red height seams, grid and legend.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tiles"
+      ],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "max_size": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1024,
+          "default": 768
+        },
+        "contours": {
+          "type": "boolean",
+          "default": true
+        },
+        "highlight_holes": {
+          "type": "boolean",
+          "default": true
+        },
+        "highlight_seams": {
+          "type": "boolean",
+          "default": true
+        },
+        "seam_threshold": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000,
+          "default": 0.25
+        }
+      }
+    }
+  },
+  {
+    "name": "inspect_chunk_visibility",
+    "description": "Read-only audit of 1-16 resident ADTs reporting chunks with holes (4x4 & 8x8), impass flag, empty materials, >8 layers, and MCSH/MCCV counts.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "tile_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "max_flagged": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024
+        }
+      }
+    }
+  },
+  {
+    "name": "edit_holes",
+    "description": "Preview then apply coarse 4x4 MCNK hole edits on 1-512 chunks in one undo step. Apply with only operation_id.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tile": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "chunk": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "tile",
+              "chunk"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 512
+        },
+        "hole": {
+          "type": "boolean"
+        },
+        "cells": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "edit_impass",
+    "description": "Preview then apply the MCNK impassable flag on 1-512 chunks in one undo step. Apply with only operation_id.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tile": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "chunk": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "tile",
+              "chunk"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 512
+        },
+        "impass": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "stitch_terrain_seams",
+    "description": "Preview then apply seam stitching on shared chunk borders of 1-4 resident ADTs in one undo step, averaging border heights differing by > threshold and recalculating normals. Apply with only operation_id.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 4
+        },
+        "threshold": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "inspect_water_region",
+    "description": "Read-only scan of MH2O liquid layers on 1-16 resident ADTs returning water chunks, liquid_ids histogram, heights and 8x8 cell counts.",
+    "roles": [
+      "inspect",
+      "water"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      }
+    }
+  },
+  {
+    "name": "edit_water",
+    "description": "Preview then apply batched MH2O water edits (set_height, set_type, clear_chunks, crop_under_terrain) on 1-512 chunks in one undo step. Apply with only operation_id.",
+    "roles": [
+      "water"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tile": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "chunk": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "tile",
+              "chunk"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 512
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "set_height",
+            "set_type",
+            "clear_chunks",
+            "crop_under_terrain"
+          ]
+        },
+        "height": {
+          "type": "number",
+          "minimum": -100000,
+          "maximum": 100000
+        },
+        "liquid_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "layer": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "scan_objects",
+    "description": "Read-only audit of M2/WMO placements on 1-16 resident ADTs flagging floating, sunk, loading_failed and obj0_only placements.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "all",
+            "m2",
+            "wmo"
+          ]
+        },
+        "asset_contains": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "floating_threshold": {
+          "type": "number"
+        },
+        "sunk_threshold": {
+          "type": "number"
+        },
+        "only_issues": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        }
+      }
+    }
+  },
+  {
+    "name": "replace_models",
+    "description": "Preview then apply replacing 1-128 loaded M2/WMO objects with one new_asset while keeping transforms in one undo step. Apply with only operation_id.",
+    "roles": [
+      "objects"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "new_asset": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 512
+        },
+        "preserve_scale": {
+          "type": "boolean"
+        },
+        "preserve_rotation": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "scatter_models",
+    "description": "Preview then apply deterministic seeded prop/tree scatter of one .m2 over resident terrain with spacing, scale_range, random_yaw, max_slope_degrees and ground snap in one undo step. Apply with only operation_id.",
+    "roles": [
+      "objects"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "asset": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 512
+        },
+        "center": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "radius": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "min_spacing": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1024
+        },
+        "scale_range": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0.0009765625,
+            "maximum": 63.9990234375
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "random_yaw": {
+          "type": "boolean"
+        },
+        "max_slope_degrees": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 90
+        },
+        "sink_offset": {
+          "type": "number",
+          "minimum": -1000,
+          "maximum": 1000
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  },
+  {
+    "name": "inspect_vertex_colors",
+    "description": "Read-only MCCV vertex color coverage and min/max/mean RGB (0..255, 127=neutral) statistics for 1-16 resident ADTs.",
+    "roles": [
+      "inspect"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "tiles": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 63
+              },
+              "minItems": 4,
+              "maxItems": 4
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "minItems": 1,
+              "maxItems": 16
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "edit_vertex_colors",
+    "description": "Preview then apply MCCV vertex color shading (paint_circle, set_chunks, reset_white) in one undo step. color is 0..255 RGB (127=neutral). Apply with only operation_id.",
+    "roles": [
+      "terrain"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "paint_circle",
+            "set_chunks",
+            "reset_white"
+          ]
+        },
+        "color": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "hardness": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "center": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 34133.333
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "radius": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2048
+        },
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tile": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "chunk": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "tile",
+              "chunk"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 512
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      }
+    }
+  }
+]

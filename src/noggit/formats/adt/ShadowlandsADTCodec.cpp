@@ -2,16 +2,22 @@
 
 #include <noggit/formats/adt/ShadowlandsADTCodec.hpp>
 #include <noggit/formats/adt/TextureMetadata.hpp>
+#include <noggit/formats/adt/TextureAlpha.hpp>
 #include <noggit/formats/adt/RetailObjectTables.hpp>
 #include <noggit/formats/adt/RetailObjectTransfer.hpp>
+#include <noggit/formats/adt/UidRepairGeometry.hpp>
 #include <noggit/formats/adt/RetailRootLayout.hpp>
 #include <noggit/formats/adt/TerrainLodUpdater.hpp>
 #include <noggit/formats/adt/RetailLiquidLod.hpp>
+#include <noggit/formats/adt/RetailTerrainPatch.hpp>
+#include <noggit/formats/adt/SplitAdtSaveTransaction.hpp>
+#include <noggit/formats/adt/RetailResourceSave.hpp>
 #include <noggit/formats/RetailWorldTables.hpp>
 
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/MapHeaders.h>
 #include <noggit/Log.h>
+#include <noggit/project/CurrentProject.hpp>
 
 #include <ClientFile.hpp>
 #include <ClientData.hpp>
@@ -77,11 +83,10 @@ namespace Noggit::Formats::ADT
       return root_path.substr(0, extension) + suffix + ".adt";
     }
 
-    ShadowlandsADTRawPart read_part(std::string const& path, bool required)
+    ShadowlandsADTRawPart read_part(BlizzardArchive::Listfile::FileKey const& key, bool required)
     {
       try
       {
-        BlizzardArchive::Listfile::FileKey key(path);
         BlizzardArchive::ClientFile file(
           key,
           Noggit::Application::NoggitApplication::instance()->clientData());
@@ -180,12 +185,193 @@ namespace Noggit::Formats::ADT
       return {bytes.begin() + chunk.offset, bytes.begin() + chunk.payload + chunk.size};
     }
 
+    struct TexturePaletteRemap
+    {
+      std::span<std::uint32_t const> old_ids;
+      std::span<std::uint32_t const> new_ids;
+      bool build70575 = false;
+    };
+
+    struct PredominantSlotChanges
+    {
+      bool moved = false;
+      bool supported = false;
+      std::vector<int> target;
+      std::array<std::uint16_t, 64> source_coverage{};
+      unsigned collapsed_cells = 0;
+      std::uint32_t chunk_x = 0;
+      std::uint32_t chunk_y = 0;
+    };
+
+    using CellTerrainWeights = std::array<std::array<unsigned, 16>, 64>;
+
+    CellTerrainWeights terrainCellWeights(std::vector<std::uint8_t> const& bytes,
+      std::vector<ChunkView> const& chunks, std::size_t limit)
+    {
+      CellTerrainWeights weights{};
+      auto const* layer_chunk = find_chunk(chunks, fourcc('M','C','L','Y'));
+      if (!layer_chunk || !layer_chunk->size) return weights;
+      if (layer_chunk->size % sizeof(ENTRY_MCLY))
+        throw std::runtime_error("Misaligned terrain layer table.");
+      auto const* alpha = find_chunk(chunks, fourcc('M','C','A','L'));
+      std::vector<ENTRY_MCLY> layers(layer_chunk->size / sizeof(ENTRY_MCLY));
+      std::memcpy(layers.data(), bytes.data() + layer_chunk->payload, layer_chunk->size);
+      auto const count = std::min(limit, layers.size());
+      std::vector<TextureAlpha> masks(count);
+      for (std::size_t layer = 1; layer < count; ++layer)
+      {
+        auto const& record = layers[layer];
+        if (!(record.flags & FLAG_USE_ALPHA)) continue;
+        if (!alpha) throw std::runtime_error("Missing terrain alpha maps.");
+        auto const next = std::find_if(layers.begin() + layer + 1, layers.end(),
+          [](ENTRY_MCLY const& other) { return other.flags & FLAG_USE_ALPHA; });
+        auto const end = next == layers.end() ? alpha->size : next->ofsAlpha;
+        if (end > alpha->size || record.ofsAlpha >= end ||
+            !decodeTextureAlpha(std::span(bytes).subspan(alpha->payload + record.ofsAlpha, end - record.ofsAlpha),
+                                (record.flags & FLAG_ALPHA_COMPRESSED) != 0, masks[layer]))
+          throw std::runtime_error("Invalid terrain alpha map.");
+      }
+      for (unsigned y = 0; y < 64; ++y)
+        for (unsigned x = 0; x < 64; ++x)
+        {
+          unsigned const texel = y * 64 + x;
+          auto& cell = weights[(y / 8) * 8 + x / 8];
+          unsigned overlays = 0;
+          for (std::size_t layer = 1; layer < count; ++layer)
+          {
+            cell[layer] += masks[layer][texel];
+            overlays += masks[layer][texel];
+          }
+          cell[0] += 255 - std::min(255u, overlays);
+        }
+      return weights;
+    }
+
+    // FileDataIDs are stable across MDID palette reorderings. When a diffuse
+    // material occurs twice, its ground effect and flags distinguish the slots.
+    PredominantSlotChanges textureSlotChanges(std::vector<std::uint8_t> const& source, ChunkView const* before,
+                                               std::vector<std::uint8_t> const& edited, ChunkView const* after,
+                                               TexturePaletteRemap const& palette)
+    {
+      if (!before || !before->size) return {};
+      auto materials = [](auto const& bytes, ChunkView const* chunk, auto const& ids) {
+        using Material = std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>;
+        std::vector<Material> result;
+        if (!chunk) return result;
+        if (chunk->size % sizeof(ENTRY_MCLY)) throw std::runtime_error("Misaligned terrain layer table.");
+        for (std::size_t i = 0; i < chunk->size; i += sizeof(ENTRY_MCLY))
+        {
+          ENTRY_MCLY layer;
+          std::memcpy(&layer, bytes.data() + chunk->payload + i, sizeof(layer));
+          if (layer.textureID >= ids.size()) throw std::runtime_error("MCLY texture index is outside MDID.");
+          result.emplace_back(ids[layer.textureID],layer.effectID,layer.flags & ~(FLAG_USE_ALPHA | FLAG_ALPHA_COMPRESSED));
+        }
+        return result;
+      };
+      auto const old = materials(source, before, palette.old_ids);
+      auto const live = materials(edited, after, palette.new_ids);
+      PredominantSlotChanges result{old.size() > live.size(), palette.build70575 && old.size() <= 16 && live.size() <= 16, {}};
+      for (std::size_t i = 0; i < old.size(); ++i)
+      {
+        auto const sameSlot = i < live.size();
+        int target = static_cast<int>(i);
+        if (!sameSlot || old[i] != live[i])
+        {
+          auto match = std::ranges::find(live, old[i]);
+          if (match != live.end())
+            target = std::ranges::count(live, old[i]) == 1 ? static_cast<int>(match - live.begin()) : -1;
+          else
+          {
+            auto diffuse = [](auto const& material) { return std::get<0>(material); };
+            auto byId = std::ranges::find(live, diffuse(old[i]), diffuse);
+            if (byId != live.end())
+              target = std::ranges::count(live, diffuse(old[i]), diffuse) == 1
+                ? static_cast<int>(byId - live.begin()) : -1;
+            else if (!sameSlot || old.size() != live.size() || std::ranges::find(old, diffuse(live[i]), diffuse) != old.end())
+              target = -1;
+            // A new material replacing the old one in place retains that slot.
+          }
+        }
+        result.moved |= target != static_cast<int>(i);
+        result.target.push_back(target);
+      }
+      return result;
+    }
+
+    std::optional<std::vector<std::uint8_t>> preservedTextureLayers(
+      std::vector<std::uint8_t> const& source, std::vector<ChunkView> const& source_chunks,
+      std::vector<std::uint8_t> const& edited, std::vector<ChunkView> const& edited_chunks,
+      TexturePaletteRemap const& palette)
+    {
+      constexpr auto mcly = fourcc('M','C','L','Y');
+      constexpr auto mcal = fourcc('M','C','A','L');
+      auto const* old_layers = find_chunk(source_chunks, mcly);
+      auto const* new_layers = find_chunk(edited_chunks, mcly);
+      if (!old_layers || !new_layers || old_layers->size != new_layers->size
+          || old_layers->size % sizeof(ENTRY_MCLY))
+        return std::nullopt;
+      auto const* old_alpha = find_chunk(source_chunks, mcal);
+      auto const* new_alpha = find_chunk(edited_chunks, mcal);
+      auto const count = old_layers->size / sizeof(ENTRY_MCLY);
+      std::vector<ENTRY_MCLY> result(count), target(count);
+      if (count)
+      {
+        std::memcpy(result.data(), source.data() + old_layers->payload, old_layers->size);
+        std::memcpy(target.data(), edited.data() + new_layers->payload, new_layers->size);
+      }
+      auto const decode = [](std::vector<std::uint8_t> const& bytes, ChunkView const* alpha,
+                             std::vector<ENTRY_MCLY> const& layers, std::size_t i, TextureAlpha& output) {
+        auto const& entry = layers[i];
+        if (!alpha || entry.ofsAlpha >= alpha->size)
+          return false;
+        std::size_t end = alpha->size;
+        for (std::size_t next = i + 1; next < layers.size(); ++next)
+          if (layers[next].flags & FLAG_USE_ALPHA)
+          {
+            if (layers[next].ofsAlpha > end || layers[next].ofsAlpha <= entry.ofsAlpha)
+              return false;
+            end = layers[next].ofsAlpha;
+            break;
+          }
+        bool const compressed = (entry.flags & FLAG_ALPHA_COMPRESSED) != 0;
+        auto const size = end - entry.ofsAlpha;
+        if (!compressed && size != output.size())
+          return false; // Older 4-bit alpha remains normalized by the native writer.
+        return decodeTextureAlpha(std::span(bytes).subspan(alpha->payload + entry.ofsAlpha, size),
+                                  compressed, output);
+      };
+      for (std::size_t i = 0; i < count; ++i)
+      {
+        auto& old = result[i];
+        auto const& live = target[i];
+        auto const alpha_flags = FLAG_ALPHA_COMPRESSED | (i == 0 ? FLAG_USE_ALPHA : 0);
+        if (old.textureID >= palette.old_ids.size() || live.textureID >= palette.new_ids.size()
+            || palette.old_ids[old.textureID] != palette.new_ids[live.textureID]
+            || old.effectID != live.effectID
+            || (old.flags & ~alpha_flags) != (live.flags & ~alpha_flags))
+          return std::nullopt;
+        if (i != 0 && (old.flags & FLAG_USE_ALPHA))
+        {
+          TextureAlpha old_pixels, new_pixels;
+          if (!decode(source, old_alpha, result, i, old_pixels) || !decode(edited, new_alpha, target, i, new_pixels)
+              || old_pixels != new_pixels)
+            return std::nullopt;
+        }
+        old.textureID = live.textureID;
+      }
+      std::vector<std::uint8_t> layers(old_layers->size);
+      if (!layers.empty())
+        std::memcpy(layers.data(), result.data(), layers.size());
+      return make_chunk(mcly, layers);
+    }
+
     std::vector<std::uint8_t> rewrite_mcnk(
       std::vector<std::uint8_t> const& modern,
       ChunkView const& modern_chunk,
       std::vector<std::uint8_t> const& legacy,
       ChunkView const& legacy_chunk,
-      bool root_part)
+      bool root_part, ShadowEdit const* shadowEdit, bool& hadTexShadow,
+      TexturePaletteRemap const* texture_remap, PredominantSlotChanges* slot_changes = nullptr)
     {
       std::size_t const modern_header_size = root_part ? sizeof(MapChunkHeader) : 0;
       std::size_t const legacy_header_size = sizeof(MapChunkHeader);
@@ -198,6 +384,23 @@ namespace Noggit::Formats::ADT
         modern, modern_sub_begin, modern_chunk.payload + modern_chunk.size, "modern MCNK");
       auto const legacy_subs = parse_chunks(
         legacy, legacy_sub_begin, legacy_chunk.payload + legacy_chunk.size, "legacy MCNK", true);
+      auto const preserved_layers = texture_remap
+        ? preservedTextureLayers(modern, modern_subs, legacy, legacy_subs, *texture_remap) : std::nullopt;
+
+      if (texture_remap && !preserved_layers && slot_changes)
+      {
+        constexpr auto mcly = fourcc('M','C','L','Y');
+        *slot_changes = textureSlotChanges(modern, find_chunk(modern_subs, mcly),
+                                                 legacy, find_chunk(legacy_subs, mcly), *texture_remap);
+        if (slot_changes->supported && slot_changes->moved && slot_changes->target.size() > 8)
+        {
+          auto const source_weights = terrainCellWeights(modern, modern_subs, 16);
+          for (unsigned cell = 0; cell < source_weights.size(); ++cell)
+            for (unsigned layer = 0; layer < source_weights[cell].size(); ++layer)
+              if (source_weights[cell][layer])
+                slot_changes->source_coverage[cell] |= static_cast<std::uint16_t>(1u << layer);
+        }
+      }
 
       std::set<std::uint32_t> replaceable = root_part
         ? std::set<std::uint32_t>{fourcc('M','C','V','T'), fourcc('M','C','N','R'),
@@ -205,6 +408,20 @@ namespace Noggit::Formats::ADT
                                   fourcc('M','C','S','E')}
         : std::set<std::uint32_t>{fourcc('M','C','L','Y'), fourcc('M','C','A','L')};
 
+      constexpr auto mcsh = fourcc('M','C','S','H');
+      auto const* savedMask = find_chunk(modern_subs, mcsh);
+      auto const* editedMask = find_chunk(legacy_subs, mcsh);
+      if (!root_part) hadTexShadow = savedMask != nullptr;
+      if (shadowEdit)
+      {
+        replaceable.erase(mcsh);
+        if ((savedMask && (savedMask->size != 512 || std::ranges::count(modern_subs, mcsh, &ChunkView::magic) != 1))
+            || (editedMask && (editedMask->size != 512 || std::ranges::count(legacy_subs, mcsh, &ChunkView::magic) != 1)))
+          throw std::runtime_error("Retail MCNK contains an invalid or duplicate MCSH mask.");
+      }
+
+      constexpr auto mptx = fourcc('M','P','T','X');
+      std::optional<std::array<std::uint8_t, 16>> remappedFactors;
       std::vector<std::uint8_t> payload;
       if (root_part)
       {
@@ -213,7 +430,15 @@ namespace Noggit::Formats::ADT
         MapChunkHeader legacy_header{};
         std::memcpy(&modern_header, payload.data(), sizeof(modern_header));
         std::memcpy(&legacy_header, legacy.data() + legacy_chunk.payload, sizeof(legacy_header));
+        auto const hadShadowFlag = modern_header.flags.flags.has_mcsh;
         modern_header.flags = legacy_header.flags;
+        if (shadowEdit)
+        {
+          // Retail files use both flag conventions for existing TEX0 masks.
+          // Editing pixels keeps the native flag. New masks announce their presence.
+          bool const creatingMask = *shadowEdit != ShadowEdit::Preserve && !savedMask && !hadTexShadow && editedMask;
+          modern_header.flags.flags.has_mcsh = hadShadowFlag || creatingMask;
+        }
         modern_header.ix = legacy_header.ix;
         modern_header.iy = legacy_header.iy;
         modern_header.areaid = legacy_header.areaid;
@@ -241,8 +466,53 @@ namespace Noggit::Formats::ADT
           modern_header.holes = (modern_header.holes & 0xFFFF0000u)
                               | (legacy_header.holes & 0xFFFFu);
         modern_header.ypos = legacy_header.ypos;
-        std::copy(std::begin(legacy_header.doodadMapping), std::end(legacy_header.doodadMapping),
-                  std::begin(modern_header.doodadMapping));
+        auto const* factors = find_chunk(modern_subs, mptx);
+        bool const opaque = std::ranges::any_of(modern_subs, [&](ChunkView const& sub) {
+          return sub.magic == mptx && (sub.size != 16 || std::any_of(modern.begin() + sub.payload,
+            modern.begin() + sub.payload + sub.size, [](auto byte) { return byte != 0; }));
+        });
+        bool const needsPlane = slot_changes && slot_changes->supported
+          && (factors || std::ranges::any_of(slot_changes->target, [](int slot) { return slot >= 4; }));
+        if (slot_changes && slot_changes->moved && (opaque || needsPlane))
+        {
+          auto const describe = " in ROOT chunk (" + std::to_string(modern_header.ix) + ","
+                              + std::to_string(modern_header.iy) + ").";
+          if (!slot_changes->supported || (factors && (factors->size != 16 ||
+              std::ranges::count(modern_subs,mptx,&ChunkView::magic) != 1)))
+            throw std::runtime_error("Unverified MPTX layer remap" + describe);
+          auto* base = reinterpret_cast<std::uint8_t*>(modern_header.doodadMapping);
+          try
+          {
+            slot_changes->chunk_x = modern_header.ix;
+            slot_changes->chunk_y = modern_header.iy;
+            std::optional<CellTerrainWeights> edited_weights;
+            remappedFactors = RetailTerrainPatch::remapPredominant70575(std::span<std::uint8_t,16>{base,16},
+              factors ? std::span(modern).subspan(factors->payload,16) : std::span<std::uint8_t const>{},
+              slot_changes->target, [&](unsigned cell, unsigned slot, unsigned factor) {
+                // Imported authoring data can contain higher factors than native 70575 files.
+                // Keep the high slot's material only if MCAL supports it and rules out the
+                // competing additive interpretation. Output always uses the verified 0..7 range.
+                auto const coverage = slot_changes->source_coverage[cell];
+                unsigned const additive = (slot & 3u) + 2 * factor;
+                if (factor > 1 && slot < slot_changes->target.size() &&
+                    (coverage & (1u << slot)) && !(coverage & (1u << additive)))
+                {
+                  int const target = slot_changes->target[slot];
+                  if (target >= 0 && target < 8) return target;
+                }
+                if (!edited_weights) edited_weights = terrainCellWeights(legacy, legacy_subs, 8);
+                auto const& cell_weights = (*edited_weights)[cell];
+                return static_cast<int>(std::max_element(cell_weights.begin(), cell_weights.begin() + 8) - cell_weights.begin());
+              }, &slot_changes->collapsed_cells);
+          }
+          catch (std::runtime_error const& error)
+          {
+            throw std::runtime_error(std::string(error.what()) + describe);
+          }
+        }
+        else if (!opaque)
+          std::copy(std::begin(legacy_header.doodadMapping), std::end(legacy_header.doodadMapping),
+                    std::begin(modern_header.doodadMapping));
         std::copy(std::begin(legacy_header.doodadStencil), std::end(legacy_header.doodadStencil),
                   std::begin(modern_header.doodadStencil));
         std::memcpy(payload.data(), &modern_header, sizeof(modern_header));
@@ -251,6 +521,38 @@ namespace Noggit::Formats::ADT
       std::set<std::uint32_t> emitted;
       for (auto const& current : modern_subs)
       {
+        if (remappedFactors && current.magic == mptx)
+        {
+          append_range(payload, modern, current.offset, current.payload);
+          payload.insert(payload.end(), remappedFactors->begin(), remappedFactors->end());
+          emitted.insert(mptx);
+          continue;
+        }
+        if (preserved_layers && current.magic == fourcc('M','C','L','Y'))
+        {
+          append_range(payload, *preserved_layers, 0, preserved_layers->size());
+          emitted.insert(current.magic);
+          continue;
+        }
+        if (preserved_layers && current.magic == fourcc('M','C','A','L'))
+        {
+          append_range(payload, modern, current.offset, current.payload + current.size);
+          emitted.insert(current.magic);
+          continue;
+        }
+        if (shadowEdit && *shadowEdit != ShadowEdit::Preserve && current.magic == mcsh)
+        {
+          if (editedMask)
+            append_range(payload, legacy, editedMask->offset, editedMask->payload + editedMask->size);
+          else
+          {
+            // The legacy serializer omits an all-clear mask. Keep its native
+            // owner and an explicit empty mask, including on clear/undo/save.
+            append_range(payload, modern, current.offset, current.payload);
+            payload.resize(payload.size() + 512, 0);
+          }
+          continue;
+        }
         auto const* replacement = replaceable.count(current.magic)
           ? find_chunk(legacy_subs, current.magic) : nullptr;
         if (replacement)
@@ -264,12 +566,21 @@ namespace Noggit::Formats::ADT
         }
       }
 
+      if (shadowEdit && *shadowEdit == (root_part ? ShadowEdit::Root : ShadowEdit::Tex0) && !savedMask && editedMask)
+        append_range(payload, legacy, editedMask->offset, editedMask->payload + editedMask->size);
+
       for (auto const magic : replaceable)
       {
-        if (emitted.count(magic))
+        if (emitted.count(magic) || (preserved_layers && magic == fourcc('M','C','A','L')))
           continue;
         if (auto const* replacement = find_chunk(legacy_subs, magic))
           append_range(payload, legacy, replacement->offset, replacement->payload + replacement->size);
+      }
+      if (remappedFactors && !emitted.count(mptx)
+          && std::ranges::any_of(*remappedFactors, [](auto value) { return value != 0; }))
+      {
+        auto chunk = make_chunk(mptx, {remappedFactors->begin(), remappedFactors->end()});
+        append_range(payload, chunk, 0, chunk.size());
       }
       if (root_part && Noggit::Application::NoggitApplication::instance()->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL)
         payload = finalizeRetailRootLayout(payload);
@@ -279,7 +590,8 @@ namespace Noggit::Formats::ADT
     std::vector<std::uint8_t> rewrite_mcnks(
       std::vector<std::uint8_t> const& modern,
       std::vector<std::uint8_t> const& legacy,
-      bool root_part)
+      bool root_part, RetailShadowEdits const* shadowEdits, std::array<bool, 256>& texShadowMaps,
+      TexturePaletteRemap const* texture_remap = nullptr, std::array<PredominantSlotChanges, 256>* slot_changes = nullptr)
     {
       auto const modern_chunks = parse_chunks(modern, root_part ? "modern ROOT" : "modern TEX0");
       auto const legacy_chunks = parse_chunks(legacy, "legacy ADT");
@@ -302,7 +614,9 @@ namespace Noggit::Formats::ADT
         if (mcnk_index >= legacy_mcnks.size())
           throw std::runtime_error("Modern split ADT contains too many MCNK chunks.");
         auto rewritten = rewrite_mcnk(
-          modern, chunk, legacy, *legacy_mcnks[mcnk_index++], root_part);
+          modern, chunk, legacy, *legacy_mcnks[mcnk_index], root_part, shadowEdits ? &(*shadowEdits)[mcnk_index] : nullptr,
+          texShadowMaps[mcnk_index], texture_remap, slot_changes ? &(*slot_changes)[mcnk_index] : nullptr);
+        ++mcnk_index;
         output.insert(output.end(), rewritten.begin(), rewritten.end());
       }
       if (mcnk_index != 256)
@@ -431,14 +745,24 @@ namespace Noggit::Formats::ADT
       return result;
     }
 
-    std::vector<std::uint32_t> resolve_file_ids(std::vector<std::string> const& paths)
+    std::vector<std::uint32_t> resolve_file_ids(std::vector<std::string> const& paths,
+                                                 RetailResourceSave::MaterialIds& newIds)
     {
-      auto* listfile = Noggit::Application::NoggitApplication::instance()->clientData()->listfile();
+      auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
+      auto* listfile = client->listfile();
+      QStringList unknown;
+      for (auto const& path : paths)
+        if (!listfile->getFileDataID(path)) unknown.append(QString::fromStdString(path));
+      if (!unknown.isEmpty() && client->version() == BlizzardArchive::ClientVersion::RETAIL)
+        newIds = RetailResourceSave::materialFileIds(
+          QString::fromStdString(Noggit::Project::CurrentProject::get()->ProjectPath), unknown);
       std::vector<std::uint32_t> result;
       result.reserve(paths.size());
       for (auto const& path : paths)
       {
-        auto const id = listfile->getFileDataID(path);
+        auto id = listfile->getFileDataID(path);
+        auto const fresh = newIds.find(QString::fromStdString(path).replace('\\', '/').toLower());
+        if (!id && fresh != newIds.end()) id = fresh->second;
         if (!id)
           throw std::runtime_error("No FileDataID found for modern ADT asset: " + path);
         result.push_back(id);
@@ -597,13 +921,270 @@ namespace Noggit::Formats::ADT
       return result;
     }
 
+    using ModelExtent = std::function<std::array<float, 7>(RetailObjectTransfer::Bytes const&)>;
+    using ModelExamples = std::map<std::uint32_t, RetailObjectTransfer::Instance const*>;
+
+    bool same_model_profile(RetailObjectTransfer::Instance const& a, RetailObjectTransfer::Instance const& b)
+    {
+      return a.levels == b.levels && a.byte == b.byte && a.lod == b.lod && a.definition == b.definition
+          && a.record[34] == b.record[34] && a.record[35] == b.record[35];
+    }
+
+    // Optional per-placement data and overlapping MLFD ranges may vary within
+    // one asset. Only an unambiguous native example can stand in for a new UID.
+    ModelExamples model_examples(std::map<std::size_t, RetailObjectTransfer::Instance> const& instances)
+    {
+      ModelExamples examples;
+      for (auto const& [at, data] : instances)
+      {
+        if (data.wmo || !(RetailObjectTables::word(data.record, 32) >> 16 & 0x40)) continue;
+        auto [it, added] = examples.emplace(RetailObjectTables::word(data.record, 0), &data);
+        auto const* first = it->second;
+        if (!added && first && !same_model_profile(*first, data))
+          it->second = nullptr;
+      }
+      return examples;
+    }
+
+    RetailObjectTransfer::Row make_model_lod(ENTRY_MDDF placement, RetailObjectTransfer::Instance const& source,
+                                             ModelExtent const& extent)
+    {
+      if (source.wmo || source.record.size() != sizeof(placement)
+          || RetailObjectTables::word(source.record, 0) != placement.nameID)
+        throw std::runtime_error("Retail M2 LOD source metadata belongs to a different asset");
+      placement.flags = static_cast<std::uint16_t>(RetailObjectTables::word(source.record, 32) >> 16);
+      RetailObjectTransfer::Row row{source, {}};
+      row.data.record = record_bytes(std::vector<ENTRY_MDDF>{placement});
+      row.extent = extent(row.data.record);
+      return row;
+    }
+
+    std::array<float,7> stored_model_extent(RetailObjectTransfer::Bytes const& obj1,
+                                            RetailObjectTables::Chunks const& chunks, std::size_t at)
+    {
+      auto const index = (at - chunks.at("DDLM").offset) / sizeof(ENTRY_MDDF);
+      if (!chunks.contains("XDLM")) throw std::runtime_error("OBJ1 model placement has no MLDX bounds");
+      std::array<float,7> extent;
+      std::memcpy(extent.data(), obj1.data() + chunks.at("XDLM").offset + index * sizeof(LodExtent), sizeof(LodExtent));
+      return extent;
+    }
+
+    void verify_model_extent(std::array<float,7> const& native, std::array<float,7> const& expected)
+    {
+      for (std::size_t i = 0; i < expected.size(); ++i)
+        if (!std::isfinite(native[i]) || !std::isfinite(expected[i]) || std::abs(expected[i] - native[i]) > 0.02f)
+          throw std::runtime_error("Native MLDX differs from this model's transformed bounds");
+    }
+
+    std::optional<RetailObjectTransfer::Instance> repair_model_profile(
+      std::map<std::size_t,RetailObjectTransfer::Instance> const& metadata, std::uint32_t id)
+    {
+      for (auto const& [offset, row] : metadata)
+        if (!row.wmo && RetailObjectTables::word(row.record,0) == id &&
+            !(RetailObjectTables::word(row.record,32) >> 16 & 0x40))
+          throw std::runtime_error("Selected OBJ1 model has ambiguous FileDataID encoding");
+      auto const examples = model_examples(metadata);
+      auto const it = examples.find(id);
+      if (it == examples.end()) return {};
+      if (!it->second || !it->second->levels)
+        throw std::runtime_error("No unambiguous native OBJ1 LOD profile for the selected model");
+      return *it->second;
+    }
+
+    bool compatible_donor_layout(RetailObjectTransfer::Bytes const& target, RetailObjectTables::Chunks const& chunks,
+                                 RetailObjectTransfer::Bytes const& donor, RetailObjectTables::Chunks const& layout,
+                                 bool new_table = false)
+    {
+      for (auto const* tag : {"REVM","DFLM","DDLM","XDLM"})
+        if (!chunks.contains(tag) || !layout.contains(tag)) return false;
+      if (chunks.at("REVM").size != 4 || layout.at("REVM").size != 4 ||
+          RetailObjectTables::word(target,chunks.at("REVM").offset) != 18 ||
+          RetailObjectTables::word(donor,layout.at("REVM").offset) != 18) return false;
+      for (auto const* tag : {"BDLM","LDLM","ILDM","DLDM"})
+        if (!new_table && chunks.contains(tag) != layout.contains(tag)) return false;
+      return true;
+    }
+
+    void validate_model_examples(RetailObjectTransfer::Bytes const& bytes, RetailObjectTables::Chunks const& layout,
+                                 std::map<std::size_t,RetailObjectTransfer::Instance> const& metadata,
+                                 std::uint32_t model, ModelExtent const& extent)
+    {
+      std::set<std::uint32_t> uids;
+      for (auto const& [at,row] : metadata)
+        if (!row.wmo && RetailObjectTables::word(row.record,0) == model)
+        {
+          if (!uids.insert(RetailObjectTables::word(row.record,4)).second)
+            throw std::runtime_error("Duplicate native M2 UID in OBJ1");
+          verify_model_extent(stored_model_extent(bytes,layout,at),extent(row.record));
+        }
+    }
+
+    unsigned restore_model_lod(RetailObjectTransfer::Bytes const& obj0, RetailObjectTransfer::Bytes& obj1,
+                               std::uint32_t model_id, ModelExtent const& model_extent,
+                               RetailObjectTransfer::Bytes const* donor = nullptr, bool* used_donor = nullptr,
+                               std::set<std::uint32_t> const& sync_existing = {})
+    {
+      if (used_donor) *used_donor = false;
+      auto const placements = RetailObjectTransfer::read(obj0, false);
+      auto const metadata = RetailObjectTransfer::read(obj1, true);
+      auto const chunks = RetailObjectTables::chunks(obj1);
+      std::map<std::uint32_t, RetailObjectTransfer::Instance const*> selected;
+      for (auto const& [offset, data] : placements)
+      {
+        auto const uid = RetailObjectTables::word(data.record, 4);
+        if (data.wmo || RetailObjectTables::word(data.record, 0) != model_id)
+        {
+          if (sync_existing.contains(uid))
+            throw std::runtime_error("Requested sync UID also identifies a different OBJ0 asset: " + std::to_string(uid));
+          continue;
+        }
+        if (!(RetailObjectTables::word(data.record, 32) >> 16 & 0x40))
+          throw std::runtime_error("Normalize the selected OBJ0 M2 FileDataID flags before restoring LOD");
+        if (!selected.emplace(uid, &data).second)
+          throw std::runtime_error("Duplicate primary M2 UID for LOD restoration");
+      }
+      for (auto uid : sync_existing)
+        if (!uid || !selected.contains(uid))
+          throw std::runtime_error("Requested sync UID is not a primary placement of this M2: " + std::to_string(uid));
+      if (selected.empty()) return 0;
+      auto profile = repair_model_profile(metadata, model_id);
+      if (!profile && donor)
+      {
+        auto const other = RetailObjectTransfer::read(*donor, true);
+        auto const layout = RetailObjectTables::chunks(*donor);
+        profile = repair_model_profile(other, model_id);
+        if (!profile) throw std::runtime_error("Donor has no native OBJ1 example for the selected model");
+        if (!compatible_donor_layout(obj1, chunks, *donor, layout))
+          throw std::runtime_error("Donor and destination require compatible v18 OBJ1 tables");
+        if (chunks.at("DDLM").size && std::none_of(metadata.begin(), metadata.end(), [&](auto const& entry) {
+              return !entry.second.wmo && entry.second.levels == profile->levels;
+            }))
+          throw std::runtime_error("Destination model ranges do not use the donor MLFD level membership");
+        validate_model_examples(*donor, layout, other, model_id, model_extent);
+        if (used_donor) *used_donor = true;
+      }
+      if (!profile) throw std::runtime_error("Tile has no local OBJ1 example; provide a donor_tile with this model");
+      std::vector<RetailObjectTransfer::Row> rows;
+      std::set<std::uint32_t> seen;
+      auto outstanding = sync_existing;
+      for (auto const& [at, data] : metadata)
+      {
+        auto const uid = RetailObjectTables::word(data.record, 4);
+        if (data.wmo)
+        {
+          if (sync_existing.contains(uid)) throw std::runtime_error("Requested sync UID also identifies an OBJ1 WMO");
+          continue;
+        }
+        if (!seen.insert(uid).second) throw std::runtime_error("Duplicate OBJ1 M2 UID");
+        RetailObjectTransfer::Row row{data, stored_model_extent(obj1,chunks,at)};
+        if (RetailObjectTables::word(data.record,0) == model_id)
+          verify_model_extent(row.extent,model_extent(data.record));
+        if (auto match = selected.find(uid); match != selected.end())
+        {
+          auto const& primary_record = match->second->record;
+          if (RetailObjectTables::word(data.record,0) != model_id)
+            throw std::runtime_error("M2 UID belongs to a different OBJ1 asset: " + std::to_string(uid));
+          if (!std::equal(data.record.begin() + 8, data.record.begin() + 34, primary_record.begin() + 8))
+          {
+            if (!outstanding.erase(uid))
+              throw std::runtime_error("Existing M2 LOD transform differs from OBJ0 for UID " + std::to_string(uid));
+            // Retain the native OBJ1 flags, MLFD membership and per-instance metadata.
+            std::copy(primary_record.begin() + 8, primary_record.begin() + 34, row.data.record.begin() + 8);
+            row.extent = model_extent(row.data.record);
+          }
+          selected.erase(match);
+        }
+        rows.push_back(std::move(row));
+      }
+      if (!outstanding.empty())
+        throw std::runtime_error("Requested sync UID has no divergent existing M2 LOD transform: " +
+                                 std::to_string(*outstanding.begin()));
+      if (selected.empty() && sync_existing.empty()) return 0;
+      for (auto const& [uid, data] : selected)
+      {
+        ENTRY_MDDF placement{};
+        std::memcpy(&placement, data->record.data(), sizeof(placement));
+        rows.push_back(make_model_lod(placement, *profile, model_extent));
+      }
+      obj1 = RetailObjectTransfer::write(obj1, std::move(rows), true, false, true);
+      return static_cast<unsigned>(selected.size());
+    }
+
+    bool same_placement_rotation(float const (&original)[3], float const (&edited)[3]);
+
+    struct ModelLodSaveContext
+    {
+      std::function<std::vector<RetailObjectTransfer::Bytes>()> loadDonors;
+      std::vector<std::string> warnings;
+      bool newTable = false;
+    };
+
+    struct ModelLodLookup
+    {
+      std::optional<RetailObjectTransfer::Instance> profile;
+      std::string reason;
+    };
+
+    ModelLodLookup find_model_lod(std::uint32_t id, RetailObjectTransfer::Bytes const& obj1,
+      std::map<std::size_t,RetailObjectTransfer::Instance> const& metadata, ModelExtent const& extent,
+      ModelLodSaveContext const* context, std::optional<std::vector<RetailObjectTransfer::Bytes>>& donors)
+    {
+      try
+      {
+        auto const target = RetailObjectTables::chunks(obj1);
+        if (auto local = repair_model_profile(metadata,id))
+        {
+          validate_model_examples(obj1,target,metadata,id,extent);
+          return {std::move(local), {}};
+        }
+        std::optional<RetailObjectTransfer::Instance> agreed;
+        if (context && context->loadDonors)
+        {
+          if (!donors) donors = context->loadDonors();
+          for (auto const& donor : *donors)
+          {
+            auto const layout = RetailObjectTables::chunks(donor);
+            if (!compatible_donor_layout(obj1,target,donor,layout,context->newTable)) continue;
+            auto const& placements = layout.at("DDLM");
+            if (placements.size % sizeof(ENTRY_MDDF)) continue;
+            bool contains = false;
+            for (std::size_t offset = 0; offset < placements.size; offset += sizeof(ENTRY_MDDF))
+              if (RetailObjectTables::word(donor,placements.offset + offset) == id) { contains = true; break; }
+            if (!contains) continue;
+            auto const rows = RetailObjectTransfer::read(donor,true);
+            auto profile = repair_model_profile(rows,id);
+            if (!profile) continue;
+            if (target.at("DDLM").size && std::none_of(metadata.begin(),metadata.end(),[&](auto const& row) {
+                  return !row.second.wmo && row.second.levels == profile->levels;
+                })) continue;
+            validate_model_examples(donor,layout,rows,id,extent);
+            if (agreed && !same_model_profile(*agreed,*profile))
+              return {{}, "conflicting native OBJ1 profiles on the same map"};
+            agreed = std::move(profile);
+          }
+        }
+        if (agreed) return {std::move(agreed),{}};
+        return {{}, "no compatible native OBJ1 profile for this model"};
+      }
+      catch (std::runtime_error const& e)
+      {
+        return {{}, e.what()};
+      }
+    }
+
     std::vector<std::uint8_t> rewrite_obj1(
       std::vector<std::uint8_t> const& obj1,
       std::vector<std::uint8_t> const& mddf_bytes,
       std::vector<std::uint8_t> const& modf_bytes,
       std::map<std::uint32_t, std::array<float, 6>> const* repair_bounds = nullptr,
       std::set<std::uint64_t> const& primary_only_wmos = {},
-      RetailObjectTransfer::WmoSources const* wmo_sources = nullptr)
+      RetailObjectTransfer::WmoSources const* wmo_sources = nullptr,
+      bool preserve_lod_models = false,
+      std::set<std::uint64_t> const* original_models = nullptr,
+      RetailObjectTransfer::ModelSources const* model_sources = nullptr,
+      ModelExtent const& model_extent = {}, bool preserve_lod_wmos = false,
+      std::set<std::uint64_t> const* original_wmos = nullptr,
+      std::set<std::uint64_t> const& legacy_models = {}, ModelLodSaveContext* context = nullptr)
     {
       bool const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version()
         == BlizzardArchive::ClientVersion::RETAIL;
@@ -646,7 +1227,7 @@ namespace Noggit::Formats::ADT
             throw std::runtime_error("Ambiguous Retail LOD placement identity.");
         auto source = [&](bool wmo, auto const& entry)
         { return sources.find({wmo, placement_key(entry.nameID, entry.uniqueID)}); };
-        bool existing = (wmo_sources || std::all_of(doodads.begin(), doodads.end(),
+        bool existing = (original_models || wmo_sources || std::all_of(doodads.begin(), doodads.end(),
           [&](auto const& entry) { return source(false, entry) != sources.end(); }))
           && std::all_of(map_objects.begin(), map_objects.end(),
           [&](auto const& entry) { return source(true, entry) != sources.end()
@@ -654,47 +1235,123 @@ namespace Noggit::Formats::ADT
         if (existing)
         {
           std::vector<RetailObjectTransfer::Row> rows;
+          std::optional<std::vector<RetailObjectTransfer::Bytes>> donors;
+          std::map<std::uint32_t,ModelLodLookup> profiles;
+          if (!preserve_lod_models && original_models)
+          {
+            auto known_near = *original_models;
+            for (auto const& placement : doodads)
+              known_near.insert(placement_key(placement.nameID, placement.uniqueID));
+            for (auto const& [at, data] : metadata)
+            {
+              if (data.wmo || known_near.contains(placement_key(
+                    RetailObjectTables::word(data.record, 0), RetailObjectTables::word(data.record, 4)))) continue;
+              // The original OBJ1 can contain independent far-only placements.
+              auto const index = (at - mldd_chunk->payload) / sizeof(ENTRY_MDDF);
+              RetailObjectTransfer::Row row{data, {}};
+              std::memcpy(row.extent.data(), &old_doodad_extents.at(index), sizeof(LodExtent));
+              rows.push_back(std::move(row));
+            }
+          }
           for (auto const& placement : doodads)
           {
+            if (preserve_lod_models) break;
             auto const found = source(false, placement);
-            // Newly placed and primary-only M2s have no OBJ1 membership. Keep
-            // them in OBJ0 rather than inventing LOD groups or rejecting save.
-            if (found == sources.end()) continue;
+            if (found == sources.end())
+            {
+              auto const key = placement_key(placement.nameID, placement.uniqueID);
+              bool const repaired = (placement.flags & RetailTerrainPatch::doodadFileDataIdFlag)
+                                 && legacy_models.contains(key);
+              if (!model_extent || !original_models || (original_models->contains(key) && !repaired)) continue;
+              auto const foreign = model_sources ? model_sources->find(placement.uniqueID)
+                                                  : RetailObjectTransfer::ModelSources::const_iterator{};
+              if (model_sources && foreign != model_sources->end()
+                  && (!repaired || foreign->second.lod || !foreign->second.lodKnown))
+              {
+                if (!foreign->second.lodKnown)
+                  throw std::runtime_error("Retail M2 source LOD is unknown; reload its source tile before transfer");
+                if (foreign->second.lod)
+                  rows.push_back(make_model_lod(placement, *foreign->second.lod, model_extent));
+              }
+              else
+              {
+                auto [it, fresh] = profiles.try_emplace(placement.nameID);
+                if (fresh) it->second = find_model_lod(placement.nameID, obj1, metadata, model_extent, context, donors);
+                if (it->second.profile)
+                  rows.push_back(make_model_lod(placement, *it->second.profile, model_extent));
+                else if (context)
+                  context->warnings.push_back("M2 FileDataID " + std::to_string(placement.nameID) + ", UID " +
+                    std::to_string(placement.uniqueID) + ": OBJ0 only (" + it->second.reason + ")");
+              }
+              continue;
+            }
             auto at = found->second;
             auto data = metadata.at(at);
             auto index = (at - mldd_chunk->payload) / sizeof(ENTRY_MDDF);
             auto const& old = old_doodads[index];
             auto entry = placement;
             entry.flags = old.flags;
+            if (same_placement_rotation(old.rot, placement.rot))
+              std::copy(std::begin(old.rot), std::end(old.rot), std::begin(entry.rot));
             auto extent = old_doodad_extents[index];
             if (!std::equal(std::begin(old.pos), std::end(old.pos), std::begin(placement.pos))
-                || !std::equal(std::begin(old.rot), std::end(old.rot), std::begin(placement.rot))
+                || !same_placement_rotation(old.rot, placement.rot)
                 || old.scale != placement.scale)
+            {
+              if (model_extent)
+              {
+                rows.push_back(make_model_lod(placement, data, model_extent));
+                continue;
+              }
               extent = moved_extent(extent, old.pos, placement.pos,
                 static_cast<float>(placement.scale) / std::max(1u, static_cast<unsigned>(old.scale)),
                 !std::equal(std::begin(old.rot), std::end(old.rot), std::begin(placement.rot)));
+            }
             data.record = record_bytes(std::vector<ENTRY_MDDF>{entry});
             RetailObjectTransfer::Row row{std::move(data), {}};
             std::memcpy(row.extent.data(), &extent, sizeof(extent));
             if (repair_bounds) row.extent = RetailObjectTransfer::extent(repair_bounds->at(entry.uniqueID));
             rows.push_back(std::move(row));
           }
+          std::uint8_t new_wmo_levels = 1;
+          if (mlfd_chunk)
+          {
+            auto const ranges = placement_records<std::uint32_t>(obj1, *mlfd_chunk, "OBJ1 MLFD");
+            // The converted third-level-only layout uses its existing range
+            // for new placements. Native mixed layouts use the base range.
+            if (!ranges[9] && !ranges[10]
+                && (ranges[11] || (!ranges[3] && !ranges[4] && ranges[5])))
+              new_wmo_levels = 4;
+          }
           for (auto const& placement : map_objects)
           {
+            if (preserve_lod_wmos) break;
             auto it = source(true, placement);
             auto const foreign = wmo_sources ? wmo_sources->find(placement.uniqueID) : RetailObjectTransfer::WmoSources::const_iterator{};
             bool const has_foreign = wmo_sources && foreign != wmo_sources->end();
             if (it == sources.end() && has_foreign && !foreign->second.lodKnown)
               throw std::runtime_error("Retail WMO source LOD is unknown; reload its source tile before transfer");
-            // Primary-only placements stay primary-only. Moved or copied WMOs use
-            // their source LOD metadata; new WMOs have none and stay primary-only.
-            if (it == sources.end() && (primary_only_wmos.count(placement_key(placement.nameID, placement.uniqueID))
-                || !has_foreign || !foreign->second.lod)) continue;
-            auto data = it != sources.end() ? metadata.at(it->second) : *foreign->second.lod;
-            if (data.record.size() != sizeof(LodMapObject) || RetailObjectTables::word(data.record, 0) != placement.nameID)
+            if (it == sources.end() && primary_only_wmos.count(placement_key(placement.nameID, placement.uniqueID)))
+              continue;
+            bool const synthesize = it == sources.end() && (!has_foreign || !foreign->second.lod);
+            if (synthesize && !wmo_sources) continue;
+            RetailObjectTransfer::Instance data;
+            if (synthesize)
+            {
+              data.wmo = true;
+              data.levels = new_wmo_levels;
+              if (has_foreign) data.byte = foreign->second.primary.byte;
+            }
+            else
+              data = it != sources.end() ? metadata.at(it->second) : *foreign->second.lod;
+            if (!synthesize && (data.record.size() != sizeof(LodMapObject)
+                || RetailObjectTables::word(data.record, 0) != placement.nameID))
               throw std::runtime_error("Retail WMO LOD source metadata belongs to a different asset");
             LodMapObject old{};
-            std::memcpy(&old, data.record.data(), sizeof(old));
+            if (synthesize)
+              old.flags = placement.flags;
+            else
+              std::memcpy(&old, data.record.data(), sizeof(old));
             auto entry = old;
             std::memcpy(&entry, &placement, 32);
             entry.scale = placement.scale;
@@ -719,7 +1376,41 @@ namespace Noggit::Formats::ADT
             if (repair_bounds) row.extent = RetailObjectTransfer::extent(repair_bounds->at(entry.uniqueID));
             rows.push_back(std::move(row));
           }
-          return RetailObjectTransfer::write(obj1, std::move(rows), true);
+          if (!preserve_lod_wmos && original_wmos)
+          {
+            auto known_near = *original_wmos;
+            for (auto const& placement : map_objects)
+              known_near.insert(placement_key(placement.nameID, placement.uniqueID));
+            for (auto const& [at, data] : metadata)
+            {
+              if (!data.wmo || known_near.contains(placement_key(
+                    RetailObjectTables::word(data.record, 0), RetailObjectTables::word(data.record, 4)))) continue;
+              auto const index = (at - mlmd_chunk->payload) / sizeof(LodMapObject);
+              RetailObjectTransfer::Row row{data, {}};
+              std::memcpy(row.extent.data(), &old_map_extents.at(index), sizeof(LodExtent));
+              rows.push_back(std::move(row));
+            }
+          }
+          // A near-only edit has no effect on native OBJ1 ordering or dictionaries.
+          if (!preserve_lod_models && original_models && !repair_bounds)
+          {
+            std::size_t kept = 0;
+            for (auto const& row : rows)
+            {
+              if (row.data.wmo) continue;
+              auto const& record = row.data.record;
+              auto const it = sources.find({false, placement_key(
+                RetailObjectTables::word(record,0),RetailObjectTables::word(record,4))});
+              if (it == sources.end() || metadata.at(it->second) != row.data ||
+                  std::memcmp(&old_doodad_extents[(it->second - mldd_chunk->payload) / sizeof(ENTRY_MDDF)],
+                              row.extent.data(), sizeof(LodExtent)) != 0) break;
+              ++kept;
+            }
+            preserve_lod_models = kept == old_doodads.size() && static_cast<std::size_t>(std::count_if(
+                rows.begin(), rows.end(), [](auto const& row) { return !row.data.wmo; })) == kept;
+          }
+          if (preserve_lod_models && preserve_lod_wmos) return obj1;
+          return RetailObjectTransfer::write(obj1, std::move(rows), true, preserve_lod_models, preserve_lod_wmos);
         }
       }
       // Older split layouts have no group table; all records form the base group.
@@ -736,7 +1427,6 @@ namespace Noggit::Formats::ADT
         && std::all_of(counts.begin(), counts.begin()+5, [](auto n){return n==0;})
         && std::all_of(counts.begin()+6, counts.begin()+11, [](auto n){return n==0;})
         && counts[5] == old_doodads.size() && counts[11] == old_map_objects.size();
-      if (converted_third_lod) counts[4] = counts[5];
       if (old_doodads.size() != old_doodad_extents.size()
           || old_doodads.size() != old_doodad_lod.size()
           || old_map_objects.size() != old_map_extents.size()
@@ -763,7 +1453,7 @@ namespace Noggit::Formats::ADT
         auto entry = placement;
         LodExtent extent{};
         std::uint32_t lod = 0;
-        std::size_t group = converted_third_lod ? 1 : 0;
+        std::size_t group = converted_third_lod ? 2 : 0;
         if (auto const it = doodad_indices.find(placement_key(placement.nameID, placement.uniqueID));
             it != doodad_indices.end())
         {
@@ -966,6 +1656,30 @@ namespace Noggit::Formats::ADT
       return retail ? RetailObjectTables::remap(obj1, output, true) : output;
     }
 
+    bool same_placement_rotation(float const (&original)[3], float const (&edited)[3])
+    {
+      // Near 180 degrees, float rounding makes the editor's normalization
+      // non-idempotent. Accept its exact one-step result as well as equal
+      // normalized representations, without changing on-disk angles.
+      auto normalize = [](float angle) {
+        return angle - std::floor((angle + 180.f) / 360.f) * 360.f;
+      };
+      for (std::size_t axis = 0; axis < 3; ++axis)
+        if (original[axis] != edited[axis]
+            && normalize(original[axis]) != edited[axis]
+            && original[axis] != normalize(edited[axis])
+            && normalize(original[axis]) != normalize(edited[axis]))
+          return false;
+      return true;
+    }
+
+    bool same_wmo_transform(ENTRY_MODF const& original, ENTRY_MODF const& edited)
+    {
+      return std::equal(std::begin(original.pos), std::end(original.pos), std::begin(edited.pos))
+        && same_placement_rotation(original.rot, edited.rot)
+        && (original.scale ? original.scale : 1024) == (edited.scale ? edited.scale : 1024);
+    }
+
     template<typename Entry>
     bool same_placements(std::vector<std::uint8_t> const& original_obj0,
                          std::vector<std::uint8_t> const& updated, std::uint32_t magic)
@@ -985,23 +1699,9 @@ namespace Noggit::Formats::ADT
       return std::equal(original.begin(), original.end(), edited.begin(), [](Entry const& a, Entry const& b) {
         auto lhs = a;
         auto rhs = b;
-        // Near 180 degrees, float rounding makes the editor's normalization
-        // non-idempotent. Accept its exact one-step result as well as equal
-        // normalized representations, without changing the on-disk angles.
-        for (std::size_t axis = 0; axis < 3; ++axis)
-        {
-          auto normalize = [](float angle) {
-            return angle - std::floor((angle + 180.f) / 360.f) * 360.f;
-          };
-          auto const original_angle = lhs.rot[axis];
-          auto const edited_angle = rhs.rot[axis];
-          if (original_angle != edited_angle
-              && normalize(original_angle) != edited_angle
-              && original_angle != normalize(edited_angle)
-              && normalize(original_angle) != normalize(edited_angle))
-            return false;
-          lhs.rot[axis] = rhs.rot[axis] = 0.f;
-        }
+        if (!same_placement_rotation(lhs.rot, rhs.rot)) return false;
+        std::fill(std::begin(lhs.rot), std::end(lhs.rot), 0.f);
+        std::fill(std::begin(rhs.rot), std::end(rhs.rot), 0.f);
         if constexpr (std::is_same_v<Entry, ENTRY_MODF>)
         {
           // Bounds are derived by the editor, not a user placement change.
@@ -1016,11 +1716,11 @@ namespace Noggit::Formats::ADT
     std::vector<std::uint8_t> primary_for_save(
       std::vector<std::uint8_t> const& original, std::vector<std::uint8_t> const& mddf,
       std::vector<std::uint8_t> const& modf, RetailObjectTransfer::WmoSources const& sources,
-      bool has_lod)
+      bool has_lod, bool* wmo_changed = nullptr, RetailObjectTransfer::ModelSources const* models = nullptr)
     {
       auto updated = replace_top_level_chunk(original, fourcc('M','D','D','F'), make_chunk(fourcc('M','D','D','F'), mddf));
       updated = replace_top_level_chunk(updated, fourcc('M','O','D','F'), make_chunk(fourcc('M','O','D','F'), modf));
-      updated = RetailObjectTransfer::writePrimary(original, updated, sources, has_lod);
+      updated = RetailObjectTransfer::writePrimary(original, updated, sources, has_lod, models);
       // The original OBJ0 is kept when placements and selected doodad set values
       // are unchanged. Dictionary indices are file-local and not compared.
       std::map<std::uint64_t, RetailObjectTransfer::Instance> old_wmos;
@@ -1039,40 +1739,104 @@ namespace Noggit::Formats::ADT
             std::copy_n(old->second.record.begin() + 58, 2, record.begin() + 58);
           comparable_modf.insert(comparable_modf.end(), record.begin(), record.end());
         }
-      if (same_sets && same_placements<ENTRY_MDDF>(original, mddf, fourcc('M','D','D','F'))
-          && same_placements<ENTRY_MODF>(original, comparable_modf, fourcc('M','O','D','F')))
+      bool const same_wmos = same_sets && same_placements<ENTRY_MODF>(original, comparable_modf, fourcc('M','O','D','F'));
+      if (wmo_changed) *wmo_changed = !same_wmos;
+      if (same_wmos && same_placements<ENTRY_MDDF>(original, mddf, fourcc('M','D','D','F')))
         return original;
       return updated;
+    }
+
+    std::vector<std::uint8_t> empty_retail_obj1()
+    {
+      auto bytes = make_chunk(fourcc('M','V','E','R'), uint32_payload({18}));
+      auto append = [&](std::uint32_t magic, std::vector<std::uint8_t> const& payload)
+      {
+        auto const chunk = make_chunk(magic, payload);
+        bytes.insert(bytes.end(), chunk.begin(), chunk.end());
+      };
+      append(fourcc('M','L','F','D'), std::vector<std::uint8_t>(12 * sizeof(std::uint32_t)));
+      for (auto magic : {fourcc('M','L','D','D'), fourcc('M','L','D','X'),
+                         fourcc('M','L','M','D'), fourcc('M','L','M','X')})
+        append(magic, {});
+      return bytes;
     }
 
     std::vector<std::uint8_t> obj1_for_save(
       std::vector<std::uint8_t> const& original_obj0, std::vector<std::uint8_t> const& obj1,
       std::vector<std::uint8_t> const& mddf, std::vector<std::uint8_t> const& modf,
-      RetailObjectTransfer::WmoSources const* wmo_sources = nullptr, bool metadata_changed = false)
+      RetailObjectTransfer::WmoSources const* wmo_sources = nullptr, bool metadata_changed = false,
+      RetailObjectTransfer::ModelSources const* model_sources = nullptr, ModelExtent const& model_extent = {},
+      ModelLodSaveContext* context = nullptr)
     {
-      if (Noggit::Application::NoggitApplication::instance()->clientData()->version()
-          == BlizzardArchive::ClientVersion::RETAIL)
-        RetailObjectTables::validate(obj1, true);
+      bool const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version()
+        == BlizzardArchive::ClientVersion::RETAIL;
+      if (retail) RetailObjectTables::validate(obj1, true);
       // Painting must not rebuild unrelated, potentially newer LOD placement layouts.
-      if (!metadata_changed && same_placements<ENTRY_MDDF>(original_obj0, mddf, fourcc('M','D','D','F'))
+      bool const same_models = same_placements<ENTRY_MDDF>(original_obj0, mddf, fourcc('M','D','D','F'));
+      if (!metadata_changed && same_models
           && same_placements<ENTRY_MODF>(original_obj0, modf, fourcc('M','O','D','F')))
         return obj1;
       std::set<std::uint64_t> primary_only_wmos;
-      if (Noggit::Application::NoggitApplication::instance()->clientData()->version()
-          == BlizzardArchive::ClientVersion::RETAIL)
+      std::set<std::uint64_t> original_models;
+      std::set<std::uint64_t> legacy_models;
+      std::set<std::uint64_t> original_wmo_keys;
+      if (retail)
       {
         auto primary_chunks = parse_chunks(original_obj0, "original OBJ0");
-        auto lod_chunks = parse_chunks(obj1, "original OBJ1");
+        if (!same_models)
+          if (auto const* models = find_chunk(primary_chunks, fourcc('M','D','D','F')))
+          {
+            auto const* mmid = find_chunk(primary_chunks,fourcc('M','M','I','D'));
+            auto const* mmdx = find_chunk(primary_chunks,fourcc('M','M','D','X'));
+            bool const file_ids = (!mmid || !mmid->size) && (!mmdx || !mmdx->size);
+            for (auto const& e : placement_records<ENTRY_MDDF>(original_obj0, *models, "MDDF"))
+            {
+              auto const key = placement_key(e.nameID, e.uniqueID);
+              original_models.insert(key);
+              if (file_ids && !(e.flags & RetailTerrainPatch::doodadFileDataIdFlag))
+                legacy_models.insert(key);
+            }
+          }
         auto const* primary = find_chunk(primary_chunks, fourcc('M','O','D','F'));
-        auto const* lod = find_chunk(lod_chunks, fourcc('M','L','M','D'));
+        std::map<std::uint64_t, ENTRY_MODF> original_wmos;
         if (primary)
           for (auto const& entry : placement_records<ENTRY_MODF>(original_obj0, *primary, "MODF"))
-            primary_only_wmos.insert(placement_key(entry.nameID, entry.uniqueID));
-        if (lod)
-          for (auto const& entry : placement_records<LodMapObject>(obj1, *lod, "MLMD"))
-            primary_only_wmos.erase(placement_key(entry.nameID, entry.uniqueID));
+          {
+            original_wmos.emplace(placement_key(entry.nameID, entry.uniqueID), entry);
+            original_wmo_keys.insert(placement_key(entry.nameID, entry.uniqueID));
+          }
+        ChunkView const payload{0, 0, 0, static_cast<std::uint32_t>(modf.size())};
+        for (auto const& entry : placement_records<ENTRY_MODF>(modf, payload, "updated MODF"))
+        {
+          auto const key = placement_key(entry.nameID, entry.uniqueID);
+          auto const original = original_wmos.find(key);
+          if (original != original_wmos.end())
+          {
+            if (!wmo_sources || same_wmo_transform(original->second, entry))
+              primary_only_wmos.insert(key);
+          }
+          else if (wmo_sources)
+          {
+            auto const source = wmo_sources->find(entry.uniqueID);
+            if (source == wmo_sources->end() || source->second.lod || !source->second.lodKnown)
+              continue;
+            if (source->second.primary.record.size() != sizeof(ENTRY_MODF)
+                || RetailObjectTables::word(source->second.primary.record, 0) != entry.nameID)
+              throw std::runtime_error("Retail WMO source metadata belongs to a different asset");
+            ENTRY_MODF prior{};
+            std::memcpy(&prior, source->second.primary.record.data(), sizeof(prior));
+            // Preserve copies of source placements with no LOD record. For a
+            // moved placement, a real transform edit repairs missing LOD data
+            // in both old and newly overlapped tiles.
+            if (prior.uniqueID != entry.uniqueID || same_wmo_transform(prior, entry))
+              primary_only_wmos.insert(key);
+          }
+        }
       }
-      return rewrite_obj1(obj1, mddf, modf, nullptr, primary_only_wmos, wmo_sources);
+      return rewrite_obj1(obj1, mddf, modf, nullptr, primary_only_wmos, wmo_sources, retail && same_models,
+                          retail ? &original_models : nullptr, model_sources, model_extent,
+                          retail && !metadata_changed && same_placements<ENTRY_MODF>(original_obj0, modf, fourcc('M','O','D','F')),
+                          retail ? &original_wmo_keys : nullptr, legacy_models, context);
     }
 
     void validate_tex0_alpha_layout(std::vector<std::uint8_t> const& tex0)
@@ -1163,7 +1927,9 @@ namespace Noggit::Formats::ADT
                                                 std::uint32_t placement_magic,
                                                 std::uint32_t offsets_magic,
                                                 std::uint32_t strings_magic,
-                                                std::vector<std::uint8_t> const& original_obj0)
+                                                std::vector<std::uint8_t> const& original_obj0,
+                                                RetailObjectTransfer::ModelSources const* model_sources = nullptr,
+                                                std::function<bool(std::uint32_t)> const& verify_file_id = {})
     {
       auto const chunks = parse_chunks(legacy, "legacy ADT");
       auto const* placements = find_chunk(chunks, placement_magic);
@@ -1177,9 +1943,13 @@ namespace Noggit::Formats::ADT
       auto* listfile = client_data->listfile();
 
       std::unordered_map<std::uint64_t, std::uint16_t> original_flags;
+      bool raw_file_ids = false;
       if constexpr (std::is_same_v<Entry, ENTRY_MDDF>)
       {
         auto const original_chunks = parse_chunks(original_obj0, "original OBJ0");
+        auto const* mmid = find_chunk(original_chunks,offsets_magic);
+        auto const* mmdx = find_chunk(original_chunks,strings_magic);
+        raw_file_ids = (!mmid || !mmid->size) && (!mmdx || !mmdx->size);
         if (auto const* original = find_chunk(original_chunks, placement_magic))
         {
           if (original->size % sizeof(Entry) != 0)
@@ -1208,13 +1978,25 @@ namespace Noggit::Formats::ADT
         {
           auto const key = (static_cast<std::uint64_t>(entry.uniqueID) << 32) | entry.nameID;
           if (auto const it = original_flags.find(key); it != original_flags.end())
+          {
             entry.flags = it->second;
-          // Existing Retail tiles also carry 0x40 (including 12.1 map 3075).
-          // Only apply defaults to new placements; never normalize shipped flags.
-          else if (client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
-            entry.flags &= ~static_cast<std::uint16_t>(0x40);
-          else
-            entry.flags |= 0x40;
+            if (raw_file_ids && !(entry.flags & RetailTerrainPatch::doodadFileDataIdFlag) &&
+                verify_file_id && !verify_file_id(id))
+              throw std::runtime_error("Invalid Retail M2 FileDataID " + std::to_string(id)
+                + " for UID " + std::to_string(entry.uniqueID));
+          }
+          else if (model_sources)
+          {
+            if (auto const source = model_sources->find(entry.uniqueID); source != model_sources->end())
+            {
+              auto const& record = source->second.primary.record;
+              if (record.size() != sizeof(ENTRY_MDDF) || RetailObjectTables::word(record, 0) != id)
+                throw std::runtime_error("Retail primary M2 source metadata belongs to a different asset");
+              entry.flags = static_cast<std::uint16_t>(RetailObjectTables::word(record, 32) >> 16);
+            }
+          }
+          // The emitted field is a FileDataID, regardless of the old flags.
+          entry.flags |= RetailTerrainPatch::doodadFileDataIdFlag;
         }
         else if constexpr (std::is_same_v<Entry, ENTRY_MODF>)
         {
@@ -1226,8 +2008,132 @@ namespace Noggit::Formats::ADT
       return payload;
     }
 
-    void save_parts(std::vector<std::pair<std::string, std::vector<std::uint8_t>>> const& parts)
+    void transaction_log(QString const& message)
     {
+      Log << message.toStdString() << std::endl;
+    }
+
+    auto retail_model_id_verifier()
+    {
+      return [checked = std::set<std::uint32_t>{}](std::uint32_t id) mutable {
+        if (checked.contains(id)) return true;
+        BlizzardArchive::ClientFile file(BlizzardArchive::Listfile::FileKey(id),
+          Noggit::Application::NoggitApplication::instance()->clientData());
+        if (file.getSize() < 4 || (std::memcmp(file.getBuffer(), "MD20", 4)
+                               && std::memcmp(file.getBuffer(), "MD21", 4))) return false;
+        checked.insert(id);
+        return true;
+      };
+    }
+
+    ModelExtent retail_model_extent()
+    {
+      return [assets = std::map<std::uint32_t, UidBounds>{}](RetailObjectTransfer::Bytes const& record) mutable {
+        auto const id = RetailObjectTables::word(record, 0);
+        auto it = assets.find(id);
+        if (it == assets.end())
+        {
+          auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
+          BlizzardArchive::ClientFile file(BlizzardArchive::Listfile::FileKey(id), client);
+          if (!file.getSize()) throw std::runtime_error("Missing M2 for LOD bounds: " + std::to_string(id));
+          auto const* begin = reinterpret_cast<std::uint8_t const*>(file.getBuffer());
+          it = assets.emplace(id, readUidAssetBounds({begin, begin + file.getSize()}, false, false)).first;
+        }
+        auto const world = transformModelBounds(it->second, record);
+        return RetailObjectTransfer::extent({world.min.x, world.min.y, world.min.z, world.max.x, world.max.y, world.max.z});
+      };
+    }
+
+    QString transaction_project()
+    {
+      return QString::fromStdString(Noggit::Project::CurrentProject::get()->ProjectPath);
+    }
+
+    // Consult adjacent native tiles and authored OBJ1 files for the same map.
+    // Resolve each reference against the same effective WDT as the destination.
+    std::vector<RetailObjectTransfer::Bytes> load_model_lod_donors(std::string const& root_path)
+    {
+      auto const root = QFileInfo(QDir::fromNativeSeparators(QString::fromStdString(root_path)).toLower());
+      auto const map = root.dir().dirName();
+      auto const name = root.completeBaseName();
+      auto const xz = name.mid(map.size() + 1).split('_');
+      bool ok_x = false, ok_z = false;
+      auto const x = xz.value(0).toInt(&ok_x), z = xz.value(1).toInt(&ok_z);
+      if (!name.startsWith(map + '_') || xz.size() != 2 || !ok_x || !ok_z ||
+          x < 0 || x >= 64 || z < 0 || z >= 64)
+        throw std::runtime_error("Cannot locate OBJ1 donor tiles for " + root_path);
+      std::set<QString> candidates;
+      for (int tx = std::max(0,x-1); tx <= std::min(63,x+1); ++tx)
+        for (int tz = std::max(0,z-1); tz <= std::min(63,z+1); ++tz)
+          candidates.insert(map + '_' + QString::number(tx) + '_' + QString::number(tz) + "_obj1.adt");
+      QDir directory(QDir(transaction_project()).filePath(root.path()));
+      for (auto const& file : directory.entryList({map + "_*_*_obj1.adt"}, QDir::Files))
+        candidates.insert(file.toLower());
+      candidates.erase(name + "_obj1.adt");
+
+      using Key = BlizzardArchive::Listfile::FileKey;
+      BlizzardArchive::ClientFile wdt_file(Key(root.dir().filePath(map + ".wdt").toStdString()),
+        Noggit::Application::NoggitApplication::instance()->clientData());
+      RetailWorldTables::Bytes const wdt(wdt_file.getBuffer(), wdt_file.getBuffer() + wdt_file.getSize());
+      auto const maid = RetailWorldTables::tileFileTable(wdt);
+      std::vector<RetailObjectTransfer::Bytes> result;
+      for (auto const& file : candidates)
+      {
+        auto const coords = file.mid(map.size() + 1).split('_');
+        auto const tx = coords.value(0).toInt(&ok_x), tz = coords.value(1).toInt(&ok_z);
+        if (coords.size() != 3 || !ok_x || !ok_z || tx < 0 || tx >= 64 || tz < 0 || tz >= 64) continue;
+        auto const path = root.dir().filePath(file);
+        RetailResourceSave::TileFileIds ids;
+        if (maid)
+        {
+          auto const at = RetailWorldTables::tileFileOffset(*maid,tx,tz,RetailWorldTables::TileFile::Obj1);
+          ids.emplace().emplace(path,RetailWorldTables::read(wdt,at));
+        }
+        auto const key = RetailResourceSave::sourceKey(ids,path.toStdString());
+        if (!key) continue;
+        auto part = read_part(*key,false);
+        if (part.present && !part.bytes.empty()) result.push_back(std::move(part.bytes));
+      }
+      return result;
+    }
+
+    void save_parts(std::string const& root_path,
+                    std::vector<std::pair<std::string, std::vector<std::uint8_t>>> const& parts,
+                    SplitAdtSave::TileParts* staged = nullptr,
+                    RetailResourceSave::MaterialIds const& materialIds = {})
+    {
+      auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
+      if (client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
+      {
+        auto const fileIds = RetailResourceSave::tileFileIds(QString::fromStdString(root_path));
+        std::vector<SplitAdtSave::Part> changed;
+        for (auto const& [logical_path, bytes] : parts)
+        {
+          BlizzardArchive::Listfile::FileKey const key(logical_path);
+          auto const name = QString::fromStdString(key.filepath()).replace('\\', '/').toLower();
+          bool const needsLink = fileIds && fileIds->count(name) && !fileIds->at(name);
+          if (!needsLink && client_data->exists(key))
+          {
+            BlizzardArchive::ClientFile current(key, client_data);
+            if (current.getSize() == bytes.size()
+                && (bytes.empty() || std::memcmp(current.getBuffer(), bytes.data(), bytes.size()) == 0))
+              continue;
+          }
+          if (bytes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            throw std::runtime_error("Modern ADT part is too large to stage: " + logical_path);
+          changed.push_back({QString::fromStdString(logical_path),
+            QByteArray(reinterpret_cast<char const*>(bytes.data()), static_cast<int>(bytes.size()))});
+        }
+        SplitAdtSave::TileParts tile{QString::fromStdString(root_path), std::move(changed), materialIds};
+        if (staged)
+          *staged = std::move(tile);
+        else
+          RetailResourceSave::saveGroup(transaction_project(), {std::move(tile)}, transaction_log);
+        return;
+      }
+      if (staged)
+        throw std::runtime_error("Staged split ADT saves require Retail.");
+
       struct PendingPart
       {
         QString path;
@@ -1235,19 +2141,11 @@ namespace Noggit::Formats::ADT
         QByteArray original;
         std::unique_ptr<QSaveFile> file;
       };
-      auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
       std::vector<PendingPart> pending;
       pending.reserve(parts.size());
       for (auto const& [logical_path, bytes] : parts)
       {
         BlizzardArchive::Listfile::FileKey key(logical_path);
-        if (client_data->version() == BlizzardArchive::ClientVersion::RETAIL && client_data->exists(key))
-        {
-          BlizzardArchive::ClientFile current(key, client_data);
-          if (current.getSize() == bytes.size()
-              && (bytes.empty() || std::memcmp(current.getBuffer(), bytes.data(), bytes.size()) == 0))
-            continue; // Identical to the client file; no override is written.
-        }
         auto const disk_path = client_data->getDiskPath(key);
         std::filesystem::create_directories(std::filesystem::path(disk_path).parent_path());
         PendingPart part{QString::fromStdString(disk_path), false, {}, nullptr};
@@ -1342,24 +2240,44 @@ namespace Noggit::Formats::ADT
       TerrainLodReferenceInspection inspection;
       std::string origin;
       std::optional<LodBytes> calibrated_lod;
+      bool rebuilt_from_retained = false;
     };
 
     LodReference resolve_lod_reference(ShadowlandsADTBackingStore const& backing,
-                                       LodBytes const& lod)
+                                       LodBytes const& lod, bool recover_from_retained = false)
     {
       auto const base = ".noggit/lod-reference/" + backing.source.root_path;
       std::string failures;
-      auto attempt = [&](std::string const& origin, auto&& load) -> std::optional<LodReference> {
+      auto attempt = [&](std::string const& origin, auto&& load, bool requireExactLayout = false)
+        -> std::optional<LodReference> {
         try
         {
           auto candidate = load();
           if (!candidate) return std::nullopt;
           std::optional<LodBytes> calibrated;
           if (candidate->second != lod)
-            calibrated = TerrainLodUpdater::calibrateReference(candidate->first, candidate->second, lod);
+          {
+            try
+            {
+              calibrated = TerrainLodUpdater::calibrateReference(candidate->first, candidate->second, lod);
+            }
+            catch (std::exception const&)
+            {
+              if (!recover_from_retained || (origin != "retained" && origin != "client archives")) throw;
+              auto reference = TerrainLodUpdater::inspectReference(candidate->first, candidate->second);
+              if (!TerrainLodUpdater::canRebuildFromRetained(backing.part(ShadowlandsADTPart::Root).bytes,
+                                                            lod, candidate->second, reference))
+                throw;
+              return LodReference{std::move(candidate->first), std::move(reference), origin,
+                                  std::move(candidate->second), true};
+            }
+          }
           auto inspection = TerrainLodUpdater::inspectReference(candidate->first,
             calibrated ? *calibrated : lod);
           if (!inspection.usable) throw std::runtime_error(inspection.diagnostics);
+          if (requireExactLayout && (!inspection.unique_layout || !inspection.sample_count
+              || inspection.matches[static_cast<std::size_t>(*inspection.unique_layout)] != inspection.sample_count))
+            throw std::runtime_error("Current heights do not fully match a unique layout: " + inspection.diagnostics);
           return LodReference{std::move(candidate->first), std::move(inspection), origin, std::move(calibrated)};
         }
         catch (std::exception const& error)
@@ -1411,6 +2329,19 @@ namespace Noggit::Formats::ADT
             return Pair{LodBytes(root.begin(), root.end()), LodBytes(old_lod.begin(), old_lod.end())};
           })) return std::move(*archive);
 
+      // A previously rebuilt project can lose its retained baseline even
+      // though its saved ROOT and LOD still match. Only use the loaded,
+      // on-disk project pair, never the edited ROOT being saved.
+      if (auto saved = attempt("saved project pair", [&]() -> std::optional<Pair> {
+            auto saved_root = read_reference_file(project_file(backing.source.root_path));
+            auto saved_lod = read_reference_file(project_file(backing.source.paths[part_index(ShadowlandsADTPart::Lod)]));
+            if (!saved_root || !saved_lod) return std::nullopt;
+            if (!backing.has(ShadowlandsADTPart::Root) || *saved_root != backing.part(ShadowlandsADTPart::Root).bytes
+                || *saved_lod != lod)
+              throw std::runtime_error("Saved ROOT/LOD differs from the loaded inputs.");
+            return Pair{std::move(*saved_root), std::move(*saved_lod)};
+          }, true)) return std::move(*saved);
+
       throw std::runtime_error("No coherent ROOT/LOD reference. " + failures
         + "Choose a LOD reference folder containing the original pair for this tile.");
     }
@@ -1460,7 +2391,7 @@ namespace Noggit::Formats::ADT
       std::vector<std::uint8_t> const& root, std::vector<std::uint8_t>& obj1,
       std::vector<std::uint8_t>& lod,
       std::vector<std::pair<std::string, std::vector<std::uint8_t>>>& lod_reference_parts,
-      std::string* failure = nullptr, bool force_refinement = false)
+      std::string* failure = nullptr, bool force_refinement = false, bool recover_from_retained = false)
     {
       bool lod_updated = false;
       auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
@@ -1476,7 +2407,7 @@ namespace Noggit::Formats::ADT
         std::optional<LodReference> reference;
         try
         {
-          reference = resolve_lod_reference(backing, lod);
+          reference = resolve_lod_reference(backing, lod, recover_from_retained);
           std::string diagnostics;
           auto updated_lod = TerrainLodUpdater::update(reference->root,
             reference->calibrated_lod ? *reference->calibrated_lod : lod, root,
@@ -1490,7 +2421,8 @@ namespace Noggit::Formats::ADT
           obj1 = std::move(updated_obj1);
           lod_updated = true;
           Log << "[Terrain LOD] " << backing.source.root_path << ": reference="
-              << reference->origin << (reference->calibrated_lod ? " (terrain indexing verified; heights recalibrated)" : "")
+              << reference->origin << (reference->rebuilt_from_retained ? " (mesh rebuilt from verified reference topology)"
+                : reference->calibrated_lod ? " (terrain indexing verified; heights recalibrated)" : "")
               << "; " << diagnostics << std::endl;
         }
         catch (std::exception const& error)
@@ -1605,7 +2537,7 @@ namespace Noggit::Formats::ADT
       throw std::runtime_error("Cannot save the project LOD reference folder.");
   }
 
-  void ShadowlandsADTCodec::rebuildDerived(std::string const& root_path)
+  void ShadowlandsADTCodec::rebuildDerived(std::string const& root_path, bool recover_from_retained)
   {
     auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
     if (client->version() != BlizzardArchive::ClientVersion::RETAIL)
@@ -1615,12 +2547,13 @@ namespace Noggit::Formats::ADT
     std::vector<std::uint8_t> lod;
     std::vector<std::pair<std::string, std::vector<std::uint8_t>>> parts;
     std::string failure;
-    if (!update_lod(backing, backing.part(ShadowlandsADTPart::Root).bytes, obj1, lod, parts, &failure, true))
+    if (!update_lod(backing, backing.part(ShadowlandsADTPart::Root).bytes, obj1, lod, parts,
+                    &failure, true, recover_from_retained))
       throw std::runtime_error("LOD could not be rebuilt: " + failure);
     parts.emplace_back(backing.source.paths[part_index(ShadowlandsADTPart::Lod)], std::move(lod));
     if (backing.has(ShadowlandsADTPart::Obj1))
       parts.emplace_back(backing.source.paths[part_index(ShadowlandsADTPart::Obj1)], std::move(obj1));
-    save_parts(parts);
+    save_parts(root_path, parts);
   }
 
   ShadowlandsADTRawPart const& ShadowlandsADTBackingStore::part(ShadowlandsADTPart part) const noexcept
@@ -1645,26 +2578,203 @@ namespace Noggit::Formats::ADT
     return source;
   }
 
+  namespace
+  {
+    ChunkView nativeTerrainChunk(std::vector<std::uint8_t> const& root, unsigned x, unsigned z)
+    {
+      if (x >= 16 || z >= 16)
+        throw std::runtime_error("Chunk coordinates must be in 0..15.");
+      unsigned index = 0;
+      for (auto const& chunk : parse_chunks(root, "Retail ROOT"))
+        if (chunk.magic == fourcc('M','C','N','K') && index++ == z * 16 + x)
+        {
+          auto const offset = chunk.payload;
+          if (chunk.size < 128 || RetailLiquid::word(root, offset + 4) != x
+                               || RetailLiquid::word(root, offset + 8) != z)
+            throw std::runtime_error("Unexpected Retail ROOT chunk order.");
+          return chunk;
+        }
+      throw std::runtime_error("Retail ROOT chunk was not found.");
+    }
+
+    std::vector<std::uint8_t> payloadOf(std::vector<std::uint8_t> const& file, ChunkView const& view)
+    {
+      return {file.begin() + view.payload, file.begin() + view.payload + view.size};
+    }
+  }
+
+  void ShadowlandsADTCodec::swapRetailOverlays(ShadowlandsADTBackingStore& backing, unsigned x, unsigned z,
+                                               unsigned a, unsigned b, std::uint32_t expectedA, std::uint32_t expectedB)
+  {
+    auto const& root = backing.part(ShadowlandsADTPart::Root).bytes;
+    auto const terrain = nativeTerrainChunk(root, x, z);
+    auto const rootSubs = parse_chunks(root, terrain.payload + 128, terrain.payload + terrain.size, "Retail ROOT MCNK");
+    auto const* extended = find_chunk(rootSubs, fourcc('M','P','T','X'));
+    if (std::count_if(rootSubs.begin(), rootSubs.end(), [](auto const& chunk) {
+          return chunk.magic == fourcc('M','P','T','X');
+        }) > 1)
+      throw std::runtime_error("Multiple MPTX blocks require version-specific remapping.");
+
+    auto& tex = backing.part(ShadowlandsADTPart::Tex0).bytes;
+    auto const top = parse_chunks(tex, "Retail TEX0");
+    auto const* palette = find_chunk(top, fourcc('M','D','I','D'));
+    unsigned index = 0;
+    for (auto const& chunk : top)
+      if (chunk.magic == fourcc('M','C','N','K') && index++ == z * 16 + x)
+      {
+        auto const subs = parse_chunks(tex, chunk.payload, chunk.payload + chunk.size, "Retail TEX0 MCNK");
+        auto const* layers = find_chunk(subs, fourcc('M','C','L','Y'));
+        auto const* alpha = find_chunk(subs, fourcc('M','C','A','L'));
+        if (!palette || !layers || !alpha || std::max(a, b) >= layers->size / 16)
+          throw std::runtime_error("Incomplete Retail overlay records.");
+        auto const matches = [&](unsigned layer, std::uint32_t expected)
+        {
+          auto const entry = RetailLiquid::word(tex, layers->payload + layer * 16);
+          return entry < palette->size / 4 && RetailLiquid::word(tex, palette->payload + entry * 4) == expected;
+        };
+        if (!matches(a, expectedA) || !matches(b, expectedB))
+          throw std::runtime_error("The requested slots no longer contain the expected FileDataIDs.");
+        auto mcly = payloadOf(tex, *layers);
+        auto mcal = payloadOf(tex, *alpha);
+        RetailTerrainPatch::swapOverlays(mcly, mcal, a, b, payloadOf(root, terrain),
+                                        extended ? payloadOf(root, *extended) : std::vector<std::uint8_t>{});
+        std::copy(mcly.begin(), mcly.end(), tex.begin() + layers->payload);
+        std::copy(mcal.begin(), mcal.end(), tex.begin() + alpha->payload);
+        return;
+      }
+    throw std::runtime_error("Retail TEX0 chunk was not found.");
+  }
+
+  bool ShadowlandsADTCodec::setRetailHole(ShadowlandsADTBackingStore& backing, unsigned x, unsigned z,
+                                          unsigned cellX, unsigned cellZ, bool hole)
+  {
+    auto& root = backing.part(ShadowlandsADTPart::Root).bytes;
+    auto const chunk = nativeTerrainChunk(root, x, z);
+    auto data = payloadOf(root, chunk);
+    if (!RetailTerrainPatch::setHole(data, cellX, cellZ, hole))
+      return false;
+    std::copy_n(data.begin(), 4, root.begin() + chunk.payload);
+    std::copy_n(data.begin() + 20, 8, root.begin() + chunk.payload + 20);
+    return true;
+  }
+
+  std::array<unsigned, 3> ShadowlandsADTCodec::clipRetailLiquid(ShadowlandsADTBackingStore& backing,
+    double localX, double localZ, double radius, double selectionRadius, double level, unsigned type)
+  {
+    auto& root = backing.part(ShadowlandsADTPart::Root).bytes;
+    auto data = RetailLiquid::mh2o(root);
+    auto const result = RetailTerrainPatch::clipLiquid(data, localX, localZ, radius, selectionRadius, level, type);
+    auto const top = parse_chunks(root, "Retail ROOT");
+    auto const* liquid = find_chunk(top, fourcc('M','H','2','O'));
+    std::copy(data.begin(), data.end(), root.begin() + liquid->payload);
+    return {result.kept, result.removed, result.edge};
+  }
+
+  void ShadowlandsADTCodec::saveRetailPart(ShadowlandsADTBackingStore const& backing, ShadowlandsADTPart part)
+  {
+    save_parts(backing.source.root_path, {{backing.source.paths[part_index(part)], backing.part(part).bytes}});
+  }
+
+  unsigned ShadowlandsADTCodec::normalizeRetailDoodadFileIds(ShadowlandsADTBackingStore& backing)
+  {
+    auto& obj = backing.part(ShadowlandsADTPart::Obj0).bytes;
+    auto const top = parse_chunks(obj, "Retail OBJ0");
+    for (auto const& chunk : top)
+      if (chunk.size && (chunk.magic == fourcc('M','M','I','D') || chunk.magic == fourcc('M','M','D','X')))
+        throw std::runtime_error("OBJ0 contains a filename table; inspect the placement encoding first.");
+    auto const* doodads = find_chunk(top, fourcc('M','D','D','F'));
+    if (!doodads) return 0;
+    auto data = payloadOf(obj, *doodads);
+    auto const restored = RetailTerrainPatch::normalizeDoodadFileIds(data, retail_model_id_verifier());
+    std::copy(data.begin(), data.end(), obj.begin() + doodads->payload);
+    return restored;
+  }
+
+  unsigned ShadowlandsADTCodec::restoreRetailModelLod(ShadowlandsADTBackingStore& backing, std::uint32_t modelId,
+    std::vector<std::uint8_t> const* donor, bool* usedDonor, std::set<std::uint32_t> const& syncExisting)
+  {
+    if (!backing.has(ShadowlandsADTPart::Obj1)) throw std::runtime_error("Tile has no OBJ1 LOD placements");
+    return restore_model_lod(backing.part(ShadowlandsADTPart::Obj0).bytes,
+      backing.part(ShadowlandsADTPart::Obj1).bytes, modelId, retail_model_extent(), donor, usedDonor, syncExisting);
+  }
+
+  std::vector<std::uint8_t> ShadowlandsADTCodec::loadRetailModelLodDonor(std::string const& rootPath)
+  {
+    auto const ids = RetailResourceSave::tileFileIds(QString::fromStdString(rootPath));
+    auto const source = makeSource(rootPath);
+    auto const key = RetailResourceSave::sourceKey(ids,source.paths[part_index(ShadowlandsADTPart::Obj1)]);
+    if (!key) throw std::runtime_error("Donor tile has no referenced OBJ1 file");
+    return read_part(*key, true).bytes;
+  }
+
   ShadowlandsADTBackingStore ShadowlandsADTCodec::loadBackingStore(std::string const& root_path)
   {
+    auto const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL;
+    if (retail)
+      SplitAdtSave::recover(transaction_project(), QString::fromStdString(root_path), transaction_log);
     ShadowlandsADTBackingStore backing;
     backing.source = makeSource(root_path);
 
-    backing.parts[part_index(ShadowlandsADTPart::Root)] =
-      read_part(backing.source.paths[part_index(ShadowlandsADTPart::Root)], true);
-    backing.parts[part_index(ShadowlandsADTPart::Tex0)] =
-      read_part(backing.source.paths[part_index(ShadowlandsADTPart::Tex0)], true);
-    backing.parts[part_index(ShadowlandsADTPart::Obj0)] =
-      read_part(backing.source.paths[part_index(ShadowlandsADTPart::Obj0)], true);
-
-    // These are not required by every map/tile.  They are nevertheless loaded
-    // when available so future native writers can preserve their contents.
-    backing.parts[part_index(ShadowlandsADTPart::Obj1)] =
-      read_part(backing.source.paths[part_index(ShadowlandsADTPart::Obj1)], false);
-    backing.parts[part_index(ShadowlandsADTPart::Lod)] =
-      read_part(backing.source.paths[part_index(ShadowlandsADTPart::Lod)], false);
+    auto const ids = retail ? RetailResourceSave::tileFileIds(QString::fromStdString(root_path)) : std::nullopt;
+    for (auto const part : {ShadowlandsADTPart::Root, ShadowlandsADTPart::Tex0, ShadowlandsADTPart::Obj0,
+                            ShadowlandsADTPart::Obj1, ShadowlandsADTPart::Lod})
+    {
+      auto const& path = backing.source.paths[part_index(part)];
+      bool const optional = part == ShadowlandsADTPart::Obj1 || part == ShadowlandsADTPart::Lod;
+      if (auto const key = RetailResourceSave::sourceKey(ids, path))
+      {
+        try
+        {
+          backing.part(part) = read_part(*key, ids.has_value() || !optional);
+          continue;
+        }
+        catch (std::exception const&)
+        {
+          auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
+          if (!retail || part != ShadowlandsADTPart::Tex0 || client->exists(*key)) throw;
+        }
+      }
+      if (part == ShadowlandsADTPart::Tex0)
+      {
+        auto const& root = backing.part(ShadowlandsADTPart::Root).bytes;
+        auto const chunks = parse_chunks(root, "Retail ROOT");
+        auto const* version = find_chunk(chunks, fourcc('M','V','E','R'));
+        if (!version || version->size != 4) throw std::runtime_error("Invalid Retail ROOT version: " + path);
+        auto bytes = chunk_bytes(root, *version);
+        auto const palette = make_chunk(fourcc('M','D','I','D'), {});
+        bytes.insert(bytes.end(), palette.begin(), palette.end());
+        auto const emptyChunk = make_chunk(fourcc('M','C','N','K'), {});
+        unsigned count = 0;
+        std::array<bool, 256> seen{};
+        for (auto const& chunk : chunks)
+        {
+          if (chunk.magic != fourcc('M','C','N','K')) continue;
+          if (chunk.size < 128 || RetailLiquid::word(root, chunk.payload + 12) != 0)
+            throw std::runtime_error("TEX0 is missing but ROOT declares texture layers. Supply the original TEX0 for " + path);
+          auto const x = RetailLiquid::word(root, chunk.payload + 4);
+          auto const z = RetailLiquid::word(root, chunk.payload + 8);
+          if (x >= 16 || z >= 16 || seen[z * 16 + x])
+            throw std::runtime_error("Invalid terrain chunk coordinates for " + path);
+          seen[z * 16 + x] = true;
+          bytes.insert(bytes.end(), emptyChunk.begin(), emptyChunk.end());
+          ++count;
+        }
+        if (count != 256) throw std::runtime_error("Invalid terrain chunk count for " + path);
+        backing.part(part).bytes = std::move(bytes);
+        backing.part(part).present = true;
+      }
+      else if (!optional)
+        throw std::runtime_error("Required Retail resource has no MAID entry or authored project file: " + path);
+    }
 
     return backing;
+  }
+
+  void ShadowlandsADTCodec::recoverPendingSaves()
+  {
+    auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
+    if (client && client->version() == BlizzardArchive::ClientVersion::RETAIL)
+      SplitAdtSave::recoverAll(transaction_project(), transaction_log);
   }
 
   ShadowlandsADTBackingStore ShadowlandsADTCodec::createBackingStore(
@@ -1724,21 +2834,15 @@ namespace Noggit::Formats::ADT
     ShadowlandsADTBackingStore const& backing,
     std::vector<std::uint8_t> const& legacy_adt,
     RetailObjectTransfer::WmoSources const* wmo_sources,
-    derived_save_policy derived)
+    derived_save_policy derived, RetailShadowEdits const& shadowEdits,
+    TextureParameterEdits const& textureParameters, SplitAdtSave::TileParts* staged,
+    RetailObjectTransfer::ModelSources const* model_sources, RetailObjectTransfer::SaveResult* objectResult)
   {
-    auto root = rewrite_mcnks(backing.part(ShadowlandsADTPart::Root).bytes, legacy_adt, true);
-    auto tex0 = rewrite_mcnks(backing.part(ShadowlandsADTPart::Tex0).bytes, legacy_adt, false);
-    auto obj0 = backing.part(ShadowlandsADTPart::Obj0).bytes;
-
-    auto const legacy_chunks = parse_chunks(legacy_adt, "legacy ADT");
-    for (auto const magic : {fourcc('M','H','2','O'), fourcc('M','F','B','O')})
-    {
-      if (auto const* replacement = find_chunk(legacy_chunks, magic))
-        root = replace_top_level_chunk(root, magic, chunk_bytes(legacy_adt, *replacement));
-    }
-
+    auto const* edits = Noggit::Application::NoggitApplication::instance()->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL
+      ? &shadowEdits : nullptr;
     auto const texture_paths = legacy_string_table(legacy_adt, fourcc('M','T','E','X'));
-    auto const texture_ids = resolve_file_ids(texture_paths);
+    RetailResourceSave::MaterialIds newMaterialIds;
+    auto const texture_ids = resolve_file_ids(texture_paths, newMaterialIds);
     auto const& old_tex0 = backing.part(ShadowlandsADTPart::Tex0).bytes;
     auto const old_chunks = parse_chunks(old_tex0, "original TEX0");
     std::vector<std::uint32_t> old_texture_ids;
@@ -1750,18 +2854,38 @@ namespace Noggit::Formats::ADT
       if (mdid->size)
         std::memcpy(old_texture_ids.data(), old_tex0.data() + mdid->payload, mdid->size);
     }
+    auto* project = Noggit::Project::CurrentProject::get();
+    bool const build70575 = edits && project->ClientDatabase && project->buildId() == 70575;
+    TexturePaletteRemap const texture_remap{old_texture_ids, texture_ids, build70575};
+    std::array<bool, 256> texShadowMaps{};
+    std::array<PredominantSlotChanges, 256> slot_changes{};
+    auto tex0 = rewrite_mcnks(old_tex0, legacy_adt, false, edits, texShadowMaps, edits ? &texture_remap : nullptr, &slot_changes);
+    auto root = rewrite_mcnks(backing.part(ShadowlandsADTPart::Root).bytes, legacy_adt, true, edits, texShadowMaps, nullptr, &slot_changes);
+    auto obj0 = backing.part(ShadowlandsADTPart::Obj0).bytes;
+
+    auto const legacy_chunks = parse_chunks(legacy_adt, "legacy ADT");
+    for (auto const magic : {fourcc('M','H','2','O'), fourcc('M','F','B','O')})
+    {
+      if (auto const* replacement = find_chunk(legacy_chunks, magic))
+        root = replace_top_level_chunk(root, magic, chunk_bytes(legacy_adt, *replacement));
+    }
     for (auto const magic : {fourcc('M','H','I','D'), fourcc('M','T','X','P')})
     {
-      if (auto const* table = find_chunk(old_chunks, magic))
+      auto const* table = find_chunk(old_chunks, magic);
+      bool const parameters = magic == fourcc('M','T','X','P');
+      if (table || (parameters && !textureParameters.empty()))
       {
-        std::vector<std::uint8_t> default_record(magic == fourcc('M','H','I','D') ? 4 : 16, 0);
-        if (default_record.size() == 16)
+        std::vector<std::uint8_t> default_record(parameters ? 16 : 4, 0);
+        if (parameters)
         {
           float const height_offset = 1.0f;
           std::memcpy(default_record.data() + 8, &height_offset, sizeof(height_offset));
         }
-        auto const records = remapTextureMetadata(old_texture_ids, texture_ids,
-          std::span<std::uint8_t const>(old_tex0.data() + table->payload, table->size), default_record);
+        auto records = remapTextureMetadata(old_texture_ids, texture_ids,
+          table ? std::span<std::uint8_t const>(old_tex0.data() + table->payload, table->size)
+                : std::span<std::uint8_t const>{}, default_record);
+        if (parameters && !textureParameters.empty())
+          applyTextureParameterEdits(records, texture_ids, textureParameters);
         tex0 = replace_top_level_chunk(tex0, magic, make_chunk(magic, records));
       }
     }
@@ -1772,13 +2896,19 @@ namespace Noggit::Formats::ADT
       == BlizzardArchive::ClientVersion::RETAIL;
     if (retail_objects) RetailObjectTables::validate(obj0, false);
     auto const original_obj0 = obj0;
+    bool const has_obj1 = backing.has(ShadowlandsADTPart::Obj1);
+    auto const empty_obj1 = retail_objects && !has_obj1 ? empty_retail_obj1() : std::vector<std::uint8_t>{};
+    auto const& original_obj1 = has_obj1 ? backing.part(ShadowlandsADTPart::Obj1).bytes : empty_obj1;
     auto const mddf = modern_placements<ENTRY_MDDF>(
-      legacy_adt, fourcc('M','D','D','F'), fourcc('M','M','I','D'), fourcc('M','M','D','X'), obj0);
+      legacy_adt, fourcc('M','D','D','F'), fourcc('M','M','I','D'), fourcc('M','M','D','X'), obj0, model_sources,
+      retail_objects ? std::function<bool(std::uint32_t)>{retail_model_id_verifier()} : nullptr);
     auto modf = modern_placements<ENTRY_MODF>(
       legacy_adt, fourcc('M','O','D','F'), fourcc('M','W','I','D'), fourcc('M','W','M','O'), obj0);
+    bool wmo_metadata_changed = false;
     if (retail_objects && wmo_sources)
     {
-      obj0 = primary_for_save(original_obj0, mddf, modf, *wmo_sources, backing.has(ShadowlandsADTPart::Obj1));
+      obj0 = primary_for_save(original_obj0, mddf, modf, *wmo_sources, !original_obj1.empty(),
+                             &wmo_metadata_changed, model_sources);
       auto const table = RetailObjectTables::chunks(obj0);
       auto const entry = table.at("FDOM");
       modf.assign(obj0.begin() + entry.offset, obj0.begin() + entry.offset + entry.size);
@@ -1791,9 +2921,10 @@ namespace Noggit::Formats::ADT
         << ": M2 unchanged=" << doodads_unchanged << ", WMO unchanged=" << wmos_unchanged
         << ", preserving original objects=" << placements_unchanged << std::endl;
     std::vector<std::uint8_t> obj1;
-    if (backing.has(ShadowlandsADTPart::Obj1))
-      obj1 = obj1_for_save(original_obj0, backing.part(ShadowlandsADTPart::Obj1).bytes, mddf, modf,
-        wmo_sources, retail_objects && obj0 != original_obj0);
+    ModelLodSaveContext model_context{[&] { return load_model_lod_donors(backing.source.root_path); },{},!has_obj1};
+    if (!original_obj1.empty())
+      obj1 = obj1_for_save(original_obj0, original_obj1, mddf, modf,
+        wmo_sources, wmo_metadata_changed, model_sources, retail_model_extent(), &model_context);
     if (!placements_unchanged)
     {
       obj0 = replace_top_level_chunk(
@@ -1814,22 +2945,53 @@ namespace Noggit::Formats::ADT
     bool const defer_lod = retail_objects && derived == derived_save_policy::defer;
     bool const lod_updated = prepare_lod_for_save(backing, root, obj1, lod, lod_reference_parts, derived);
 
+    if (objectResult && retail_objects && (!placements_unchanged || original_obj1 != obj1))
+    {
+      RetailObjectTransfer::ModelSources old_models;
+      auto const old_wmos = RetailObjectTransfer::readWmoSources(original_obj0, original_obj1, true, &old_models);
+      objectResult->wmos = RetailObjectTransfer::readWmoSources(obj0, obj1, true, &objectResult->models);
+      auto discard_unchanged = [](auto& saved, auto const& old) {
+        std::erase_if(saved,[&](auto const& entry) {
+          auto it = old.find(entry.first);
+          return it != old.end() && it->second == entry.second;
+        });
+      };
+      discard_unchanged(objectResult->wmos,old_wmos);
+      discard_unchanged(objectResult->models,old_models);
+    }
+    for (auto const& warning : model_context.warnings)
+    {
+      auto const message = backing.source.root_path + ": " + warning;
+      if (objectResult) objectResult->warnings.push_back(message);
+      else Log << "[ModernADT][Save] " << message << std::endl;
+    }
+    for (auto const& change : slot_changes)
+    {
+      if (!change.collapsed_cells) continue;
+      auto const message = backing.source.root_path + ": chunk (" + std::to_string(change.chunk_x) + ","
+        + std::to_string(change.chunk_y) + "): " + std::to_string(change.collapsed_cells)
+        + " MPTX dominant-material cell(s) fell back to slots 0-7 (Retail client cannot address slots above 7).";
+      if (objectResult) objectResult->texture_warnings.push_back(message);
+      Log << "[ModernADT][Save] " << message << std::endl;
+    }
+
     // Stage the complete tile before replacing any project override.
     std::vector<std::pair<std::string, std::vector<std::uint8_t>>> parts;
     parts.emplace_back(backing.source.paths[part_index(ShadowlandsADTPart::Root)], std::move(root));
     parts.emplace_back(backing.source.paths[part_index(ShadowlandsADTPart::Tex0)], std::move(tex0));
     parts.emplace_back(backing.source.paths[part_index(ShadowlandsADTPart::Obj0)], std::move(obj0));
-    if (backing.has(ShadowlandsADTPart::Obj1))
+    if (has_obj1 || obj1 != empty_obj1)
       parts.emplace_back(backing.source.paths[part_index(ShadowlandsADTPart::Obj1)], std::move(obj1));
     if (!defer_lod && backing.has(ShadowlandsADTPart::Lod))
       parts.emplace_back(backing.source.paths[part_index(ShadowlandsADTPart::Lod)],
                          std::move(lod));
     for (auto& reference_part : lod_reference_parts)
       parts.push_back(std::move(reference_part));
-    save_parts(parts);
+    save_parts(backing.source.root_path, parts, staged, newMaterialIds);
 
-    Log << "[ModernADT][Save] Saved split tile to the project override: "
-        << backing.source.root_path << (defer_lod ? "; derived results deferred" : "") << std::endl;
+    if (!staged)
+      Log << "[ModernADT][Save] Saved split tile to the project override: "
+          << backing.source.root_path << (defer_lod ? "; derived results deferred" : "") << std::endl;
     return lod_updated;
   }
 

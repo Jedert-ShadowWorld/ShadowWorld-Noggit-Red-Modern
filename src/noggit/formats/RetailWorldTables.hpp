@@ -46,6 +46,32 @@ namespace Noggit::Formats::RetailWorldTables
     if (count != 1 || result.size != size) throw std::runtime_error("Invalid world table " + tag);
     return result;
   }
+  // The eight fields of one 32-byte MAID entry. TEX0 is its single texture ADT.
+  enum class TileFile : unsigned { Root, Obj0, Obj1, Tex0, Lod, MapTexture, MapNormal, Minimap };
+
+  inline std::optional<Chunk> tileFileTable(Bytes const& wdt)
+  {
+    auto const list = chunks(wdt);
+    auto const version = required(list, "MVER", 4);
+    if (read(wdt, version.payload) != 18) throw std::runtime_error("Unsupported WDT version");
+    auto const header = required(list, "MPHD", 32);
+    if (!(read(wdt, header.payload) & 0x200u)) return std::nullopt;
+    return required(list, "MAID", 4096 * 32);
+  }
+
+  inline std::size_t tileFileOffset(Chunk const& maid, unsigned x, unsigned z, TileFile role)
+  {
+    if (x >= 64 || z >= 64 || static_cast<unsigned>(role) >= 8)
+      throw std::runtime_error("Invalid MAID tile or role");
+    return maid.payload + (z * 64 + x) * 32 + static_cast<unsigned>(role) * 4;
+  }
+
+  inline void addTileFile(Bytes& wdt, Chunk const& maid, unsigned x, unsigned z, TileFile role, std::uint32_t id)
+  {
+    auto const pos = tileFileOffset(maid, x, z, role);
+    if (!id || read(wdt, pos)) throw std::runtime_error("MAID requires a free slot and a nonzero FileDataID");
+    std::memcpy(wdt.data() + pos, &id, sizeof(id));
+  }
   // Older path-addressed split maps have no terrain-LOD asset at all. Only
   // recognize their conservative legacy header; missing modern assets must
   // continue to fail rather than being reported as successfully rebuilt.
@@ -230,14 +256,22 @@ namespace Noggit::Formats::RetailWorldTables
       if (c == byOffset.end() || c->second.tag != "MARE" || c->second.size != 1090 || !used.insert(p).second)
         throw std::runtime_error("Invalid or shared Retail WDL MARE offset");
       std::optional<std::size_t> holes;
-      auto next = byOffset.find(c->second.payload + c->second.size);
-      if (next != byOffset.end() && next->second.tag == "MAHO")
+      // Retail Azeroth can store an optional MAOE between MARE and MAHO.
+      // Its payload is opaque here. Walk the tile's attachments in place
+      // so updating MAHO never changes MAOE or any chunk offset.
+      bool occlusionAttachment = false;
+      for (auto next = std::next(c); next != byOffset.end(); ++next)
       {
+        if (next->second.tag == "MAOE")
+        {
+          if (occlusionAttachment) throw std::runtime_error("Duplicate Retail WDL MAOE for one tile");
+          occlusionAttachment = true;
+          continue;
+        }
+        if (next->second.tag != "MAHO") break;
         if (next->second.size != 32) throw std::runtime_error("Invalid Retail WDL MAHO size");
+        if (holes) throw std::runtime_error("Duplicate Retail WDL MAHO for one tile");
         holes = next->second.payload;
-        auto following = byOffset.find(next->second.payload + next->second.size);
-        if (following != byOffset.end() && following->second.tag == "MAHO")
-          throw std::runtime_error("Duplicate Retail WDL MAHO for one tile");
       }
       result.emplace(i, WdlTileOffsets{c->second.payload, holes});
     }
@@ -246,7 +280,7 @@ namespace Noggit::Formats::RetailWorldTables
   inline void updateWdlTile(Bytes& bytes, std::map<unsigned, WdlTileOffsets> const& offsets,
                             unsigned tile, void const* outer, void const* inner, WdlHoles const& holes)
   {
-    // Only the selected MARE and its adjacent MAHO may change. Do not insert
+    // Only the selected MARE and the MAHO belonging to it may change. Do not insert
     // chunks here: MAOF and other offset-bearing data must retain their bytes.
     auto it = offsets.find(tile);
     if (it == offsets.end()) throw std::runtime_error("Retail WDL template has no tile; topology rebuild is unsupported");

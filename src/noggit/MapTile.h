@@ -16,6 +16,8 @@
 
 #include <array>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,6 +31,9 @@ namespace math
 class MapChunk;
 struct texture_heightmapping_data;
 class World;
+namespace Noggit::Formats::ADT::SplitAdtSave { struct TileParts; }
+namespace Noggit::Formats::ADT::RetailObjectTransfer { struct SaveResult; }
+namespace Noggit::Formats::ADT { struct ShadowlandsADTBackingStore; }
 
 
 class MapTile : public AsyncObject
@@ -55,7 +60,7 @@ public:
   ~MapTile();
 
   void finishLoading() override;
-  void finishLoadingShadowlandsTerrainOnly();
+  void finishLoadingShadowlandsTerrainOnly(Noggit::Formats::ADT::ShadowlandsADTBackingStore const& backing);
   void waitForChildrenLoaded() override;
 
   //! \todo on destruction, unload ModelInstances and WMOInstances on this tile:
@@ -105,10 +110,24 @@ public:
   void getVertexInternal(float x, float z, glm::vec3* v);
 
 	void CropWater();
-  bool saveTile(World* world, derived_save_policy derived = derived_save_policy::rebuild);
+  bool saveTile(World* world, derived_save_policy derived = derived_save_policy::rebuild,
+                Noggit::Formats::ADT::SplitAdtSave::TileParts* staged = nullptr);
+  void finishRetailSave(World* world, bool lod_updated);
+  static void commitRetailObjectSources(World* world, std::vector<TileIndex> const& tiles);
+  std::vector<std::string> const& retailObjectWarnings() const { return _object_save_warnings; }
+  std::vector<std::string> const& terrainMaterialWarnings() const { return _terrain_material_warnings; }
+  // One summary message per tile when any chunk uses more texture layers than
+  // the Retail client renders. Such layers are saved unchanged.
+  std::vector<std::string> textureLayerWarnings() const;
+  void validateRetailObjectReferences(World* world) const;
 
 private:
-  bool save(World* world, bool save_using_mclq_liquids, derived_save_policy derived);
+  static void applyCommittedObjectSources(World* world, std::vector<MapTile*> const& tiles);
+  std::unique_ptr<Noggit::Formats::ADT::RetailObjectTransfer::SaveResult> _staged_object_sources;
+  std::vector<std::string> _object_save_warnings;
+  std::vector<std::string> _terrain_material_warnings;
+  bool save(World* world, bool save_using_mclq_liquids, derived_save_policy derived,
+            Noggit::Formats::ADT::SplitAdtSave::TileParts* staged);
 
 public:
 
@@ -121,9 +140,9 @@ public:
   bool has_model(uint32_t uid) const;
 
   void remove_model(uint32_t uid);
-  void remove_model(SceneObject* instance);
+  bool remove_model(SceneObject* instance);
   void add_model(uint32_t uid);
-  void add_model(SceneObject* instance);
+  bool add_model(SceneObject* instance);
 
   TileWater Water;
 
@@ -168,6 +187,10 @@ public:
   Noggit::Rendering::FlightBoundsRender* flightBoundsRenderer();;
 
   texture_heightmapping_data GetTextureHeightMappingData(const std::string& name) const;
+  std::map<std::uint32_t, texture_heightmapping_data> textureMaterialSettings() const;
+  bool setTextureMaterialSettings(std::uint32_t file_data_id, texture_heightmapping_data const& data,
+                                  bool uv_scale = true, bool height_scale = false, bool height_offset = false);
+  std::map<std::string, texture_heightmapping_data> retailTextureParameters;
 
   void forceAlphaUpdate();
   bool childrenFinishedLoading();
@@ -179,6 +202,7 @@ private:
   tile_mode _mode;
   bool _tile_is_being_reloaded;
   bool _new_split_tile = false;
+  std::string _incomplete_texture_reason;
 
   bool _extents_dirty = true;
   bool _combined_extents_dirty = true;

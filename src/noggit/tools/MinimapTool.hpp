@@ -5,8 +5,10 @@
 #include <noggit/Tool.hpp>
 #include <noggit/TileIndex.hpp>
 #include <noggit/MinimapRenderSettings.hpp>
+#include <noggit/DerivedMapState.hpp>
 #include <QOpenGLWidget>
 #include <map>
+#include <memory>
 
 class QProgressBar;
 class QPushButton;
@@ -54,7 +56,7 @@ namespace Noggit
 
         // Schedule only the successfully saved set using the existing export queue.
         // Source saves are already complete; failures/cancellation remain pending.
-        bool queueSavedTerrain(std::vector<TileIndex> const& savedTiles);
+        bool queueSavedTerrain(std::vector<TileIndex> const& savedTiles, bool recoverFromRetained = false);
 
     private:
         Ui::MinimapCreator* _minimapTool = nullptr;
@@ -62,13 +64,17 @@ namespace Noggit
         struct ExportJob { TileIndex tile; MinimapGenMode mode; };
         std::vector<ExportJob> _export_jobs;
         std::vector<TileIndex> _heightmap_tiles;
+        std::unique_ptr<DerivedMapState::Export> _export_state;
         MinimapRenderSettings _export_settings;
         QProgressBar* _progress = nullptr;
         QPushButton* _cancel = nullptr;
         unsigned _failed = 0;
         unsigned _blocked = 0;
+        unsigned _deferred = 0;
         std::map<TileIndex, std::string> _terrain_errors;
-        bool beginSaving(std::vector<TileIndex> const* savedTiles = nullptr);
+        bool beginSaving(std::vector<TileIndex> const* savedTiles = nullptr, bool recoverFromRetained = false);
+        bool _recover_from_retained = false;
+        bool checkpointExport(bool force);
         void writeMapTexturePair(TileIndex const& tile);
         bool preRenderLegacy();
         void finishSavingLegacy(QProgressBar* progress, QPushButton* cancel_btn, World* world, MinimapRenderSettings* settings);

@@ -11,6 +11,9 @@ namespace BlizzardArchive
 }
 
 static constexpr int MAX_TEXTURE_LAYERS = 16;
+// The Retail client renders at most eight texture layers per chunk; layers
+// from slot 8 on are valid in Noggit's data model but not shown by the client.
+static constexpr int RETAIL_CLIENT_TEXTURE_LAYERS = 8;
 static constexpr int MAX_ALPHAMAPS = MAX_TEXTURE_LAYERS - 1;
 
 // The terrain shader reads the first 4 layers (3 alphamaps) of a chunk from its

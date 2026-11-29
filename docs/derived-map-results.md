@@ -14,18 +14,35 @@ pending flags persist. Placement references and required OBJ1 placement metadata
 are still saved. The source save is reported as complete and the undo history
 cleared; intentionally deferred results are not a failed save.
 
+### Object draw distance
+
+The editor writes Retail object references and OBJ1 placements during Save.
+A copied M2 inherits the source placement's draw distance. A new M2 from the
+catalog uses a compatible profile for the same FileDataID on the current tile
+or in saved tiles on the map. The same lookup applies to older M2 records whose
+FileDataID flag is repaired during Save. If the editor finds no matching profile
+or the examples disagree, it writes the placement to OBJ0 and reports the tile,
+FileDataID and UID in **Object draw distance**. MCP save commands return these
+details as `object_warnings`.
+
+When a tile needs its first OBJ1, Save includes it in the tile's transaction.
+The FileDataID dialog opens if the editor needs a new number for the WDT link.
+After Save, the editor uses the newly saved placement data for further copies
+and moves during the same session.
+
+### Derived results after Save
+
 **Settings > Retail > Update LOD, map textures and heightmap after saving**
 enables automatic generation (off by default, key
-`retail/generate_derived_on_save`). It schedules only the saved tiles on the
-existing terrain export queue, after source saving succeeds. It does not expand
-the scope to all project tiles or other pending tiles. The normal scene pauses
+`retail/generate_derived_on_save`). After source saving succeeds, the queue
+starts the pending stages for the tiles saved by that operation. The normal scene pauses
 while the queue runs. Failure or cancellation leaves results pending and does not
 undo the completed source save or skip database writes. A new save must wait for
 the active export to finish or be cancelled.
 
-With automatic generation disabled, use **Update project LOD + map textures +
-heightmap** before testing or publishing the map. Tiles with unsaved changes
-must be saved before their derived results are generated.
+With automatic generation disabled, use **Tools > Update pending terrain
+results** before testing or publishing the map. Save any affected tiles with
+unsaved changes before updating their results.
 
 **Save all tiles** covers loaded tiles. A regular save does not process pending
 tiles outside the saved set; use the Minimap Editor controls for those.
@@ -98,19 +115,45 @@ for alpha, shadows and the brush. A chunk exceeding that capacity is reported
 as unsupported and is not exported with a partial texture mapping.
 
 Explicit paired export renders one texture pair per frame and can be cancelled
-between jobs. Both images are first rendered into a private temporary directory
-under `.noggit/derived-staging/`. Both destination `QSaveFile`s are prepared
-before publication; a failed second commit restores the previous first file.
-Pending state is cleared only after both commits succeed. This handles reported
-write errors, but is not a crash-atomic transaction across two files.
+between jobs. It encodes both BLPs in memory and compares their bytes with the
+existing files. Each matching output keeps its existing file. The exporter
+prepares a `QSaveFile` for each changed output before publication. If a commit
+fails, it restores any output it already replaced.
+The pair is eligible for completion once each output is unchanged or has committed.
+The pair remains retryable after interruption. The log identifies diffuse and
+normal preparation, rendering, readback, encoding, comparison and
+publication separately. `render_elapsed_ms` is relative to that image and
+`elapsed_ms` to the start of the pair.
+
+For an interrupted Retail export, open `logs/terrain-export-<UTC timestamp>-<pid>.log`
+in the editor's working directory. The current process flushes the queue scope,
+tile, stage and outcome as it runs. A stage with a begin entry and no end entry
+was in progress at the last recorded event. `log.txt` retains rendering details.
+The timestamp and PID in `logs/session-*.log` identify when a previous log was archived.
 
 ## Updating project terrain
 
-For the open Retail map, **Tools > Update project LOD + map textures +
-heightmap...** runs the same job queue as **Minimap Editor > Generate >
-Update LOD + map textures + heightmap** with **Project tiles (edited areas)**.
-Save terrain edits first; the confirmation shows the number of tiles. The panel
-also offers selected tiles and the whole map.
+**Tools > Update pending terrain results** continues unfinished stages for
+saved tiles of the open map, including after restarting Noggit. This is also
+the default **Pending results (saved tiles)** scope in **Minimap Editor >
+Generate > Update LOD + map textures + heightmap**.
+
+When you reopen a Retail map, the status bar shows how many saved tiles still
+need textures, LOD or heightmap work. Use **Update pending terrain results**
+to resume. The queue records its planned outputs before starting. It saves
+completed stages together after 16 acknowledgements, on cancellation and at
+the end. If the process stops between checkpoints, the next run can repeat
+work completed since the last checkpoint. The WDL and occlusion stage remains
+pending until its map-wide publication succeeds. Two editor sessions sharing
+a project coordinate writes to the same map. Finish or cancel its active
+export before saving split ADTs or applying a UID repair in another session.
+Other maps can be edited independently. If a checkpoint fails, the queue stops
+and reports how to resume using the latest saved data.
+
+**Tools > Rebuild project LOD + map textures + heightmap...** explicitly
+schedules every stage for **Project tiles (edited areas)**. The confirmation
+shows the number of saved tiles. The panel also offers selected tiles and
+the whole map.
 
 Project scope includes tiles with ROOT, TEX0, OBJ0 or OBJ1 files in the
 project, with or without pending markers. LOD and map texture files do not
@@ -118,18 +161,21 @@ select a tile, and neither do OBJ-only neighbour files recorded as UID-repair
 dependencies (see below). Scope is derived from project files, not from a
 comparison with the client data, so earlier full-map outputs can enlarge it.
 
-The operation reads saved terrain, rebuilds terrain and liquid LOD, generates
-both map textures, then updates WDL heights and terrain occlusion for successful
-terrain jobs.
-An unsuccessful terrain job blocks its dependent texture pair; the log names
-the tile and reason. An explicit texture-only export remains independent.
-ROOT/TEX0/OBJ0 are not rewritten; OBJ1 water heights may be updated. Progress
-and cancellation are shown in the status bar; failed and cancelled work stays
-pending. Rendering runs on the render thread.
+The queue rebuilds terrain and liquid LOD, renders paired map textures, samples
+WDL heights per tile, then updates WDL and terrain occlusion once for the sampled
+tiles. A failed LOD rebuild blocks the texture pair for that tile in the same
+queue. WDL sampling reads saved terrain and can proceed independently. The
+log names the affected tile and reason. An explicit texture-only export also
+remains available. ROOT/TEX0/OBJ0 are retained, and OBJ1 water heights may be
+updated during LOD generation.
 
-The log records the start and finish of each terrain export job, including the
-tile, LOD/map-texture/WDL stage and elapsed time. These markers identify the last
-active stage in an interrupted session without logging every terrain chunk.
+The status bar shows the stage, tile or batch size, and the number of completed,
+failed and blocked jobs. Cancel stops between jobs. Failed, blocked and cancelled
+work stays pending. Job timings and specific errors are recorded in the log.
+Where a WDL tile has an existing `MARE`, optional `MAOE` and `MAHO`, Noggit
+updates the height and hole payloads in place and preserves `MAOE` and the
+chunk offsets. A tile that actually needs a missing `MAHO` remains pending
+and is identified in the error.
 
 During the Retail queue, normal scene rendering is paused. The frame timer
 continues advancing jobs, and OpenGL still renders exported textures into an
@@ -187,7 +233,7 @@ terrain's authored grid/centre samples exceeds 8, 4, 2 or 1 world units on the
 four levels, from coarse to fine. The existing terrain vertex pool is reused;
 edge subdivisions propagate across collinear node edges at the same level,
 and tile-border skirts are subdivided with their top edges. Each level has at
-most 16 refinement passes and a triangle budget of
+most 96 refinement passes and a triangle budget of
 `min(65536, max(16384, 4 * originalTriangleCount))`. Exceeding a limit leaves
 LOD pending. These are sample-error bounds, not a continuous-surface or
 game-client visual guarantee.
@@ -283,6 +329,13 @@ directory directly containing the original `<map>_<x>_<y>.adt` and
 are read only. Client archive pairs are another fallback, read without project
 overrides. An ordinary modified map does not require a separate original folder
 when the archive pair is compatible.
+
+If the retained, configured and archive candidates fail, Noggit can recover a
+baseline from the saved project ROOT and LOD. Both files must match the loaded
+inputs, and every height sample must agree with one uniquely identified
+orientation within the normal 0.01-unit tolerance. The regular mesh and output
+validation still applies. A project with a partial or ambiguous match needs a
+compatible reference pair.
 
 Each candidate must pass ROOT/LOD inspection. If its LOD differs from the
 current file, calibration additionally requires the same vertex count and exact

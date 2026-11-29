@@ -7,8 +7,13 @@
 #include <opengl/scoped.hpp>
 
 #include <memory>
+#include <map>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
+
+namespace Noggit::ClientData { struct RetailZoneLightPointEdit; }
 
 constexpr int DAY_DURATION = 2880; // Time Values from 0 to 2880 where each number represents a half minute from midnight to midnight
 
@@ -100,14 +105,24 @@ struct ZoneLight
   std::vector< glm::vec2> points;
 
   // added in 8.2
-  // float zMin = -64000.0f;
-  // float zMin = 64000.0f;
+  float zMin = -64000.0f;
+  float zMax = 64000.0f;
+  unsigned int playerConditionId = 0;
 
   std::array<glm::vec2, 2> _extents; // 2d square corners for fast bounds check before precise polygon intersection check
+  // Corresponds to points in PointOrder order.
+  std::vector<unsigned> pointIds;
   // math::aabb_2d extents;
 
   // Sky* light = nullptr; 
   // std::vector<ZoneLightPoint> points;
+};
+
+struct ZoneLightVertex
+{
+  unsigned zoneId;
+  unsigned pointId;
+  bool operator==(ZoneLightVertex const&) const = default;
 };
 
 struct ZoneLightPoint
@@ -187,6 +202,7 @@ public:
     bool _colors_need_save = true;
     bool _floats_need_save = true;
     bool _is_new_param_record = false;
+    bool retailSkyboxEdited = false;
 
 private: 
     // most common settings
@@ -203,9 +219,6 @@ private:
 
 class Sky 
 {
-private:
-  mutable SkyParam* cachedCurrentParam = nullptr;
-
 public:
   // std::optional<ModelInstance> skybox;
   int Id;
@@ -223,6 +236,9 @@ public:
 
 
   std::optional<SkyParam*> getParam(int param_index) const;
+  std::optional<SkyParam*> getSavedParam(int param_index) const;
+  SkyParam* editRetailParam(int param_index);
+  std::map<int, SkyParam> const& retailEdits() const { return _retailEdits; }
   std::optional<SkyParam*> getCurrentParam() const;;
 
 
@@ -240,8 +256,12 @@ public:
   bool selected() const;
 
   void save_to_dbc();
+  void saveRetail(std::span<Noggit::ClientData::RetailZoneLightPointEdit const> zoneEdits = {});
+  static void clearParamCache();
 
 private:
+  friend class Skies;
+  mutable std::map<int, SkyParam> _retailEdits;
   bool _selected;
 
   int mapId; // just for saving...
@@ -260,7 +280,27 @@ private:
 
   bool _force_update = true;
   int _last_time = -1;
+  int _previewLightId = 0;
+  bool _retailLighting = false;
+  bool _last_global_only = false;
   glm::vec3 _last_pos;
+
+  struct ZoneVertexMove
+  {
+    ZoneLightVertex vertex;
+    glm::vec2 before;
+  };
+  struct ZoneVertexEdit
+  {
+    glm::vec2 saved;
+    glm::vec2 current;
+  };
+  std::optional<ZoneVertexMove> _movingZoneVertex;
+  std::vector<ZoneVertexMove> _zoneVertexUndo;
+  std::map<unsigned, ZoneVertexEdit> _zoneVertexEdits;
+
+  std::pair<ZoneLight*, glm::vec2*> findZoneVertex(ZoneLightVertex vertex);
+  bool setZoneVertexPosition(ZoneLightVertex vertex, glm::vec2 position);
 
   // active render settings after blending between active lights
   // Look at Sky for individual light settings
@@ -301,8 +341,26 @@ public:
   explicit Skies(unsigned int mapid, Noggit::NoggitRenderContext context);
 
   Sky* createNewSky(Sky* old_sky, unsigned int new_id, glm::vec3& pos);
+  Sky* addRetailLight(Sky const& source, unsigned mapId, glm::vec3 position);
+  void deleteRetailLight(unsigned id, unsigned mapId);
+  void saveRetailLighting(Sky& light);
+  bool hasUnsavedZoneLightVertices() const;
+  std::optional<ZoneLightVertex> zoneVertexAt(glm::vec2 mouse, glm::vec2 viewport, glm::mat4 const& viewProjection,
+                                            std::optional<glm::vec3> terrainHit, int selectedId) const;
+  std::optional<glm::vec3> zoneVertexPosition(ZoneLightVertex vertex);
+  bool beginZoneVertexMove(ZoneLightVertex vertex);
+  bool previewZoneVertexMove(glm::vec2 position);
+  void finishZoneVertexMove(bool commit);
+  bool canUndoZoneVertexMove() const { return !_movingZoneVertex && !_zoneVertexUndo.empty(); }
+  std::optional<ZoneLightVertex> undoZoneVertexMove();
 
   Sky* findSkyWeights(glm::vec3 pos);
+  int atmosphereAt(glm::vec3 pos) const;
+  int volumeAt(glm::vec2 mouse, glm::vec2 viewport, glm::mat4 const& viewProjection,
+               glm::vec3 camera, float cullDistance, std::optional<glm::vec3> terrainHit, bool currentOnly,
+               int selectedId = 0);
+  void holdAtmosphere(int id) { if (_previewLightId != id) { _previewLightId = id; force_update(); } }
+  Sky* findDominantSky(bool global_only = false);
 
   Sky* findClosestSkyByWeight();
   Sky* findClosestSkyByDistance(glm::vec3 pos);

@@ -38,7 +38,7 @@ float Brush::getValue(float dist) const
 {
   if (dist > radius)
     return 0.0f;
-  if (dist < iradius)
+  if (dist < iradius || oradius == 0.f)
     return 1.0f;
   return(1.0f - (dist - iradius) / oradius);
 }

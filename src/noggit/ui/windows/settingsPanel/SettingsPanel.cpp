@@ -85,7 +85,7 @@ namespace Noggit
       _retail_generate_derived_on_save->setToolTip(tr(
           "Retail only. Source edits are saved first. When enabled, saved tiles are then processed "
           "by the terrain export queue while scene rendering is paused. When disabled, use "
-          "Update project LOD + map textures + heightmap before testing or publishing the map. "
+          "Use Update pending terrain results before testing or publishing the map. "
           "Existing generated files are kept until that update succeeds."));
       previewLayout->addWidget(_retail_generate_derived_on_save);
       previewLayout->addStretch();

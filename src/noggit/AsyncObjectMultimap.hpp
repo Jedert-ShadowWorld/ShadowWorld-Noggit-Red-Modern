@@ -26,6 +26,21 @@ struct pair_hash
   }
 };
 
+// FileKey's alias equality can ignore one component; pooled keys must compare
+// exactly the same components as pair_hash, including the render context.
+struct pair_equal
+{
+  bool operator()(std::pair<int, BlizzardArchive::Listfile::FileKey> const& left,
+                  std::pair<int, BlizzardArchive::Listfile::FileKey> const& right) const noexcept
+  {
+    auto const& a = left.second;
+    auto const& b = right.second;
+    return left.first == right.first && a.fileDataID() == b.fileDataID()
+      && a.hasFilepath() == b.hasFilepath()
+      && (!a.hasFilepath() || a.filepath() == b.filepath());
+  }
+};
+
 namespace Noggit
 {
 
@@ -164,8 +179,8 @@ namespace Noggit
     }
 
   private:
-    std::unordered_map<std::pair<int, BlizzardArchive::Listfile::FileKey>, T, pair_hash> _elements;
-    std::unordered_map<std::pair<int, BlizzardArchive::Listfile::FileKey>, std::size_t, pair_hash> _counts;
+    std::unordered_map<std::pair<int, BlizzardArchive::Listfile::FileKey>, T, pair_hash, pair_equal> _elements;
+    std::unordered_map<std::pair<int, BlizzardArchive::Listfile::FileKey>, std::size_t, pair_hash, pair_equal> _counts;
     std::mutex mutable _mutex;
   };
 

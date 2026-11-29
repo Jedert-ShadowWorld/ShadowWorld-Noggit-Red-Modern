@@ -1,18 +1,65 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
+#include <span>
 
 class QWidget;
 class DBCFile;
+class Sky;
 #include <string>
 #include <vector>
 #include <QStringList>
+#include <QString>
 
 namespace Noggit::ClientData
 {
+  struct RetailLightingExportOptions
+  {
+    QString coreSourceDirectory;
+    QString outputFile;
+    std::int32_t pushId = 0;
+    std::uint32_t firstUniqueId = 0;
+    std::uint32_t lastUniqueId = 0;
+  };
+
+  struct RetailLightingExportResult
+  {
+    std::uint32_t records = 0;
+    std::uint32_t clientBuild = 0;
+    QStringList tables;
+    QStringList blobTables;
+  };
+
+  struct RetailLightingChangeSummary
+  {
+    std::uint32_t added = 0;
+    std::uint32_t updated = 0;
+    std::uint32_t removed = 0;
+
+    std::uint64_t records() const { return std::uint64_t{added} + updated + removed; }
+  };
+
+  // Exports the saved project overlay, validating the selected core's layouts.
+  RetailLightingExportResult exportRetailLightingHotfix(RetailLightingExportOptions const& options);
+  RetailLightingChangeSummary retailLightingChangeSummary();
+
   // Rows of a supplemental table: native DB2 for Retail projects, the CSV otherwise.
   std::vector<QStringList> supplementalRows(std::string const& table,
       std::string const& legacyCsv, std::vector<std::string> const& columns);
+  struct RetailZoneLightPointEdit
+  {
+    std::uint32_t id;
+    float editorX;
+    float editorZ;
+    float savedEditorX;
+    float savedEditorZ;
+  };
+
+  // Returns the persisted light ID and the profile IDs for all eight states.
+  std::uint32_t saveRetailLight(Sky const& light, int mapId, std::array<unsigned, 8>& profiles,
+                                std::span<RetailZoneLightPointEdit const> zoneEdits = {});
+  void removeRetailLight(unsigned id, int mapId);
   // The wizard updates gMapDB first; this writes the corresponding native row.
   // False means the user cancelled. Failures throw without replacing the DB2.
   bool saveModernMapDB2(std::uint32_t map_id, QWidget* parent);

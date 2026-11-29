@@ -6,10 +6,17 @@
 #include <QWidget>
 #include <noggit/MapView.h>
 #include <QtWidgets/qtreewidget.h>
+#include <cstdint>
+#include <noggit/TileIndex.hpp>
+#include <noggit/formats/wdt/RetailMapLights.hpp>
+#include <functional>
+#include <optional>
 
 class LightViewPreview;
 class LightViewEditor;
 class Sky;
+class SkyParam;
+class SceneObject;
 
 class QPushButton;
 class QDoubleSpinBox;
@@ -19,6 +26,8 @@ class QListWidget;
 class QComboBox;
 class QTabWidget;
 class QCheckBox;
+class QStackedWidget;
+class QVBoxLayout;
 
 namespace Noggit::Ui::Tools
 {
@@ -99,6 +108,31 @@ namespace Noggit::Ui::Tools
 
 		void UpdateWorldTime();
 		void updateLightning();
+		void clearViewportSelection();
+		bool pickAtmosphere(glm::vec2 mouse, glm::vec2 viewport, glm::mat4 const& viewProjection,
+		                    std::optional<glm::vec3> terrainHit, bool currentOnly);
+		void clearAtmospherePin();
+		void refreshTerrainSample();
+		void selectMapPointLight(std::uint32_t id);
+		std::optional<std::uint32_t> applyMapPoint(Formats::RetailMapLights::PointLight const&, bool add);
+		void saveMapPoints();
+		std::optional<glm::vec3> movableLightPosition(std::uint64_t* selectionKey = nullptr) const;
+		void moveSelectedLight(glm::vec3 const& position);
+        void queueSelectedLightMove(glm::vec3 const& position);
+		void showZoneLightVertex(unsigned zoneId, unsigned pointId, glm::vec2 position);
+		bool canUndoZoneLightVertex() const;
+		bool undoZoneLightVertex();
+		QWidget* createLightPlacementControls(QWidget* parent);
+		void refreshLightPlacement();
+		std::optional<glm::vec3> lightPositionAtCursor(SceneObject** reference = nullptr) const;
+        bool eventFilter(QObject* watched, QEvent* event) override;
+        std::function<void()> _copy_light, _cut_light, _paste_light, _undo_light, _delete_light;
+		bool isMapPointEditing() const;
+		bool isTerrainLightingEditing() const;
+		bool isAtmosphereEditing() const;
+		bool isRetailLighting() const { return _retail; }
+		void inspectTerrainLight(MapChunk const& chunk, glm::vec3 position);
+		static int shadowSampleAt(MapChunk const& chunk, glm::vec3 position);
 
     World* _world;
     MapView* _map_view;
@@ -106,16 +140,77 @@ namespace Noggit::Ui::Tools
 		LightningInfoDialog* _lightning_info_dialog;
 
   private:
+		std::optional<std::pair<std::uint64_t, glm::vec3>> _queued_light_move;
+        bool _light_move_scheduled = false;
 
+		struct LightObjectReference
+		{
+			std::uint64_t lightKey;
+			unsigned uid;
+			glm::mat4 transform;
+			QString name;
+		};
+		std::optional<LightObjectReference> _light_object_reference;
+		int _object_placement_mode = 0;
+		std::vector<QWidget*> _placement_controls;
+		bool useLightObjectReference(SceneObject& object, glm::vec3 const& position);
+
+		void clearAtmosphereSelection();
+		QPushButton* _delete_retail_light = nullptr;
+		std::function<void()> _clear_map_point;
+		std::function<std::optional<std::uint32_t>(Formats::RetailMapLights::PointLight, bool)> _apply_map_point;
+		std::function<void()> _save_map_points;
+		void setupMapLightsTab(QWidget* page);
+		std::function<void(std::uint32_t)> _select_map_point;
+		std::function<std::optional<glm::vec3>()> _map_point_position;
+		std::function<void(glm::vec3 const&)> _move_map_point;
+		std::size_t _inspected_map_point_index = 0;
+		std::optional<std::uint32_t> _inspected_map_point;
+		void setupRetailLightingSources(QVBoxLayout* layout);
+		void refreshRetailLightingSource();
+		void exportRetailLighting();
+		QComboBox* _retail_source = nullptr;
+		QStackedWidget* _retail_source_pages = nullptr;
+		QLabel* _retail_source_path = nullptr;
+		QLabel* _retail_source_help = nullptr;
+		QWidget* _retail_adt_controls = nullptr;
+		QPushButton* _retail_export = nullptr;
+		QString _retail_output_path;
+		struct TerrainLightTarget
+		{
+			TileIndex tile;
+			int chunkX, chunkZ, sample;
+			glm::vec3 position;
+			bool rootShadow;
+		};
+		std::optional<TerrainLightTarget> _terrain_target;
+		QLabel* _terrain_sample_label = nullptr;
+		QPushButton* _paint_shadow = nullptr;
+		QPushButton* _erase_shadow = nullptr;
+		QPushButton* _clear_terrain_selection = nullptr;
+		MapChunk* inspectedTerrainChunk() const;
+
+		void editTerrainShadow(bool shadow);
 		std::string getLightName(int light_id, bool global, bool light_zone = false);
 
 		int _selected_sky_id = 0;
+		QComboBox* _atmosphere_scope = nullptr;
+		QCheckBox* _hold_atmosphere = nullptr;
+		std::optional<glm::vec3> _atmosphere_list_origin;
+		void refreshAtmosphereList(bool force = false);
+		int selectedLightId() const;
+		void selectRetailLight(int id, bool scrollToItem = true);
 		Sky* get_selected_sky() const;
+		SkyParam* editableParam();
+		void closeColorEditors();
+		bool _retail;
 
 		std::vector<LightViewPreview*> LightsPreview;
 		std::vector<LightViewEditor*> ActiveEditor;
 
 		QWidget* _light_editing_widget;
+		QWidget* _profile_controls;
+		QWidget* _color_controls;
 		QTabWidget* lightning_tabs;
 
 		// QDial* _time_dial;
@@ -126,6 +221,7 @@ namespace Noggit::Ui::Tools
 
 		QPushButton* save_current_sky_button;
 		QLabel* lightid_label;
+		QLabel* _zone_light_vertex_label = nullptr;
 
 		QCheckBox* global_light_chk;
 		QCheckBox* zone_light_chk;

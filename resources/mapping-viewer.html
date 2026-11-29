@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ru" data-navigation="off">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Noggit · Вид карты</title>
+<style>
+  * { box-sizing: border-box }
+  :root { color-scheme: dark; font: 15px/1.4 system-ui, sans-serif; color: #e3e9ee; background: #101317 }
+  body { margin: 0; height: 100vh; height: 100dvh; display: grid; grid-template-rows: auto minmax(0,1fr) auto }
+  header, footer { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; padding: .65rem 1rem; background: #20242a }
+  h1 { margin: 0; font-size: 1rem }
+  #status { color: #b6c2cc; margin-right: auto }
+  [data-live="true"]::before { content: "● "; color: #77d7a4 }
+  button { color: inherit; border: 1px solid #626c77; border-radius: .35rem; background: #292f36; padding: .35rem .85rem; font: inherit; cursor: pointer }
+  main { display: flex; align-items: center; justify-content: center; overflow: hidden }
+  #frame { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; cursor: crosshair }
+  #frame[hidden] { display: none }
+  output { font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+  #controls { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center }
+  #controls[hidden] { display: none }
+  #controls button:disabled { opacity: .45; cursor: default }
+</style>
+<header>
+  <h1>Noggit · <span id="map">Вид карты</span></h1>
+  <span id="status" role="status">Подключение…</span>
+  <button id="toggle" type="button">Пауза</button>
+</header>
+<main><img id="frame" alt="Карта в окне Noggit" hidden draggable="false"></main>
+<footer>
+  <label id="objectMode" hidden><input id="objects" type="checkbox" checked> Выбирать объекты</label>
+  <output id="point" aria-live="polite">Щёлкните по земле, чтобы получить координаты.</output>
+  <nav id="controls" hidden aria-label="Камера вокруг точки">
+    <button data-action="left">Облететь слева</button>
+    <button data-action="right">Облететь справа</button>
+    <button data-action="higher">Выше</button><button data-action="lower">Ниже</button>
+    <button data-action="near">Ближе</button><button data-action="far">Дальше</button>
+    <button data-action="return">Исходный ракурс</button>
+    <button data-action="sync" hidden>К камере маппера</button>
+  </nav>
+</footer>
+<script>
+  const frame = document.getElementById('frame');
+  const status = document.getElementById('status');
+  const point = document.getElementById('point');
+  const toggle = document.getElementById('toggle');
+  let paused = false, busy = false, timer, revision = 0, pickSequence = 0;
+  const controls = document.getElementById('controls');
+  controls.hidden = document.documentElement.dataset.navigation !== 'on';
+  const side = document.documentElement.dataset.side === 'on';
+  if (side) {
+    document.title = 'Noggit · Камера помощника';
+    document.querySelector('h1').prepend('Камера помощника · ');
+    document.getElementById('objectMode').hidden = false;
+    controls.querySelector('[data-action="sync"]').hidden = false;
+    point.textContent = 'Щёлкните по модели, чтобы выделить её и осмотреть с разных сторон.';
+  }
+  let target, original, lastCamera, navigating = false, freshFrameNeeded = false;
+
+  function updateControls() {
+    for (const button of controls.querySelectorAll('button'))
+      button.disabled = navigating || freshFrameNeeded || !(button.dataset.action === 'sync' ? frame.dataset.viewId :
+        button.dataset.action === 'return' ? original : target);
+  }
+  updateControls();
+
+  function state(message, live = false) {
+    if (status.textContent !== message) status.textContent = message;
+    status.dataset.live = String(live);
+  }
+  function schedule(delay) {
+    clearTimeout(timer);
+    if (!paused && !document.hidden) timer = setTimeout(refresh, delay);
+  }
+  async function refresh(once = false) {
+    if (busy || (paused && !once) || document.hidden) return;
+    busy = true;
+    const requested = revision;
+    let nextUrl, delay = side ? 650 : 200;
+    try {
+      const response = await fetch('frame', {cache: 'no-store'});
+      if (!response.ok) throw new Error();
+      const view = response.headers.get('X-Noggit-View');
+      if (!view) throw new Error();
+      const name = decodeURIComponent(response.headers.get('X-Noggit-Map') || '');
+      nextUrl = URL.createObjectURL(await response.blob());
+      const decoded = new Image();
+      decoded.src = nextUrl;
+      await decoded.decode();
+      if (requested !== revision || document.hidden) return;
+      const previous = frame.getAttribute('src');
+      frame.src = nextUrl;
+      nextUrl = undefined;
+      frame.dataset.viewId = view;
+      frame.hidden = false;
+      freshFrameNeeded = false;
+      updateControls();
+      if (previous) URL.revokeObjectURL(previous);
+      document.getElementById('map').textContent = name;
+      state(paused ? 'Кадр на паузе' : 'В эфире', !paused);
+    } catch {
+      delay = 1500;
+      if (requested === revision) state('Нет нового кадра. Проверьте, открыта ли карта и включён ли MCP.');
+    } finally {
+      if (nextUrl) URL.revokeObjectURL(nextUrl);
+      busy = false;
+      schedule(delay);
+    }
+  }
+  toggle.onclick = () => {
+    paused = !paused;
+    revision++;
+    toggle.textContent = paused ? 'Продолжить' : 'Пауза';
+    state(paused ? 'Кадр на паузе' : 'Подключение…');
+    schedule(0);
+  };
+  document.addEventListener('visibilitychange', () => { revision++; schedule(0); });
+  frame.onclick = async event => {
+    if (navigating || freshFrameNeeded) return;
+    const sequence = ++pickSequence;
+    const bounds = frame.getBoundingClientRect();
+    const query = new URLSearchParams({
+      u: (event.clientX - bounds.left) / bounds.width,
+      v: (event.clientY - bounds.top) / bounds.height,
+      view_id: frame.dataset.viewId
+    });
+    delete point.dataset.position;
+    delete point.dataset.uid;
+    target = undefined;
+    updateControls();
+    point.textContent = 'Определяем точку…';
+    try {
+      const pickModel = side && document.getElementById('objects').checked;
+      const command = {action: 'select', view_id: frame.dataset.viewId, u: Number(query.get('u')), v: Number(query.get('v'))};
+      const response = pickModel
+        ? await fetch('camera?' + new URLSearchParams({command: JSON.stringify(command)}), {method: 'POST', cache: 'no-store'})
+        : await fetch('pick?' + query, {cache: 'no-store'});
+      const hit = await response.json();
+      if (sequence !== pickSequence) return;
+      if (!response.ok) {
+        point.textContent = hit.error || 'Точка недоступна. Попробуйте на новом кадре.';
+        return;
+      }
+      if (pickModel && paused) refresh(true);
+      if (!hit.position) { point.textContent = 'Объект не выбран.'; return; }
+      const [x, height, z] = hit.position;
+      point.dataset.position = JSON.stringify(hit.position);
+      target = hit.position;
+      updateControls();
+      point.textContent = 'X ' + x.toFixed(2) + '   ·   Высота ' + height.toFixed(2) + '   ·   Z ' + z.toFixed(2);
+      if (hit.model) {
+        target = hit.model.center || hit.position;
+        point.dataset.uid = String(hit.model.uid);
+        point.textContent = hit.model.type.toUpperCase() + ' #' + hit.model.uid + ' · ' + hit.model.asset + ' · ' + point.textContent;
+      }
+    } catch {
+      if (sequence === pickSequence) point.textContent = 'Не удалось связаться с редактором.';
+    }
+  };
+  controls.onclick = async event => {
+    const button = event.target.closest('button');
+    if (!button || button.disabled) return;
+    const action = button.dataset.action;
+    const command = {action, view_id: frame.dataset.viewId};
+    if (action === 'return') Object.assign(command, {return_to: original, if_camera: lastCamera});
+    else if (action !== 'sync') command.target = target;
+    navigating = true;
+    updateControls();
+    try {
+      const query = new URLSearchParams({command: JSON.stringify(command)});
+      const response = await fetch('camera?' + query, {method: 'POST', cache: 'no-store'});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Не удалось сменить ракурс.');
+      if (!original || JSON.stringify(lastCamera) !== JSON.stringify(result.return_to)) original = result.return_to;
+      if (action === 'return') original = undefined;
+      lastCamera = result.camera;
+      revision++;
+      freshFrameNeeded = true;
+      paused = false;
+      toggle.textContent = 'Пауза';
+      state('Обновление ракурса…');
+      schedule(0);
+    } catch (error) {
+      point.textContent = error.message;
+    } finally {
+      navigating = false;
+      updateControls();
+    }
+  };
+  schedule(0);
+</script>
+</html>

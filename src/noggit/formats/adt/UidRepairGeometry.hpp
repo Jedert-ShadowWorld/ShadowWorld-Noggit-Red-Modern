@@ -31,7 +31,8 @@ namespace Noggit::Formats::ADT
   using UidLodWriter = std::function<UidRepair::Bytes(UidRepair::Bytes const&,
       UidRepair::Bytes const&, UidRepair::Bytes const&,
       std::map<std::uint32_t, std::array<float, 6>> const&)>;
-  UidBounds readUidAssetBounds(UidRepair::Bytes const&, bool wmo);
+  UidBounds readUidAssetBounds(UidRepair::Bytes const&, bool wmo, bool allowEmptyModelBounds = true);
+  UidBounds transformModelBounds(UidBounds const& local, UidRepair::Bytes const& mddf);
   UidGeometryPlan planUidGeometry(std::vector<UidTile> tiles, bool modern,
       bool scaledWmos, UidAssetReader const&, UidCanonicalAsset const&, UidLodWriter const&,
       bool preserveUids = false);

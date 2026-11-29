@@ -33,6 +33,8 @@ namespace Noggit::Formats::ADT
           std::uint32_t padded=448;std::memcpy(output.data()+start+4,&padded,4);
         }
       }
+      // MPTX may repeat. It has no offset field in this header.
+      if(tag == "MPTX") { p+=8+size; continue; }
       if(!parts.emplace(tag,std::make_pair(static_cast<std::uint32_t>(start+8),size)).second)
         throw std::runtime_error("Duplicate Retail MCNK subchunk");
       p+=8+size;

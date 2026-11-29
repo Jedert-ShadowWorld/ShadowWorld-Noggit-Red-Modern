@@ -6,6 +6,7 @@
 #include <noggit/BoolToggleProperty.hpp>
 #include <noggit/Camera.hpp>
 #include <noggit/Selection.h>
+#include <noggit/TileIndex.hpp>
 #include <noggit/StringHash.hpp>
 #include <noggit/tool_enums.hpp>
 #include <noggit/ui/tools/ViewportGizmo/ViewportGizmo.hpp>
@@ -14,14 +15,21 @@
 #include <opengl/scoped.hpp>
 
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QStringList>
 #include <QtCore/QTimer>
 
 #include <array>
 #include <forward_list>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
 
 
 class DBCFile;
 class World;
+struct WorldRenderParams;
+struct MinimapRenderSettings;
 struct ImGuiContext;
 
 class QSettings;
@@ -53,6 +61,7 @@ namespace Noggit
   namespace Ui::Tools
   {
     class ToolPanel;
+    class LightEditor;
 
     namespace AssetBrowser::Ui
     {
@@ -140,6 +149,7 @@ public:
   Noggit::BoolToggleProperty _draw_models = {true};
   Noggit::BoolToggleProperty _draw_model_animations = {true};
   Noggit::BoolToggleProperty _draw_hole_lines = {false};
+  Noggit::BoolToggleProperty _draw_layer_overflow = {false};
   Noggit::BoolToggleProperty _draw_models_with_box = {false};
   Noggit::BoolToggleProperty _draw_fog = {false};
   Noggit::BoolToggleProperty _draw_sky = { true };
@@ -157,6 +167,8 @@ private:
   display_mode _display_mode;
 
   void draw_map();
+  using SecondaryPass = std::function<void(WorldRenderParams const&, MinimapRenderSettings&)>;
+  SecondaryPass _secondaryPass;
 
   void createGUI();
 
@@ -212,13 +224,40 @@ private:
   Noggit::Ui::Tools::ViewToolbar::Ui::ViewToolbar* _secondary_toolbar;
   Noggit::Ui::Tools::ViewToolbar::Ui::ViewToolbar* _left_sec_toolbar;
 
-  void save(save_mode mode);
+  bool save(save_mode mode, bool interactive = true, QStringList* objectWarnings = nullptr);
+
+public:
+  struct ScopedTileResult
+  {
+    std::vector<TileIndex> tiles;
+    std::vector<TileIndex> blocked;
+    std::vector<TileIndex> dirty;
+    std::vector<TileIndex> related;
+    std::vector<TileIndex> pending_derived;
+    std::vector<std::pair<TileIndex, unsigned>> derived_flags;
+    std::vector<std::string> files;
+    std::string error;
+    QStringList object_warnings;
+    QStringList layer_warnings;
+  };
+
+  ScopedTileResult inspectSelectedTiles(std::vector<TileIndex> const& requested, bool saving,
+                                        bool include_related_edits = false);
+  ScopedTileResult saveSelectedTiles(std::vector<TileIndex> const& requested,
+                                     bool include_related_edits = false);
+  ScopedTileResult reloadSelectedTiles(std::vector<TileIndex> const& requested);
+  ScopedTileResult updateSelectedTerrain(std::vector<TileIndex> const& requested, bool preview,
+                                        bool recover_from_retained);
+
+private:
+  void selectTileOperation(bool saving);
 
   QSettings* _settings; // expensive, don't access it on main loop
   Noggit::Ui::Tools::ViewportGizmo::ViewportGizmo _transform_gizmo;
   ImGuiContext* _imgui_context;
 
 signals:
+  void sceneFrameRendered();
   void uid_fix_cancelled();
   void uid_fix_failed();
   void resized();
@@ -248,6 +287,7 @@ public:
   ~MapView();
 
   void tick (float dt);
+  void withSecondaryRender(SecondaryPass pass);
   void change_selected_wmo_nameset(int set);
   void change_selected_wmo_doodadset(int set);
   auto setBrushTexture(QImage const* img) -> void;
@@ -278,6 +318,7 @@ public:
 
   [[nodiscard]]
   Noggit::Ui::Tools::AssetBrowser::Ui::AssetBrowserWidget* getAssetBrowserWidget();;
+  Noggit::Ui::Tools::LightEditor* getLightEditor() const;
 
   glm::vec3 cursorPosition() const;
   void cursorPosition(glm::vec3 position);
@@ -391,7 +432,6 @@ private:
 
   bool _gl_initialized = false;
   bool _destroying = false;
-  bool _needs_redraw = false;
   bool _unload_tiles = true;
 
   OpenGL::Scoped::deferred_upload_buffers<2> _buffers;
@@ -466,7 +506,10 @@ private:
   math::ray intersect_ray() const;
 
   [[nodiscard]]
-  selection_result intersect_result(bool terrain_only);
+  math::ray intersect_ray(QPointF const& screenPosition) const;
+
+  [[nodiscard]]
+  selection_result intersect_result(bool terrain_only, std::optional<QPoint> screenPosition = {}, bool includeObjects = false);
 
   [[nodiscard]]
   std::shared_ptr<Noggit::Project::NoggitProject>& project();
@@ -479,6 +522,9 @@ private:
 
   [[nodiscard]]
   glm::mat4x4 projection() const;
+
+  [[nodiscard]]
+  glm::mat4x4 viewProjection() const { return _projection * _model_view; }
 
   void move_camera_with_auto_height(glm::vec3 const&);
 };

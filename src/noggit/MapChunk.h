@@ -70,6 +70,8 @@ private:
   tile_mode _mode;
 
   bool hasMCCV;
+  bool _shadow_root = false;
+  bool _shadows_changed = false;
 
   std::vector<uint8_t> compressed_shadow_map() const;
   bool has_shadows() const;
@@ -80,7 +82,7 @@ private:
 public:
   MapChunk(MapTile* mt, BlizzardArchive::ClientFile* f, bool bigAlpha, tile_mode mode, Noggit::NoggitRenderContext context
            , bool init_empty = false, int chunk_idx = 0, bool load_textures = true,
-           bool modern_root = false);
+           bool modern_root = false, bool retail_shadows = false);
   ~MapChunk();
 
   auto getHoleMask(void) const -> unsigned;
@@ -114,6 +116,10 @@ public:
   uint8_t _shadow_map[64 * 64];
 
   void update_shadows();
+  void loadShadowMask(std::uint8_t const* packed, bool inRoot);
+  bool shadowsInRoot() const { return _shadow_root; }
+  bool shadowsChanged() const { return _shadows_changed; }
+  void commitSavedShadows() { _shadows_changed = false; }
 
   void unload();
 
@@ -199,8 +205,11 @@ public:
   bool isBorderChunk(std::unordered_set<glm::vec3*>& selected);
 
   //! \todo implement Action stack for these
-  bool paintTexture(glm::vec3 const& pos, Brush *brush, float strength, float pressure, scoped_blp_texture_reference texture);
-  bool stampTexture(glm::vec3 const& pos, Brush *brush, float strength, float pressure, scoped_blp_texture_reference texture, QImage* img, bool paint);
+  bool paintTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure,
+                    scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited = {});
+  bool stampTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure,
+                    scoped_blp_texture_reference texture, QImage* img, bool paint,
+                    std::optional<texture_heightmapping_data> inherited = {});
   bool replaceTexture(glm::vec3 const& pos, float radius, scoped_blp_texture_reference const& old_texture, scoped_blp_texture_reference new_texture, bool entire_chunk = false);
   bool canPaintTexture(scoped_blp_texture_reference texture);
   int addTexture(scoped_blp_texture_reference texture);

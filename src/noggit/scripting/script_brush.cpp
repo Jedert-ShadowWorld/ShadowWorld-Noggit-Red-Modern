@@ -19,6 +19,9 @@ namespace Noggit {
         , _dt(dt)
         {}
 
+    script_brush_event::script_brush_event(glm::vec3 const& pos, float dt, float radius, float inner)
+      : _settings(nullptr), _pos(pos), _dt(dt), _radius(radius), _inner(inner) {}
+
     glm::vec3 script_brush_event::pos()
     {
       return _pos;
@@ -26,22 +29,24 @@ namespace Noggit {
 
     float script_brush_event::outer_radius()
     {
-      return _settings->brushRadius();
+      return _settings ? _settings->brushRadius() : _radius;
     }
 
     float script_brush_event::inner_radius()
     {
-      return _settings->innerRadius();
+      return _settings ? _settings->innerRadius() : _inner;
     }
 
     void script_brush_event::set_outer_radius(float radius)
     {
-      _settings->setOuterRadius(radius);
+      if (_settings) _settings->setOuterRadius(radius);
+      else _radius = radius;
     }
 
     void script_brush_event::set_inner_radius(float radius)
     {
-      _settings->setInnerRadius(radius);
+      if (_settings) _settings->setInnerRadius(radius);
+      else _inner = radius;
     }
 
     float script_brush_event::dt()

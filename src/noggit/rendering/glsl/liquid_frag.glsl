@@ -1,6 +1,8 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 #version 410 core
 
+const uint RETAIL_ATMOSPHERE_FLAG = 8u;
+
 layout (std140) uniform lighting
 {
   vec4 DiffuseColor_FogStart;
@@ -20,7 +22,7 @@ in float depth_;
 in vec2 tex_coord_;
 in float dist_from_camera_;
 flat in uint tex_array;
-flat in uint type;
+flat in uint liquid_type_flags;
 flat in vec2 anim_uv;
 flat in int tex_frame;
 
@@ -96,6 +98,10 @@ vec2 rot2(vec2 p, float degree)
 
 void main()
 {
+  // Only basic Retail ADT water is tagged by LiquidRender.
+  bool retail_atmosphere = liquid_type_flags == (4u | RETAIL_ATMOSPHERE_FLAG)
+    || liquid_type_flags == (5u | RETAIL_ATMOSPHERE_FLAG);
+  uint type = retail_atmosphere ? liquid_type_flags & ~RETAIL_ATMOSPHERE_FLAG : liquid_type_flags;
   // lava || slime
   if(type == 2 || type == 3)
   {
@@ -127,12 +133,21 @@ void main()
       vec3 shallow = mix(neutral, scene_light, (type == 5) ? 0.42 : 0.56);
       vec3 deep = mix(neutral * 0.72, scene_light * 0.42, (type == 5) ? 0.32 : 0.40);
       vec3 water_rgb = mix(shallow, deep, depth);
+      float alpha = (type == 5) ? 0.88 : 0.82;
+      if (retail_atmosphere)
+      {
+        vec4 close_color = type == 5 ? OceanColorLight : RiverColorLight;
+        vec4 far_color = type == 5 ? OceanColorDark : RiverColorDark;
+        vec4 water_profile = mix(close_color, far_color, depth);
+        if (max(dot(close_color.rgb, close_color.rgb), dot(far_color.rgb, far_color.rgb)) > 0.0)
+          water_rgb = water_profile.rgb;
+        alpha = clamp(water_profile.a, 0.0, 1.0);
+      }
 
       // The procedural texture is deliberately low-energy; use it as a ripple
       // highlight rather than as the main color source.
       water_rgb += texel.rgb * 0.70;
 
-      float alpha = (type == 5) ? 0.88 : 0.82;
       out_color = vec4(clamp(water_rgb, 0.0, 1.0), alpha);
     }
     else

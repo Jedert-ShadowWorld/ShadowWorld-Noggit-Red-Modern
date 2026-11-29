@@ -5,6 +5,7 @@
 
 #include <noggit/rendering/BaseRender.hpp>
 #include <noggit/rendering/MapPreviewQuality.hpp>
+#include <noggit/formats/wdt/RetailMapLights.hpp>
 
 #include <external/glm/glm.hpp>
 
@@ -18,8 +19,12 @@
 #include <noggit/rendering/Primitives.hpp>
 
 #include <chrono>
+#include <array>
 #include <memory>
+#include <optional>
 #include <span>
+#include <unordered_set>
+#include <QByteArray>
 #include <QString>
 
 namespace OpenGL
@@ -32,6 +37,25 @@ class MapTile;
 class World;
 struct MinimapRenderSettings;
 
+// Geometry submitted for a secondary view. Keep IDs, never pointers into streamed tiles.
+struct WorldRenderCoverage
+{
+  std::vector<std::pair<int, int>> terrain;
+  std::vector<std::uint32_t> objects;
+  bool animate = false;
+  bool terrainNormals = false;
+};
+
+struct WorldObjectFilter
+{
+  std::unordered_set<std::uint32_t> uids;
+  bool includeOnly = false;
+
+  bool visible(std::uint32_t uid) const { return uids.contains(uid) == includeOnly; }
+};
+
+namespace math { class frustum; }
+namespace Noggit::ClientData { class RetailMapLightFile; }
 
 struct WorldRenderParams 
 {
@@ -67,12 +91,17 @@ struct WorldRenderParams
   display_mode display_mode;
   bool draw_occlusion_boxes;
   bool minimap_render;
+  // Highlight chunks that use more texture layers than the Retail client shows.
+  // Defaults to false so minimap/assistant/model previews stay clean.
+  bool draw_layer_overflow = false;
   bool draw_wmo_exterior;
 
   bool render_select_m2_aabb;
   bool render_select_m2_collission_bbox;
   bool render_select_wmo_aabb;
   bool render_select_wmo_groups_bounds;
+  WorldRenderCoverage* secondary_view = nullptr;
+  WorldObjectFilter const* object_filter = nullptr;
 };
 
 namespace Noggit::Rendering
@@ -82,6 +111,7 @@ namespace Noggit::Rendering
   public:
     int modelPreviewTime() const { return _model_preview_time; }
     WorldRender(World* world);
+    ~WorldRender();
 
     void upload() override;
     void unload() override;
@@ -100,7 +130,7 @@ namespace Noggit::Rendering
     bool saveMinimap (TileIndex const& tile_idx
                       , MinimapRenderSettings* settings
                       , std::optional<QImage>& combined_image
-                      , QString const& outputPath = {});
+                      , QByteArray* encodedBlp = nullptr);
 
     [[nodiscard]]
     OpenGL::TerrainParamsUniformBlock* getTerrainParamsUniformBlock();;
@@ -109,6 +139,19 @@ namespace Noggit::Rendering
     void markTerrainParamsUniformBlockDirty();;
 
     [[nodiscard]] std::unique_ptr<Skies>& skies();;
+    ClientData::RetailMapLightFile* mapLights();
+    bool hasUnsavedMapLights() const;
+    void setMapLightEditorActive(bool active) { _map_light_editor_active = active; }
+    bool showAtmosphereVolumes = true;
+    std::optional<glm::vec3> inspectedShadowPosition;
+    bool mapLightEditorActive() const { return _map_light_editor_active; }
+    void selectMapLight(std::optional<std::uint32_t> id) { _selected_map_light = id; }
+    void selectAtmosphereLight(std::optional<int> id) { _selected_atmosphere = id; selectedZoneLightVertex.reset(); }
+    std::optional<int> selectedAtmosphereLight() const { return _selected_atmosphere; }
+    std::optional<ZoneLightVertex> selectedZoneLightVertex;
+    std::optional<std::uint32_t> pickMapLight(glm::vec2 mouse, glm::vec2 viewport,
+        glm::mat4 const& viewProjection, std::optional<glm::vec3> terrainHit,
+        glm::vec3 terrainNormal = {0.f, 1.f, 0.f}) const;
 
     float _view_distance;
     float cullDistance() const;
@@ -122,6 +165,9 @@ namespace Noggit::Rendering
 
     bool directional_lightning;
     bool local_lightning;
+    bool previewMapLights = true;
+    bool previewSelectedMapLightOnly = false;
+    bool previewLocalDb2Lights = true;
 
   private:
 
@@ -129,6 +175,7 @@ namespace Noggit::Rendering
                            std::optional<QImage>& combined_image);
 
     void drawMinimap ( MapTile *tile
+        , MapTile* north_tile
         , glm::mat4x4 const& model_view
         , glm::mat4x4 const& projection
         , glm::vec3 const& camera_pos
@@ -138,6 +185,7 @@ namespace Noggit::Rendering
     void updateMVPUniformBlock(const glm::mat4x4& model_view, const glm::mat4x4& projection);
     void updateLightingUniformBlock(bool draw_fog, glm::vec3 const& camera_pos);
     void updateLightingUniformBlockMinimap(MinimapRenderSettings* settings);
+    void updateMapLightPreview(glm::vec3 const& camera_pos, glm::mat4 const& mvp, math::frustum const& frustum, bool enabled);
 
     void setupChunkVAO(OpenGL::Scoped::use_program& mcnk_shader);
     void setupLiquidChunkVAO(OpenGL::Scoped::use_program& water_shader);
@@ -172,6 +220,12 @@ namespace Noggit::Rendering
     std::unique_ptr<OutdoorLighting> _outdoor_lighting;
     OutdoorLightStats _outdoor_light_stats;
     std::unique_ptr<Skies> _skies;
+    std::unique_ptr<ClientData::RetailMapLightFile> _map_lights;
+    bool _map_light_editor_active = false;
+    std::optional<std::uint32_t> _selected_map_light;
+    std::optional<int> _selected_atmosphere;
+    std::array<Formats::RetailMapLights::PointLight, OpenGL::MapLightSlots> _map_light_preview;
+    std::vector<Formats::RetailMapLights::PointLight> _map_light_handles;
 
     // cursor
     Noggit::CursorRender _cursor_render;

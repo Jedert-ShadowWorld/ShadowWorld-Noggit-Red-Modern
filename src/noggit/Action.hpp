@@ -14,6 +14,7 @@
 #include <QObject>
 
 #include <functional>
+#include <memory>
 #include <unordered_set>
 
 class MapView;
@@ -74,6 +75,7 @@ namespace Noggit
       std::unique_ptr<tmp_edit_alpha_values> tmp_edit_values;
       layer_info layers_info[MAX_TEXTURE_LAYERS];
       TextureHeightMappingState height_mapping;
+      bool material_only = false;
     };
 
     struct ObjectInstanceCache
@@ -84,6 +86,7 @@ namespace Noggit
       math::degrees::vec3 dir;
       float scale;
       std::optional<Formats::ADT::RetailObjectTransfer::WmoState> retail_wmo;
+      std::shared_ptr<Formats::ADT::RetailObjectTransfer::PlacementSource const> retail_model;
     };
 
     struct VertexSelectionCache
@@ -109,6 +112,8 @@ namespace Noggit
         int getFlags();
         void finish();
         void undo(bool redo = false);
+        bool referencesReloadedTerrain(std::unordered_set<MapChunk*> const& chunks,
+                                      std::unordered_set<MapTile*> const& tiles) const;
         unsigned handleObjectAdded(unsigned uid, bool redo);
         unsigned handleObjectRemoved(unsigned uid, bool redo);
         unsigned handleObjectTransformed(unsigned uid, bool redo);
@@ -127,7 +132,7 @@ namespace Noggit
 
         // Registrators
         void registerChunkTerrainChange(MapChunk* chunk);
-        void registerChunkTextureChange(MapChunk* chunk);
+        void registerChunkTextureChange(MapChunk* chunk, bool material_only = false);
         void registerChunkVertexColorChange(MapChunk* chunk);
         void registerObjectTransformed(SceneObject* obj);
         void registerObjectRemoved(SceneObject* obj);

@@ -222,6 +222,15 @@ texture_heightmapping_data TextureSet::getHeightMappingData(std::size_t layer) c
   return layer < heightMappingData.size() ? heightMappingData[layer] : texture_heightmapping_data{};
 }
 
+texture_heightmapping_data TextureSet::effectiveHeightMappingData(std::size_t layer) const
+{
+  if (hasHeightMappingData(layer))
+    return getHeightMappingData(layer);
+  if (layer < textures.size())
+    return _chunk->mt->GetTextureHeightMappingData(textures[layer]->file_key().filepath());
+  return {};
+}
+
 void TextureSet::resetHeightMapping(std::size_t layer)
 {
   heightTextures[layer].reset();
@@ -261,9 +270,10 @@ void TextureSet::copyHeightMapping(std::size_t target, std::size_t source)
   heightMappingDataOverrides[target] = heightMappingDataOverrides[source];
 }
 
-int TextureSet::addTexture (scoped_blp_texture_reference texture)
+int TextureSet::addTexture(scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited)
 {
   int texLevel = -1;
+  auto* tile = _chunk->mt;
 
   if (nTextures < MAX_TEXTURE_LAYERS)
   {
@@ -272,12 +282,29 @@ int TextureSet::addTexture (scoped_blp_texture_reference texture)
     // rendering until it is done
     texture->wait_until_loaded();
 
+    auto const& key = texture->file_key();
+    bool const retail_edit = tile->finishedLoading()
+      && Noggit::Application::NoggitApplication::instance()->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL;
+    if (retail_edit && key.hasFileDataID())
+    {
+      auto const tile_settings = tile->textureMaterialSettings();
+      if (auto const current = tile_settings.find(key.fileDataID()); current != tile_settings.end())
+        inherited = current->second;
+      else if (!inherited)
+        inherited = tile->GetTextureHeightMappingData(key.filepath());
+    }
+
     texLevel = static_cast<int>(nTextures);
     nTextures++;
 
     textures.emplace_back (std::move (texture));
     _layers_info[texLevel] = layer_info();
     resetHeightMapping(texLevel);
+    if (retail_edit && inherited)
+    {
+      inherited->uvScale = std::min(inherited->uvScale, std::uint32_t{15});
+      setHeightMappingData(texLevel, *inherited);
+    }
 
     if (texLevel)
     {
@@ -290,7 +317,10 @@ int TextureSet::addTexture (scoped_blp_texture_reference texture)
     }
   }
 
-  _chunk->registerChunkUpdate(ChunkUpdateFlags::ALPHAMAP); 
+  if (tile->finishedLoading())
+    _chunk->registerChunkUpdate(ChunkUpdateFlags::ALPHAMAP);
+  else
+    _chunk->requeueChunkUpdate(ChunkUpdateFlags::ALPHAMAP);
   _need_lod_texture_map_update = true;
 
   return texLevel;
@@ -579,6 +609,92 @@ bool TextureSet::eraseUnusedTextures()
   return false;
 }
 
+namespace
+{
+  bool layer_has_visible_weight(std::array<std::unique_ptr<Alphamap>, MAX_ALPHAMAPS> const& alphamaps,
+                                std::size_t layer)
+  {
+    // Slot 0 is the implicit base layer and can never be treated as free.
+    if (layer == 0 || layer - 1 >= alphamaps.size())
+      return true;
+
+    Alphamap const* alphamap = alphamaps[layer - 1].get();
+    if (!alphamap)
+      return false;
+
+    for (std::size_t texel = 0; texel < 64 * 64; ++texel)
+    {
+      if (alphamap->getAlpha(texel) != 0)
+        return true;
+    }
+    return false;
+  }
+}
+
+int TextureSet::trimLayersAbove(std::size_t limit, bool only_unused)
+{
+  // Slot 0 is the implicit base layer, so at least one layer always remains.
+  limit = std::max<std::size_t>(limit, 1);
+
+  if (nTextures <= limit)
+    return 0;
+
+  // Pending brush edits live in the temporary alphamaps; commit them first so
+  // the unused-layer test sees the weights the user actually painted.
+  if (only_unused)
+    apply_alpha_changes();
+
+  int removed = 0;
+  for (std::size_t layer = nTextures; layer > limit; --layer)
+  {
+    std::size_t const id = layer - 1;
+    if (only_unused && layer_has_visible_weight(alphamaps, id))
+      continue;
+
+    eraseTexture(id);
+    ++removed;
+  }
+
+  return removed;
+}
+
+int TextureSet::compactLayersBelow(std::size_t limit)
+{
+  limit = std::max<std::size_t>(limit, 1);
+
+  if (nTextures < 2)
+    return 0;
+
+  // Pending brush edits must be part of the weight classification.
+  apply_alpha_changes();
+
+  // The implicit base layer always occupies slot 0.
+  std::size_t needed_slots = 1;
+  for (std::size_t layer = 1; layer < nTextures; ++layer)
+  {
+    if (layer_has_visible_weight(alphamaps, layer))
+      ++needed_slots;
+  }
+
+  if (needed_slots > limit)
+    return -1;
+
+  // Erasing zero-weight layers from the top shifts every weighted layer down,
+  // so the remaining layers end up in slots 0..needed_slots-1.
+  int removed = 0;
+  for (std::size_t layer = nTextures; layer > 1; --layer)
+  {
+    std::size_t const id = layer - 1;
+    if (layer_has_visible_weight(alphamaps, id))
+      continue;
+
+    eraseTexture(id);
+    ++removed;
+  }
+
+  return removed;
+}
+
 int TextureSet::texture_id(scoped_blp_texture_reference const& texture)
 {
   for (int i = 0; i < nTextures; ++i)
@@ -592,7 +708,8 @@ int TextureSet::texture_id(scoped_blp_texture_reference const& texture)
   return -1;
 }
 
-int TextureSet::get_texture_index_or_add (scoped_blp_texture_reference texture, float target)
+int TextureSet::get_texture_index_or_add(scoped_blp_texture_reference texture, float target,
+                                       std::optional<texture_heightmapping_data> inherited)
 {
   for (int i = 0; i < nTextures; ++i)
   {
@@ -613,7 +730,7 @@ int TextureSet::get_texture_index_or_add (scoped_blp_texture_reference texture, 
     return -1;
   }
 
-  return addTexture (std::move (texture));
+  return addTexture(std::move(texture), inherited);
 }
 
 auto TextureSet::getDoodadMappingBase(void) -> std::uint16_t*
@@ -723,7 +840,8 @@ std::vector<scoped_blp_texture_reference>* TextureSet::getTextures()
   return &textures;
 }
 
-bool TextureSet::stampTexture(float xbase, float zbase, float x, float z, Brush* brush, float strength, float pressure, scoped_blp_texture_reference texture, QImage* image, bool paint)
+bool TextureSet::stampTexture(float xbase, float zbase, float x, float z, Brush* brush, float strength, float pressure,
+    scoped_blp_texture_reference texture, QImage* image, bool paint, std::optional<texture_heightmapping_data> inherited)
 {
 
   if (!(pressure > 0.f) || !(brush->getRadius() > 0.f))
@@ -734,7 +852,7 @@ bool TextureSet::stampTexture(float xbase, float zbase, float x, float z, Brush*
   float zPos, xPos, dist, radius;
 
   auto const previous_layer_count = nTextures;
-  int tex_layer = get_texture_index_or_add (std::move (texture), strength);
+  int tex_layer = get_texture_index_or_add(std::move(texture), strength, inherited);
 
   if (tex_layer == -1 || nTextures == 1)
   {
@@ -802,14 +920,17 @@ bool TextureSet::stampTexture(float xbase, float zbase, float x, float z, Brush*
 
 }
 
-bool TextureSet::paintTexture(float xbase, float zbase, float x, float z, Brush* brush, float strength, float pressure, scoped_blp_texture_reference texture)
+bool TextureSet::paintTexture(float xbase, float zbase, float x, float z, Brush* brush, float strength, float pressure,
+    scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited)
 {
-  if (!(pressure > 0.f) || !(brush->getRadius() > 0.f))
+  float const radius = brush->getRadius();
+  if (!(pressure > 0.f) || !(radius > 0.f)
+      || !(misc::getShortestDist(x, z, xbase, zbase, CHUNKSIZE) < radius))
     return false;
 
   bool changed = false;
 
-  float zPos, xPos, dist, radius;
+  float zPos, xPos, dist;
 
   // todo: investigate the root cause
   // shift brush origin to avoid disconnects at the chunks' borders
@@ -835,18 +956,11 @@ bool TextureSet::paintTexture(float xbase, float zbase, float x, float z, Brush*
   }
 
   auto const previous_layer_count = nTextures;
-  int tex_layer = get_texture_index_or_add (std::move (texture), strength);
+  int tex_layer = get_texture_index_or_add(std::move(texture), strength, inherited);
 
   if (tex_layer == -1 || nTextures == 1)
   {
     return nTextures != previous_layer_count;
-  }
-
-  radius = brush->getRadius();
-
-  if (misc::getShortestDist(x, z, xbase, zbase, CHUNKSIZE) > radius)
-  {
-    return changed;
   }
 
   create_temporary_alphamaps_if_needed();
@@ -1352,48 +1466,6 @@ void TextureSet::uploadAlphamapData(bool upload_ext_layers)
                    64, 64, EXT_ALPHAMAP_SLICES, GL_RGB, GL_FLOAT, ext_amap.data());
 }
 
-namespace
-{
-  misc::max_capacity_stack_vector<std::size_t, 4> current_layer_values
-    (std::uint8_t nTextures, const std::array<std::unique_ptr<Alphamap>, MAX_ALPHAMAPS>& alphamaps, std::size_t pz, std::size_t px)
-  {
-    std::uint8_t visibleLayers = std::min<std::uint8_t>(nTextures, 4);
-    misc::max_capacity_stack_vector<std::size_t, 4> values (visibleLayers, 0xFF);
-    for (std::uint8_t i = 1; i < visibleLayers; ++i)
-    {
-      values[i] = alphamaps[i - 1]->getAlpha(64 * pz + px);
-      values[0] -= values[i];
-    }
-    return values;
-  }
-}
-
-
-void TextureSet::update_lod_texture_map()
-{
-  std::array<std::uint16_t, 8> lod{};
-
-  for (int z = 0; z < 8; ++z)
-  {
-    for (int x = 0; x < 8; ++x)
-    {
-      misc::max_capacity_stack_vector<std::size_t, 4> dominant_square_count (std::min<std::size_t>(nTextures, 4));
-
-      for (int pz = z * 8; pz < (z + 1) * 8; ++pz)
-      {
-        for (int px = x * 8; px < (x + 1) * 8; ++px)
-        {
-          ++dominant_square_count[max_element_index (current_layer_values (static_cast<std::uint8_t>(nTextures), alphamaps, pz, px))];
-        }
-      }
-      //lod.push_back (max_element_index (dominant_square_count));
-    }
-  }
-
-  _doodadMapping = lod;
-  _need_lod_texture_map_update = false;
-}
-
  constexpr std::array<std::uint8_t, 256 * 256> TextureSet::make_alpha_lookup_array()
 {
   std::array<std::uint8_t, 256 * 256> array{};
@@ -1408,132 +1480,67 @@ void TextureSet::update_lod_texture_map()
 
 
 
-std::array<float, 4> TextureSet::get_textures_weight_for_unit(unsigned int unit_x, unsigned int unit_y)
+TextureSet::LayerWeights TextureSet::layerWeightsAt(std::size_t texel) const
 {
-    float total_layer_0 = 0.f;
-    float total_layer_1 = 0.f;
-    float total_layer_2 = 0.f;
-    float total_layer_3 = 0.f;
+  LayerWeights weights{};
+  if (!nTextures) return weights;
 
-    if (nTextures == 0)
-        return std::array<float, 4> { 0.f, 0.f, 0.f, 0.f };
-    else if (nTextures == 1)
-        return std::array<float, 4> { 100.f, 0.f, 0.f, 0.f };
+  float overlays = 0.f;
+  for (std::size_t layer = 1; layer < nTextures; ++layer)
+  {
+    if (!tmp_edit_values && !alphamaps[layer - 1])
+      throw std::runtime_error("Missing terrain alphamap.");
+    weights[layer] = tmp_edit_values ? tmp_edit_values->map[layer][texel]
+                                     : alphamaps[layer - 1]->getAlpha(texel);
+    overlays += weights[layer];
+  }
+  weights[0] = std::max(0.f, 255.f - overlays);
+  return weights;
+}
 
-    // 8x8 bits per unit
-    for (int x = 0; x < 8; x++)
+TextureSet::LayerWeights TextureSet::get_textures_weight_for_unit(unsigned unit_x, unsigned unit_y) const
+{
+  LayerWeights totals{};
+  if (!nTextures || unit_x >= 8 || unit_y >= 8) return totals;
+  for (unsigned y = 0; y < 8; ++y)
+    for (unsigned x = 0; x < 8; ++x)
     {
-        for (int y = 0; y < 8; y++)
-        {
-            float base_alpha = 255.f;
-
-            for (int alpha_layer = 0; alpha_layer < (nTextures - 1); ++alpha_layer)
-            {
-                float f = static_cast<float>(alphamaps[alpha_layer]->getAlpha( (unit_y * 8  + y)* 64 + (unit_x * 8 + x) )); // getAlpha(64 * y + x))
-
-                if (alpha_layer == 0)
-                    total_layer_1 += f;
-                else if (alpha_layer == 1)
-                    total_layer_2 += f;
-                else if (alpha_layer == 2)
-                    total_layer_3 += f;
-
-                base_alpha -= f;
-            }
-            total_layer_0 += base_alpha;
-        }
+      auto const weights = layerWeightsAt((unit_y * 8 + y) * 64 + unit_x * 8 + x);
+      for (std::size_t layer = 0; layer < nTextures; ++layer)
+        totals[layer] += weights[layer];
     }
-
-    float sum = total_layer_0 + total_layer_1 + total_layer_2 + total_layer_3;
-    std::array<float, 4> weights = { total_layer_0 / sum * 100.f,
-        total_layer_1 / sum * 100.f,
-        total_layer_2 / sum * 100.f,
-        total_layer_3 / sum * 100.f };
-
-    return weights;
+  for (auto& total : totals) total *= 100.f / (64 * 255);
+  return totals;
 }
 
 void TextureSet::updateDoodadMapping()
 {
-    // NOTE : tempalphamap needs to be applied first with apply_alpha_changes()
+  if (nTextures <= 1)
+  {
+    _doodadMapping.fill(0);
+    return;
+  }
 
-    std::array<std::uint16_t, 8> new_doodad_mapping{};
-
-    if (nTextures <= 1)
+  for (unsigned y = 0; y < 8; ++y)
+    for (unsigned x = 0; x < 8; ++x)
     {
-        // 0 or 1 layer, we just use the 0 default
-        _doodadMapping = new_doodad_mapping;
-        return;
+      auto const weights = get_textures_weight_for_unit(x, y);
+      std::size_t best = 0;
+      for (std::size_t layer = 1; layer < nTextures; ++layer)
+      {
+        // Preserve the original tie preference for the four legacy materials.
+        float const bias = layer < 4 ? 1.f + 0.01f * layer : 1.f;
+        if (weights[layer] * bias >= weights[best]) best = layer;
+      }
+      // This table stores two bits per cell. The Retail codec preserves
+      // native MPTX together with its original base table on extended chunks.
+      if (best < 4)
+      {
+        auto const shift = 2 * x;
+        _doodadMapping[y] = static_cast<std::uint16_t>(
+          (_doodadMapping[y] & ~(3u << shift)) | (static_cast<unsigned>(best) << shift));
+      }
     }
-
-    constexpr int TILE_SIZE = 64;
-    constexpr int UNIT_SIZE = 8;
-    constexpr int NUM_UNITS = TILE_SIZE / UNIT_SIZE; // 8
-
-    // pre load alphamaps data to avoid functions overhead
-    int doodad_alpha_layers = std::min<int>(static_cast<int>(nTextures) - 1, 3);
-    std::array< const unsigned char*, 3> alphamaps_datas;
-    for (int alpha_layer = 0; alpha_layer < doodad_alpha_layers; ++alpha_layer)
-    {
-      alphamaps_datas[alpha_layer] = alphamaps[alpha_layer]->getAlpha();
-    }
-
-    for (int unit_y = 0; unit_y < NUM_UNITS; unit_y++)
-    {
-        for (int unit_x = 0; unit_x < NUM_UNITS; unit_x++)
-        {
-            unsigned int layer_totals[4]{ 0,0,0,0 };
-
-            const int unit_base_y = unit_y * UNIT_SIZE;
-            const int unit_base_x = unit_x * UNIT_SIZE;
-
-            for (int y = 0; y < UNIT_SIZE; ++y)
-            {
-              const int row_base = (unit_base_y + y) * TILE_SIZE + unit_base_x;
-
-              // row pointers per layer
-              const unsigned char* row_ptrs[3] = { nullptr, nullptr, nullptr };
-              for (int layer = 0; layer < doodad_alpha_layers; ++layer)
-                row_ptrs[layer] = alphamaps_datas[layer] + row_base;
-
-
-              for (int x = 0; x < UNIT_SIZE; ++x)
-              {
-                int base_alpha = 255;
-
-                if (nTextures > 1)
-                  { uint8_t v = *row_ptrs[0]++; layer_totals[1] += v; base_alpha -= v; }
-                if (nTextures > 2)
-                  { uint8_t v = *row_ptrs[1]++; layer_totals[2] += v; base_alpha -= v; }
-                if (nTextures > 3)
-                  { uint8_t v = *row_ptrs[2]++; layer_totals[3] += v; base_alpha -= v; }
-
-                layer_totals[0] += base_alpha;
-              }
-            }
-
-            int max = layer_totals[0];
-            int max_layer_index = 0;
-
-            for (int i = 1; i < std::min<std::size_t>(nTextures, 4); i++)
-            {
-                // in old azeroth maps superior layers seems to have higher priority
-                // error margin is ~4% in old azeroth without adjusted weight, 2% with
-                // error margin is < 0.5% in northrend without adjusting
-
-                float adjusted_weight = layer_totals[i] * (1 + 0.01*i); // superior layer seems to have priority, adjust by 1% per layer
-                if (adjusted_weight >= max)
-                {
-                    max = layer_totals[i];
-                    max_layer_index = i;
-                }
-            }
-            unsigned int firstbit_pos = unit_x * 2;
-            new_doodad_mapping[unit_y] |= ((max_layer_index & 3) << firstbit_pos);
-        }
-    }
-
-    _doodadMapping = new_doodad_mapping;
 }
 
 unsigned TextureSet::sum_alpha(size_t offset) const
@@ -1650,7 +1657,8 @@ std::array<std::uint16_t, 8> TextureSet::lod_texture_map()
 
   if (_need_lod_texture_map_update)
   {
-    update_lod_texture_map();
+    updateDoodadMapping();
+    _need_lod_texture_map_update = false;
   }
 
   return _doodadMapping;

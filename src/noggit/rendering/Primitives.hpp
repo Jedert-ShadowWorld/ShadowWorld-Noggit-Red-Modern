@@ -85,12 +85,14 @@ namespace Noggit::Rendering::Primitives
           , bool wireframe = false
           , bool both = false
              );
+    void drawRings(glm::mat4 const& mvp, glm::vec3 const& pos, glm::vec4 const& color, float radius);
     void unload();
 
   private:
     bool _buffers_are_setup = false;
 
     void setup_buffers(int longitude, int latitude);
+    static constexpr int ringSegments = 48;
 
     int _indice_count = 0;
 
@@ -151,14 +153,23 @@ namespace Noggit::Rendering::Primitives
 
   private:
       bool _buffers_are_setup = false;
-      void setup_buffers(std::vector<glm::vec3> const points);
 
-      void setup_buffers_interpolated(std::vector<glm::vec3> const points);
+      // Creates the shader program, the VAO and the VBOs lazily, exactly once.
+      void setup_shader();
+
+      void setup_buffers(std::vector<glm::vec3> const& points);
+
+      void setup_buffers_interpolated(std::vector<glm::vec3> const& points);
+
+      // Re-uploads the vertex/index data into the already existing VBOs; it never
+      // recreates the program or the buffer objects.
+      void upload_buffers(std::vector<glm::vec3> const& vertices,
+                          std::vector<std::uint16_t> const& indices);
+
       glm::vec3 interpolate(float t, glm::vec3 p0, glm::vec3 p1, glm::vec3 m0, glm::vec3 m1);
 
       int _indice_count = 0;
 
-      void setup_shader(std::vector<glm::vec3> vertices, std::vector<std::uint16_t> indices);
       OpenGL::Scoped::deferred_upload_vertex_arrays<1> _vao;
       OpenGL::Scoped::deferred_upload_buffers<2> _buffers;
       GLuint const& _vertices_vbo = _buffers[0];

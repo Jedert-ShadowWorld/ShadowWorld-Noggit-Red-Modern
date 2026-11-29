@@ -43,19 +43,13 @@ void selected_chunk_type::updateDetails(Noggit::Ui::detail_infos* detail_widget)
       <<"\n";
 
 
-  std::array<float, 4> unit_texture_weights = chunk->getTextureSet()->get_textures_weight_for_unit(unit_index.x, unit_index.y);
-  if (chunk->getTextureSet()->num())
+  auto const unit_weights = chunk->texture_set->get_textures_weight_for_unit(unit_index.x, unit_index.y);
+  if (chunk->texture_set->num())
   {
-      select_info << "\n<br><b>DEBUG Chunk Unit texture weights:</b>"
-          << "<br>0:" << unit_texture_weights[0] << "%";
+    select_info << "\n<br><b>Chunk unit texture weights</b>";
+    for (std::size_t layer = 0; layer < chunk->texture_set->num(); ++layer)
+      select_info << "<br>" << (layer + 1) << ": " << unit_weights[layer] << "%";
   }
-  if (chunk->getTextureSet()->num()>1)
-      select_info << "<br>1:" << unit_texture_weights[1] << "%";
-  if (chunk->getTextureSet()->num() > 2)
-      select_info << "<br>2:" << unit_texture_weights[2] << "%";
-  if (chunk->getTextureSet()->num() > 3)
-      select_info << "<br>3:" << unit_texture_weights[3] << "%";
-
 
   // liquid details if the chunk has liquid data
   if (chunk->mt->Water.hasData(0))

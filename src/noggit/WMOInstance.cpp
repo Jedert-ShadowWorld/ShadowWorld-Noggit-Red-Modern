@@ -265,7 +265,9 @@ void WMOInstance::intersect (math::ray const& ray, selection_result* results, bo
 
   for (auto&& result : wmo->intersect(subray, do_exterior, do_interior, first_occurence))
   {
-    results->emplace_back (result, this);
+    // The transformed ray has a normalized direction, so its distance is in
+    // model units. Selection and surface placement consume world distances.
+    results->emplace_back (result * std::abs(scale), this);
   }
 }
 

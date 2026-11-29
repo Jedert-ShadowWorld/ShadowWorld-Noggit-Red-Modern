@@ -4,11 +4,13 @@
 
 #include <noggit/Tool.hpp>
 #include <noggit/BoolToggleProperty.hpp>
+#include <memory>
 
 class QDockWidget;
 
 namespace Noggit
 {
+    class RoadEditor;
     namespace Ui
     {
         class texturing_tool;
@@ -54,9 +56,12 @@ namespace Noggit
 
         void onMouseWheel(MouseWheelParameters const& params) override;
 
+        void postRender() override;
+
         void hidePopups() override;
 
     private:
+        std::unique_ptr<RoadEditor> _roadEditor;
         Ui::texturing_tool* _texturingTool = nullptr;
         QDockWidget* _textureBrowserDock = nullptr;
         Ui::tileset_chooser* _textureBrowser = nullptr;

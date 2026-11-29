@@ -1,10 +1,12 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include <noggit/Log.h>
+#include <noggit/TerrainExportLog.hpp>
 
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <mutex>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -34,6 +36,34 @@ std::osyncstream _LogDebug(const char * pFile, int pLine)
 std::osyncstream _Log(const char * pFile, int pLine)
 {
   return log_message(std::cout, pFile, pLine, "");
+}
+
+void LogTerrainExport(QString const& message, std::source_location caller)
+{
+  _Log(caller.file_name(), static_cast<int>(caller.line())) << message.toStdString() << std::endl;
+
+  static std::mutex mutex;
+  std::lock_guard guard(mutex);
+  static QFile journal;
+  auto const time = QDateTime::currentDateTimeUtc();
+  if (journal.fileName().isEmpty())
+  {
+    journal.setFileName("logs/terrain-export-" + time.toString("yyyyMMdd-HHmmss-zzz-")
+                        + QString::number(QCoreApplication::applicationPid()) + ".log");
+    if (!QDir().mkpath("logs") || !journal.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+    {
+      LogError << "Cannot open terrain export journal " << journal.fileName().toStdString() << std::endl;
+      return;
+    }
+  }
+  if (!journal.isOpen()) return;
+  auto const line = (time.toString(Qt::ISODateWithMs) + ' ' + message + '\n').toUtf8();
+  if (journal.write(line) != line.size() || !journal.flush())
+  {
+    LogError << "Cannot write terrain export journal " << journal.fileName().toStdString()
+             << ": " << journal.errorString().toStdString() << std::endl;
+    journal.close();
+  }
 }
 
 #if DEBUG__LOGGINGTOCONSOLE

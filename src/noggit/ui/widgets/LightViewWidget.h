@@ -36,12 +36,12 @@ static std::map <int, std::string> SkyColorNameByIndex = {
         {5	, "Sky Band 2"},
         {6	, "Sky Smog"},
         {7	, "Sky Fog"},
-        {8	, "Sun"},
-        {9	, "Cloud Sun"},
-        {10	, "Cloud Emissive"},
-        {11	, "Cloud Layer 1 Ambian"},
-        {12	, "Cloud Layer 2 Ambiant"},
-        {13	, "Unknown/Unused"},
+        {8	, "Shadow Opacity"},
+        {9	, "Sun"},
+        {10	, "Cloud Sun"},
+        {11	, "Cloud Emissive"},
+        {12	, "Cloud Layer 1 Ambient"},
+        {13	, "Cloud Layer 2 Ambient"},
         {14	, "Ocean Close"},
         {15	, "Ocean Far"},
         {16	, "River Close"},
@@ -152,6 +152,7 @@ private slots:
 
 private:
     void UpdateSkyColorRowsValue();
+    void ChangeKeyTime(int index, int time);
     bool ValidCurrentIndex();
 
 signals:

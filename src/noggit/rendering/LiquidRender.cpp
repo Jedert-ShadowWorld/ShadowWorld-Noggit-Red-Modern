@@ -4,8 +4,10 @@
 #include <noggit/ChunkWater.hpp>
 #include <noggit/DBC.h>
 #include <noggit/MapTile.h>
+#include <noggit/application/NoggitApplication.hpp>
 #include <noggit/rendering/LiquidTextureManager.hpp>
 
+#include <ClientData.hpp>
 #include <opengl/shader.hpp>
 
 using namespace Noggit::Rendering;
@@ -104,20 +106,11 @@ void LiquidRender::updateLayerData(LiquidTextureManager* tex_manager)
     return;
   }
 
-  // If there are no legacy LiquidType rows, LiquidTextureManager is running its
-  // procedural modern fallback.  Modern MH2O depth encoding is not fully mapped
-  // yet; treating the provisional depth bytes as opacity can make valid water
-  // cells disappear.  Keep the MH2O subchunk mask and heights authoritative, but
-  // force visible depth until the DB2/material bridge is implemented.
+  auto* app = Noggit::Application::NoggitApplication::instance();
+  bool const retail = app && app->clientData()
+    && app->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL;
+  // Retain the old depth treatment where the client has no usable depth decoding.
   bool const procedural_modern_fallback = gLiquidTypeDB.getRecordCount() == 0;
-  static bool logged_procedural_depth = false;
-  if (procedural_modern_fallback && !logged_procedural_depth)
-  {
-    LogDebug << "[ModernADT][WaterRender] Procedural modern-water mode: forcing vertex depth to 1.0 "
-             << "so provisional Shadowlands depth payloads cannot hide valid MH2O cells."
-             << std::endl;
-    logged_procedural_depth = true;
-  }
 
   // create opengl resources if needed
   if (_need_buffer_update)
@@ -161,22 +154,33 @@ void LiquidRender::updateLayerData(LiquidTextureManager* tex_manager)
 
           auto& layer_params = _render_layers[layer_counter];
 
-          // fill per-chunk data. Modern MH2O liquid IDs may not exist in the
-          // legacy texture-profile map yet; fall back to the first available
-          // profile rather than throwing std::out_of_range.
-          auto tex_it = tex_frames.find(static_cast<unsigned>(layer.liquidID()));
+          auto const liquid_id = static_cast<unsigned>(layer.liquidID());
+          auto tex_it = tex_frames.find(liquid_id);
           if (tex_it == tex_frames.end())
           {
-            static bool warned_missing_profile = false;
-            if (!warned_missing_profile)
+            if (retail)
             {
-              LogError << "[ModernADT][WaterRender] Missing liquid texture profile for id "
-                       << layer.liquidID()
-                       << "; using the first available legacy profile as a temporary renderer fallback."
-                       << std::endl;
-              warned_missing_profile = true;
+              // Prefer the configured ocean or inland profile over hash-table order.
+              tex_it = tex_frames.find(layer.mclq_liquid_type() == mclq_liquid_ocean ? LIQUID_OCEAN : 5u);
+              if (tex_it == tex_frames.end()) tex_it = tex_frames.begin();
+              if (tex_manager->firstMissingRetailProfile(liquid_id))
+                LogDebug << "[ModernADT][WaterRender] LiquidType " << liquid_id
+                         << " has no texture profile; using " << tex_it->first
+                         << " (first seen on tile " << _map_tile->index.x << '_' << _map_tile->index.z << ")."
+                         << std::endl;
             }
-            tex_it = tex_frames.begin();
+            else
+            {
+              static bool warned_missing_profile = false;
+              if (!warned_missing_profile)
+              {
+                LogError << "[ModernADT][WaterRender] Missing liquid texture profile for id " << liquid_id
+                         << "; using the first available legacy profile as a temporary renderer fallback."
+                         << std::endl;
+                warned_missing_profile = true;
+              }
+              tex_it = tex_frames.begin();
+            }
           }
           std::tuple<GLuint, glm::vec2, int, unsigned> const& tex_profile = tex_it->second;
           OpenGL::LiquidChunkInstanceDataUniformBlock& params_data = layer_params.chunk_data[n_chunks];
@@ -200,7 +204,13 @@ void LiquidRender::updateLayerData(LiquidTextureManager* tex_manager)
           }
 
           params_data.texture_array = sampler_index;
-          params_data.type = std::get<2>(tex_profile);
+          auto const profile_type = static_cast<unsigned>(std::get<2>(tex_profile));
+          // Basic Retail MH2O water has validated height/depth streams. Let its
+          // scene-lit profile use native depth and the active atmosphere's alpha.
+          bool const use_retail_atmosphere = retail && (profile_type == 4u || profile_type == 5u)
+            && (liquid_id == LIQUID_WATER || liquid_id == LIQUID_OCEAN || liquid_id == 5u);
+          constexpr unsigned retail_atmosphere_flag = 8u; // liquid_vert/frag.glsl
+          params_data.type = profile_type | (use_retail_atmosphere ? retail_atmosphere_flag : 0u);
           params_data.n_texture_frames = std::get<3>(tex_profile);
 
           glm::vec2 anim = std::get<1>(tex_profile);
@@ -221,7 +231,8 @@ void LiquidRender::updateLayerData(LiquidTextureManager* tex_manager)
             {
               const unsigned v_index = z_v * 9 + x_v;
               glm::vec2& tex_coord = vertices[v_index].uv;
-              float const render_depth = procedural_modern_fallback ? 1.0f : vertices[v_index].depth;
+              float const render_depth = procedural_modern_fallback && !use_retail_atmosphere
+                ? 1.0f : vertices[v_index].depth;
               layer_params.vertex_data[n_chunks][v_index] = glm::vec4(vertices[v_index].position.y, render_depth, tex_coord.x, tex_coord.y);
             }
           }

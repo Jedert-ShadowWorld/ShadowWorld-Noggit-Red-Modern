@@ -1,7 +1,7 @@
 # Retail model loading and preview
 
 The asset-format and material features below apply to Retail projects and
-target the Retail 12.1.5.70448 format. wow.export is not required at runtime.
+target the Retail 12.1.5.70575 format. wow.export is not required at runtime.
 WotLK, Shadowlands and Forever keep their material selection, animation and
 preview behavior. Additional WMO UV, weight and blend-alpha streams are
 allocated and uploaded only for Retail; FileDataID support alone does not
@@ -175,10 +175,97 @@ Map serialization and UID handling are documented in
 [derived map results](derived-map-results.md) and [UID repair](uid-repair.md).
 Model and texture asset files are not rewritten.
 
+Skybox M2 draws use a separate non-instanced VAO, bind it for the complete
+draw, and refresh the transform and bone state on each frame. This also
+applies to legacy skyboxes and WMO skyboxes using the same model renderer.
+Global lighting is resolved after distance sorting so moving the camera
+cannot substitute another light through a stale pointer into the list.
+The `sky_render` regression checks these shared paths on a synthetic scene;
+Retail zone colors and client-specific skybox assets still require visual checks.
+
+Retail sky tables now use the native layout-aware DB2 reader, including copy
+records and relationships. Light state slots remain separate: a missing clear
+profile is never replaced with underwater, storm or death lighting. Retail
+world coordinates are converted to editor coordinates on load and back when
+saving Light edits; the global-light zero sentinel is preserved. Time bands
+are allocated in bulk through the existing DBC view API.
+
+The Retail skybox preview selects the dominant effective light contribution,
+including the global remainder, instead of drawing every overlapping model.
+A dominant profile without a model uses the colored sky dome; celestial-only
+assets are not substituted for missing base skyboxes. ZoneLight height bounds
+are respected and PlayerCondition-dependent polygons are inactive in the
+ordinary preview, which has no player/quest state. This is a deterministic
+editor preview, not full client weather, phasing, celestial or crossfade parity.
+
+Read-only checks against client 12.1.5.70575 resolved all references across
+5,361 Light and 3,745 LightParams rows. The Southshore green region has local
+Light 2688 / clear profile 981; profile 3 / skybox 81 is DeathSkybox and must
+remain in the death slot. The `retail_sky_bridge` fixture covers row mapping,
+state preservation, coordinate conversion and timed bands; its optional local
+corpus check does not establish an installed-editor visual result.
+
+In the Retail Light Editor, click the atmosphere volume in the viewport or
+open it from the atmosphere list. Use **Add Local Light at Camera** to create a
+source from the selected light or the map's global profile. Position, inner and
+outer radius, state-specific colors, and skybox changes are previewed while
+editing. **Save Project Lighting** saves those changes. Enter an M2 path or
+FileDataID from the client listfile to set a skybox, or clear the field to
+remove it. **Delete Selected Light** removes a local source. Global lights
+and sources referenced by ZoneLight polygons are protected from deletion.
+Selecting a source in either list sets the target for the action buttons.
+When you change a radius, the editor adjusts the other radius if needed to
+keep the inner radius within the outer radius.
+
+Retail saves and rereads `hotfix_Lighting.csv` at the project root. The file
+contains `Table,Operation,ID,Field,Value` rows for Light, LightParams,
+LightData and LightSkybox. It records `add`, `update` and `delete` operations
+against the project's effective DB2 data. Profile changes are isolated to the
+selected light and state. The CSV can be shared with the project and is a
+Noggit overlay format. ZoneLight geometry and game deployment are separate.
+
+### Map point lights
+
+In the Retail Light Editor, select **Map point lights (_lgt.wdt)** and click
+the illuminated surface, or filter the nearby or map-wide list by ID.
+The inspector shows the selected light's range in
+the viewport. Edit its position, color, radii and intensity, or use the add
+and delete buttons. **Save Map Lights** writes the project's `_lgt.wdt`
+override. Reopening the map reads that override before the file referenced
+by the main WDT's `MPHD`.
+
+The viewport distributes visible `MPL3` lights across screen regions for
+terrain and lit M2/WMO materials using distance and surface orientation. It does not
+simulate the client's projected textures or flicker. Saving preserves
+`MSLT` spot lights and the animation and texture palettes. Spot light preview,
+WDL sky scenes and fog volumes are separate rendering paths. ADT vertex color
+is edited with **Shader Painter**. The `_occ.wdt` holds terrain occlusion
+heights.
+
+The source selector also identifies DB2 atmosphere, ADT colors and shadows,
+occlusion heights, WDL scenes and fog satellites. It displays the corresponding
+project paths and patch instructions. DB2 changes can be exported as a
+TrinityCore SQL package after validating the selected core's actual metadata.
+See [Retail lighting and patch handoff](retail-lighting.md) for the complete
+workflow, supported formats and deployment requirements.
+
 The object editor's clipboard display wraps long filenames without truncating
 their basenames and exposes the complete text in a tooltip. FileKey values,
 FileDataID fallback and copy/paste placement behavior are unchanged. This UI
 layout correction applies to all clients.
+
+## Terrain texture painting
+
+Terrain painting resolves texture paths and FileDataIDs through the active
+listfile before acquiring a texture resource. Painting an already loaded
+material reuses its layer. Texture references remain separate across render
+contexts. The brush checks its intersection with a chunk before creating a
+layer, including at chunk boundaries.
+
+For duplicates already saved in a map, **Assist → Clean up → Remove texture
+duplicates** merges matching texture layers on the ADT under the camera. The
+operation supports Undo. Review the result before saving, particularly for
+authored layers with different material settings.
 
 ## Reference and attribution
 

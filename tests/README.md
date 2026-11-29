@@ -26,9 +26,14 @@ copying and OBJ1 serialization, plus:
 
 | Test | Coverage |
 | --- | --- |
+| `startup_project_selection` | Actual launcher routing with isolated Qt settings, project-root versus explicit favorite selection, and recording CASC calls proving one CSV hydration and no diagnostic enumeration. |
+| `listfile_update` | Conditional ETag updates, six-hour network-free cache, expiry, ten-minute failure backoff, changed/missing local files, clock rollback, validated downloads and offline fallback. Uses a fake transport and clock. |
+| `viewport_repaint` | Production paint entry in a real Qt OpenGL widget. Repaints between FPS timer ticks and resize must draw fresh framebuffer pixels for Retail and legacy modes. Skips when a widget GL context is unavailable. |
 | `texture_paint` | Layer weights and brush footprint, no-op dirty state, and replacement after layer cleanup changes indices. |
 | `async_completion` | Completion publication under the predicate mutex and repeated success/failure wakeups, including FileDataID-only resources. |
 | `tile_removal` | Queue removal without loading tiles, draining additions before the instance-storage lock, and retaining instances when an affected tile fails to load. |
+| `sky_render` | Production global-light selection across camera-dependent sorting, effective skybox contributions, missing clear states, conditional/height-bounded zones; offscreen OpenGL drawing with cold/warm layouts, caller VAO restoration and moving transforms. Uses a synthetic model and shader. |
+| `retail_sky_bridge` | Production bridge with native row input: stable IDs, separate clear/underwater/death slots, global sentinel and Retail coordinate round trip, celestial-only rejection, time-band ordering and bulk allocation. IO and DBC sinks are test doubles; an optional local JSON corpus checks every native Light and LightParams reference without committing client data. |
 
 `wmo_render_lifecycle` also exercises texture-array retirement, context generation
 guards against reused GL names, and the actual terrain sampler/pruning methods.
@@ -99,4 +104,40 @@ Some test executables accept optional file or directory arguments for
 read-only checks against local client data. CTest passes only repository
 paths (shader sources), so registered tests depend only on the checkout.
 
+`retail_map_light_file` exercises production map-light storage with real Qt
+files and locks in a temporary project. It checks project/client provenance,
+dirty counts, discard, failed and successful reload, stale writes and atomic
+save/reopen. Its archive input is synthetic.
+
+`retail_lighting_ui` runs the production source selector and map-light widget
+callbacks with Qt offscreen. It covers source/path changes, ID zero, empty
+selection, retained drafts and accepted/cancelled discard operations. It also
+checks viewport-to-widget selection through filters, nearby and map-wide lists,
+return from a point inspector, selected shadow cells and their ADT paths,
+selection after deletion/reindexing, immediate Ctrl+C/X/V/Z/Del workflows,
+fresh cursor hits, invalid destinations, model pivot references, text entry,
+key-repeat suppression and read-only selection/preview changes. Modal
+confirmations use a test substitute because the local Qt offscreen dialog
+plugin fails during its native show event. Full editor visual acceptance is
+separate.
+
+`retail_map_lights` exercises point selection and screen-grid allocation,
+including saturated colors, attenuation, surface normals, ID zero, competition
+between near and distant lights, projection, clipping and empty hits.
+
+`retail_light_sql` checks complete typed rows, native little-endian blobs,
+publication/removal metadata, signed fields, dependency and source-layout
+validation, ID allocation boundaries and replay predicates. An optional SQL
+output argument emits a synthetic package, target DDL and a later deletion
+package for disposable database checks. Its optional `--native` mode takes a
+core source directory, native DB2 directory, DBD directory and SQL output
+path to validate four real tables without editing client files.
+
 Other test sources in this directory are not registered in `CMakeLists.txt`.
+
+`texture_identity` executes production BLP reference methods with the actual
+FileKey/listfile implementation and a recording resource pool. It covers
+path/FileDataID aliases, render-context separation, unknown files, project
+overrides and reference release. `texture_paint` also checks that outside and
+tangent brush contacts leave layer and dirty state unchanged, while strokes
+crossing edges and a four-chunk corner still paint their intersecting chunks.

@@ -1,3 +1,101 @@
+diff --git a/include/ClientData.hpp b/include/ClientData.hpp
+index 8974f73..10a6a30 100644
+--- a/include/ClientData.hpp
++++ b/include/ClientData.hpp
+@@ -149,6 +149,7 @@ namespace BlizzardArchive
+     std::string getDiskPath(Listfile::FileKey const& file_key);
+ 
+     const Listfile::Listfile* listfile() const { return &_listfile; }
++    void registerProjectFile(std::uint32_t id, std::string const& path) { _listfile.registerProjectFile(id, path); }
+ 
+     const std::vector<Archive::BaseArchive*>* loadedArchives() const { return &_archives; }
+ 
+diff --git a/include/Listfile.hpp b/include/Listfile.hpp
+index 96ccc99..7e209cf 100644
+--- a/include/Listfile.hpp
++++ b/include/Listfile.hpp
+@@ -7,6 +7,7 @@
+ #include <vector>
+ #include <unordered_map>
+ #include <compare>
++#include <shared_mutex>
+ 
+ namespace BlizzardArchive::Listfile
+ {
+@@ -19,6 +20,7 @@ namespace BlizzardArchive::Listfile
+     void initFromCSV(std::string const& listfile_path);
+     void initFromFileList(std::vector<char> const& file_list_blob);
+     void addFile(std::string const& filepath);
++    void registerProjectFile(std::uint32_t id, std::string const& filepath);
+ 
+     std::uint32_t getFileDataID(std::string const& filename) const;
+     std::string getPath(std::uint32_t file_data_id) const;
+@@ -31,6 +33,11 @@ namespace BlizzardArchive::Listfile
+     std::string _csv_path;
+     std::unordered_map<std::string, std::uint32_t> _path_to_fdid;
+     std::unordered_map<std::uint32_t, std::string> _fdid_to_path;
++    // The large startup tables have long-lived readers. Keep newly committed
++    // project registrations separate so those readers can continue iterating.
++    mutable std::shared_mutex _project_mutex;
++    std::unordered_map<std::string, std::uint32_t> _project_ids;
++    std::unordered_map<std::uint32_t, std::string> _project_paths;
+   };
+ 
+   class FileKey
+diff --git a/src/CASCArchive.cpp b/src/CASCArchive.cpp
+index e683d2d..eec3c0c 100644
+--- a/src/CASCArchive.cpp
++++ b/src/CASCArchive.cpp
+@@ -282,33 +282,11 @@ namespace
+ 
+     CASC_FIND_DATA find_data = {};
+     HANDLE find_handle = CascFindFirstFile(storage, "*", &find_data, listfile->csvPath().c_str());
+-    if (find_handle)
++    if (find_handle && find_handle != INVALID_HANDLE_VALUE)
+     {
+       diagnostics << "preload_first={" << describe_find_data(find_data) << "}; ";
+-
+-      int sampled = 0;
+-      do
+-      {
+-        std::string name = find_data.szFileName;
+-        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c)
+-        {
+-          return static_cast<char>(std::tolower(c));
+-        });
+-
+-        if (name.find("world\\maps\\azeroth\\azeroth.wdt") != std::string::npos
+-            || name.find("world/maps/azeroth/azeroth.wdt") != std::string::npos
+-            || find_data.dwFileDataId == 775971)
+-        {
+-          diagnostics << "azeroth_in_scan={" << describe_find_data(find_data) << "}; ";
+-          break;
+-        }
+-
+-        sampled++;
+-      } while (sampled < 25000 && CascFindNextFile(find_handle, &find_data));
+-
+-      if (sampled >= 25000)
+-        diagnostics << "azeroth_scan_limit=25000; ";
+-
++      // The first search feeds the complete CSV into CascLib's root tree
++      // before returning. Enumerating files here only adds diagnostic work.
+       CascFindClose(find_handle);
+     }
+     else
+@@ -317,8 +295,10 @@ namespace
+     }
+ 
+     CASC_FIND_DATA azeroth_data = {};
+-    HANDLE azeroth_handle = CascFindFirstFile(storage, "world\\maps\\azeroth\\azeroth.wdt", &azeroth_data, listfile->csvPath().c_str());
+-    if (azeroth_handle)
++    // Names are hydrated above. Supplying the CSV again makes CascLib parse
++    // the entire community listfile a second time for this diagnostic probe.
++    HANDLE azeroth_handle = CascFindFirstFile(storage, "world\\maps\\azeroth\\azeroth.wdt", &azeroth_data, nullptr);
++    if (azeroth_handle && azeroth_handle != INVALID_HANDLE_VALUE)
+     {
+       diagnostics << "azeroth_direct_find={" << describe_find_data(azeroth_data) << "}; ";
+       CascFindClose(azeroth_handle);
 diff --git a/src/ClientData.cpp b/src/ClientData.cpp
 index e01d03b..f71c679 100644
 --- a/src/ClientData.cpp
@@ -13,10 +111,19 @@ index e01d03b..f71c679 100644
  
    switch (_open_mode)
 diff --git a/src/Listfile.cpp b/src/Listfile.cpp
-index bd447ba..f71cfc4 100644
+index bd447ba..fc91366 100644
 --- a/src/Listfile.cpp
 +++ b/src/Listfile.cpp
-@@ -55,7 +55,9 @@ FileKey::FileKey(std::uint32_t file_data_id, Listfile* listfile)
+@@ -5,6 +5,8 @@
+ #include <sstream>
+ #include <cstdint>
+ #include <algorithm>
++#include <charconv>
++#include <mutex>
+ 
+ using namespace BlizzardArchive::Listfile;
+ 
+@@ -55,7 +57,9 @@ FileKey::FileKey(std::uint32_t file_data_id, Listfile* listfile)
  
  void Listfile::initFromCSV(std::string const& listfile_path)
  {
@@ -27,3 +134,60 @@ index bd447ba..f71cfc4 100644
  
    std::ifstream fstream;
    fstream.open(listfile_path);
+@@ -78,7 +82,15 @@ void Listfile::initFromCSV(std::string const& listfile_path)
+       getline(ss, uid_str, ';');
+       getline(ss, filename);
+ 
+-      uid = std::atoi(uid_str.c_str());
++      std::string_view digits(uid_str);
++      if (digits.starts_with("\xef\xbb\xbf")) digits.remove_prefix(3);
++      auto const begin = digits.find_first_not_of(" \t");
++      if (begin == std::string_view::npos) continue;
++      digits = digits.substr(begin, digits.find_last_not_of(" \t") - begin + 1);
++      if (filename.ends_with('\r')) filename.pop_back();
++      auto const parsed = std::from_chars(digits.data(), digits.data() + digits.size(), uid);
++      if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size() || !uid || filename.empty())
++        continue;
+ 
+       auto source_filename = filename;
+       std::transform(source_filename.begin(), source_filename.end(), source_filename.begin(), ::tolower);
+@@ -135,13 +147,15 @@ std::uint32_t Listfile::getFileDataID(std::string const& filename) const
+   auto normalized_filename = ClientData::normalizeFilenameInternal(filename);
+   auto it = _path_to_fdid.find(normalized_filename);
+ 
+-  if (it != _path_to_fdid.end())
++  if (it != _path_to_fdid.end() && it->second)
+   {
+     return it->second;
+   }
+   else
+   {
+-    return 0; // Not found
++    std::shared_lock lock(_project_mutex);
++    auto const found = _project_ids.find(normalized_filename);
++    return found == _project_ids.end() ? 0 : found->second;
+   }
+ 
+ }
+@@ -156,11 +170,20 @@ std::string Listfile::getPath(std::uint32_t file_data_id) const
+   }
+   else
+   {
+-    return ""; // Not found
++    std::shared_lock lock(_project_mutex);
++    auto const found = _project_paths.find(file_data_id);
++    return found == _project_paths.end() ? "" : found->second;
+   }
+ 
+ }
+ 
++void Listfile::registerProjectFile(std::uint32_t id, std::string const& filepath)
++{
++  std::unique_lock lock(_project_mutex);
++  _project_ids[ClientData::normalizeFilenameInternal(filepath)] = id;
++  _project_paths[id] = ClientData::normalizeFilenameWoW(filepath);
++}
++
+ bool FileKey::deduceOtherComponent(const Listfile* listfile)
+ {
+   if (hasFileDataID() && !hasFilepath())

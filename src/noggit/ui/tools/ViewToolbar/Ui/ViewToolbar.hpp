@@ -76,6 +76,20 @@ namespace Noggit
                          ViewToolbar* sec_tool_bar,
                          QVector<QWidgetAction*> sec_action_bar = QVector<QWidgetAction*>());
 
+      void add_tool_icon(MapView* mapView,
+                         Noggit::BoolToggleProperty* view_state,
+                         const QString& name,
+                         const Noggit::Ui::FontAwesome::Icons& icon,
+                         ViewToolbar* sec_tool_bar,
+                         QVector<QWidgetAction*> sec_action_bar = QVector<QWidgetAction*>());
+
+      void add_tool_icon(MapView* mapView,
+                         Noggit::BoolToggleProperty* view_state,
+                         const QString& name,
+                         const QIcon& icon,
+                         ViewToolbar* sec_tool_bar,
+                         QVector<QWidgetAction*> sec_action_bar = QVector<QWidgetAction*>());
+
     };
 
     class PushButtonAction : public QWidgetAction

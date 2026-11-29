@@ -1,6 +1,8 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include <noggit/client_data/ShadowlandsSkyDB2Bridge.hpp>
+#include <noggit/client_data/ModernMapDB2Writer.hpp>
+#include <noggit/client_data/RetailLightCoordinates.hpp>
 
 #include <noggit/DBC.h>
 #include <noggit/Log.h>
@@ -139,6 +141,41 @@ namespace
     return std::make_shared<BlizzardDatabaseLib::Stream::IMemStream>(file.getBuffer(), file.getSize());
   }
 
+  // Keep the compatibility renderer's row access, but use the layout-aware
+  // Retail reader, including WDC copy records and relationship fields.
+  std::vector<BlizzardDatabaseLib::Structures::BlizzardDatabaseRow> sky_rows(
+      std::string const& name, std::vector<std::string> const& columns,
+      std::shared_ptr<BlizzardArchive::ClientData> const& client_data)
+  {
+    std::vector<BlizzardDatabaseLib::Structures::BlizzardDatabaseRow> rows;
+    auto project = Noggit::Project::CurrentProject::get();
+    if (project->projectVersion != Noggit::Project::ProjectVersion::RETAIL)
+    {
+      auto& table = project->ClientDatabase->LoadTable(name, [&client_data](std::string const& filename)
+      { return open_db2_from_casc(client_data, filename); });
+      for (std::uint32_t i = 0; i < table.RecordCount(); ++i)
+        rows.push_back(table.RecordByPosition(i));
+      return rows;
+    }
+
+    for (auto const& values : Noggit::ClientData::supplementalRows(name, {}, columns))
+    {
+      BlizzardDatabaseLib::Structures::BlizzardDatabaseRow row;
+      for (std::size_t i = 0; i < columns.size(); ++i)
+      {
+        auto const& field = columns[i];
+        auto const bracket = field.find('[');
+        auto value = values.at(static_cast<int>(i)).toStdString();
+        if (bracket == std::string::npos)
+          row.Columns[field].Value = std::move(value);
+        else
+          row.Columns[field.substr(0, bracket)].Values.push_back(std::move(value));
+      }
+      rows.push_back(std::move(row));
+    }
+    return rows;
+  }
+
   void append_color(ModernParamData& param, std::size_t index, int time, std::uint32_t value)
   {
     if (index < param.colors.size())
@@ -151,11 +188,9 @@ namespace
       param.floats[index].push_back({time, value});
   }
 
-  void write_legacy_color_band(DBCFile& table,
-                               std::uint32_t id,
+  void write_legacy_color_band(DBCFile::Record record,
                                std::vector<TimedColor> const& values)
   {
-    auto record = table.addRecord(id);
     auto const count = std::min(values.size(), max_band_entries);
     record.write(LightIntBandDB::Entries, static_cast<std::uint32_t>(count));
     for (std::size_t i = 0; i < max_band_entries; ++i)
@@ -165,11 +200,9 @@ namespace
     }
   }
 
-  void write_legacy_float_band(DBCFile& table,
-                               std::uint32_t id,
+  void write_legacy_float_band(DBCFile::Record record,
                                std::vector<TimedFloat> const& values)
   {
-    auto record = table.addRecord(id);
     auto const count = std::min(values.size(), max_band_entries);
     record.write(LightFloatBandDB::Entries, static_cast<std::uint32_t>(count));
     for (std::size_t i = 0; i < max_band_entries; ++i)
@@ -190,26 +223,31 @@ namespace Noggit::ClientData
       if (!project || !project->ClientDatabase)
         throw std::runtime_error("Modern sky DB2 bridge has no active project client database.");
 
-      auto& database = *project->ClientDatabase;
-
-      auto callback = [&client_data](std::string const& filename)
-      {
-        return open_db2_from_casc(client_data, filename);
-      };
-
-      auto& light_table = database.LoadTable("Light", callback);
-      auto& params_table = database.LoadTable("LightParams", callback);
-      auto& data_table = database.LoadTable("LightData", callback);
-      auto& skybox_table = database.LoadTable("LightSkybox", callback);
+      bool const retail = project->projectVersion == Noggit::Project::ProjectVersion::RETAIL;
+      auto const light_table = sky_rows("Light", {"ID", "ContinentID",
+          "GameCoords[0]", "GameCoords[1]", "GameCoords[2]", "GameFalloffStart", "GameFalloffEnd",
+          "LightParamsID[0]", "LightParamsID[1]", "LightParamsID[2]", "LightParamsID[3]",
+          "LightParamsID[4]", "LightParamsID[5]", "LightParamsID[6]", "LightParamsID[7]"}, client_data);
+      auto const params_table = sky_rows("LightParams", {"ID", "LightSkyboxID", "CloudTypeID",
+          "Flags", "HighlightSky", "Glow", "WaterShallowAlpha", "WaterDeepAlpha",
+          "OceanShallowAlpha", "OceanDeepAlpha"}, client_data);
+      auto const data_table = sky_rows("LightData", {"ID", "LightParamID", "Time", "DirectColor",
+          "AmbientColor", "SkyTopColor", "SkyMiddleColor", "SkyBand1Color", "SkyBand2Color",
+          "SkySmogColor", "SkyFogColor", "ShadowOpacity", "SunColor", "CloudSunColor",
+          "CloudEmissiveColor", "CloudLayer1AmbientColor", "CloudLayer2AmbientColor",
+          "OceanCloseColor", "OceanFarColor", "RiverCloseColor", "RiverFarColor",
+          "FogEnd", "FogScaler", "CloudDensity"}, client_data);
+      auto const skybox_table = sky_rows("LightSkybox", {"ID", "SkyboxFileDataID",
+          "CelestialSkyboxFileDataID", "Flags"}, client_data);
 
       std::map<std::uint32_t, std::pair<std::string, std::uint32_t>> skyboxes;
-      for (std::uint32_t i = 0; i < skybox_table.RecordCount(); ++i)
+      for (auto const& row : skybox_table)
       {
-        auto row = skybox_table.RecordByPosition(i);
         auto const id = row_id(row);
         auto const primary_fdid = uint_value_or(row, "SkyboxFileDataID");
         auto const celestial_fdid = uint_value_or(row, "CelestialSkyboxFileDataID");
-        auto const fdid = primary_fdid != 0 ? primary_fdid : celestial_fdid;
+        // A celestial overlay is not a replacement for an absent base skybox.
+        auto const fdid = retail ? primary_fdid : (primary_fdid != 0 ? primary_fdid : celestial_fdid);
         if (id == 0 || fdid == 0)
           continue;
 
@@ -221,9 +259,8 @@ namespace Noggit::ClientData
       }
 
       std::map<std::uint32_t, ModernParamData> params;
-      for (std::uint32_t i = 0; i < params_table.RecordCount(); ++i)
+      for (auto const& row : params_table)
       {
-        auto row = params_table.RecordByPosition(i);
         ModernParamData param;
         param.id = row_id(row);
         param.skybox_id = uint_value_or(row, "LightSkyboxID");
@@ -238,9 +275,8 @@ namespace Noggit::ClientData
         params.emplace(param.id, std::move(param));
       }
 
-      for (std::uint32_t i = 0; i < data_table.RecordCount(); ++i)
+      for (auto const& row : data_table)
       {
-        auto row = data_table.RecordByPosition(i);
         auto const param_id = relation_id(row, "LightParamID");
         auto found = params.find(param_id);
         if (found == params.end())
@@ -281,10 +317,22 @@ namespace Noggit::ClientData
 
       auto light_dbc = DBCFile::createNew("DBFilesClient\\Light.dbc", 15, 15 * sizeof(std::uint32_t));
       auto params_dbc = DBCFile::createNew("DBFilesClient\\LightParams.dbc", 10, 10 * sizeof(std::uint32_t));
-      auto int_band_dbc = DBCFile::createNew("DBFilesClient\\LightIntBand.dbc", 34, 34 * sizeof(std::uint32_t));
-      auto float_band_dbc = DBCFile::createNew("DBFilesClient\\LightFloatBand.dbc", 34, 34 * sizeof(std::uint32_t));
+      // Materialized copies greatly increase the number of profiles. Allocate
+      // their bands once instead of scanning all prior rows on each addRecord.
+      std::vector<unsigned int> color_ids, float_ids;
+      for (auto const& [id, param] : params)
+      {
+        if (!id) continue;
+        for (std::size_t i = 0; i < modern_color_count; ++i)
+          color_ids.push_back(static_cast<unsigned int>(id * modern_color_count - (modern_color_count - 1) + i));
+        for (std::size_t i = 0; i < modern_float_count; ++i)
+          float_ids.push_back(static_cast<unsigned int>(id * modern_float_count - (modern_float_count - 1) + i));
+      }
+      auto int_band_dbc = DBCFile::createNewWithIds("DBFilesClient\\LightIntBand.dbc", 34, 34 * sizeof(std::uint32_t), color_ids);
+      auto float_band_dbc = DBCFile::createNewWithIds("DBFilesClient\\LightFloatBand.dbc", 34, 34 * sizeof(std::uint32_t), float_ids);
       auto skybox_dbc = DBCFile::createNew("DBFilesClient\\LightSkybox.dbc", 3, 3 * sizeof(std::uint32_t));
 
+      std::size_t param_index = 0;
       for (auto const& [id, param] : params)
       {
         if (id == 0)
@@ -301,13 +349,12 @@ namespace Noggit::ClientData
         record.write(LightParamsDB::ocean_deep_alpha, param.ocean_deep_alpha);
         record.write(LightParamsDB::flags, param.flags);
 
-        auto const color_start = id * modern_color_count - (modern_color_count - 1);
         for (std::size_t band = 0; band < modern_color_count; ++band)
-          write_legacy_color_band(int_band_dbc, static_cast<std::uint32_t>(color_start + band), param.colors[band]);
+          write_legacy_color_band(int_band_dbc.getRecord(param_index * modern_color_count + band), param.colors[band]);
 
-        auto const float_start = id * modern_float_count - (modern_float_count - 1);
         for (std::size_t band = 0; band < modern_float_count; ++band)
-          write_legacy_float_band(float_band_dbc, static_cast<std::uint32_t>(float_start + band), param.floats[band]);
+          write_legacy_float_band(float_band_dbc.getRecord(param_index * modern_float_count + band), param.floats[band]);
+        ++param_index;
       }
 
       for (auto const& [id, skybox] : skyboxes)
@@ -319,11 +366,9 @@ namespace Noggit::ClientData
 
       std::size_t loaded_lights = 0;
       std::size_t unresolved_param_refs = 0;
-      std::size_t repaired_primary_param_refs = 0;
-      std::size_t lights_without_usable_params = 0;
-      for (std::uint32_t i = 0; i < light_table.RecordCount(); ++i)
+      std::size_t lights_without_primary_params = 0;
+      for (auto const& row : light_table)
       {
-        auto row = light_table.RecordByPosition(i);
         auto const coords = float_array(row, "GameCoords");
         auto const param_ids = uint_array(row, "LightParamsID");
         if (coords.size() < 3)
@@ -341,33 +386,18 @@ namespace Noggit::ClientData
             ++unresolved_param_refs;
         }
 
-        // The legacy Noggit renderer starts on LightParams slot 0. Modern Light rows can
-        // legally have an empty/unresolved first slot while later slots still reference
-        // valid environment data. Do not turn such a perfectly usable modern light into
-        // a black/fallback sky: promote the first valid modern parameter to the primary
-        // compatibility slot while preserving all remaining slots verbatim.
+        // Slots are states (clear, underwater, storm, death...), not fallbacks.
+        // Missing clear lighting must never activate a conditional skybox.
         if (resolved_params[0] == 0)
-        {
-          auto const replacement = std::find_if(
-              resolved_params.begin() + 1,
-              resolved_params.end(),
-              [](std::uint32_t id) { return id != 0; });
-          if (replacement != resolved_params.end())
-          {
-            resolved_params[0] = *replacement;
-            ++repaired_primary_param_refs;
-          }
-          else
-          {
-            ++lights_without_usable_params;
-          }
-        }
+          ++lights_without_primary_params;
 
+        auto position = glm::vec3(coords[0], coords[1], coords[2]);
+        if (retail) position = retailLightToEditor(position);
         auto record = light_dbc.addRecord(row_id(row));
         record.write(LightDB::Map, uint_value(row, "ContinentID"));
-        record.write(LightDB::PositionX, coords[0] * legacy_sky_coordinate_scale);
-        record.write(LightDB::PositionY, coords[1] * legacy_sky_coordinate_scale);
-        record.write(LightDB::PositionZ, coords[2] * legacy_sky_coordinate_scale);
+        record.write(LightDB::PositionX, position.x * legacy_sky_coordinate_scale);
+        record.write(LightDB::PositionY, position.y * legacy_sky_coordinate_scale);
+        record.write(LightDB::PositionZ, position.z * legacy_sky_coordinate_scale);
         record.write(LightDB::RadiusInner, row.getFloat("GameFalloffStart") * legacy_sky_coordinate_scale);
         record.write(LightDB::RadiusOuter, row.getFloat("GameFalloffEnd") * legacy_sky_coordinate_scale);
 
@@ -383,13 +413,12 @@ namespace Noggit::ClientData
       gLightFloatBandDB.overwriteWith(float_band_dbc);
       gLightSkyboxDB.overwriteWith(skybox_dbc);
 
-      Log << "[ModernDB2][Sky] Loaded Shadowlands CASC DB2 lighting: Light=" << loaded_lights
-          << " LightParams=" << params_table.RecordCount()
-          << " LightData=" << data_table.RecordCount()
+      Log << "[ModernDB2][Sky] Loaded " << (retail ? "Retail native" : "Shadowlands") << " DB2 lighting: Light=" << loaded_lights
+          << " LightParams=" << params_table.size()
+          << " LightData=" << data_table.size()
           << " LightSkybox=" << skyboxes.size()
           << " unresolved-param-refs=" << unresolved_param_refs
-          << " repaired-primary-param-refs=" << repaired_primary_param_refs
-          << " lights-without-usable-params=" << lights_without_usable_params << std::endl;
+          << " lights-without-primary-params=" << lights_without_primary_params << std::endl;
       return loaded_lights != 0 && !params.empty();
     }
     catch (std::exception const& e)

@@ -43,6 +43,7 @@ namespace Noggit
       void addLog(std::string const& text);
       void resetLogScroll();
       void clearLog();
+      QString logText() const { return _log->toPlainText(); }
       void doReload();
       void sendBrushEvent(glm::vec3 const& pos,float dt);
 
