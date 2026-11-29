@@ -22,6 +22,10 @@ layout (std140) uniform lighting
   vec4 OceanColorDark;
   vec4 RiverColorLight;
   vec4 RiverColorDark;
+  vec4 MapLightPosition_Outer[448];
+  vec4 MapLightColor_Inner[448];
+  ivec4 MapLightRanges[28];
+    vec4 MapLightViewport;
 };
 
 uniform vec3 camera;
@@ -139,6 +143,30 @@ vec4 get_optional_tex_color(vec2 uv, uint sampler_index, int layer, uint slot, v
   return get_tex_color(uv, sampler_index, layer);
 }
 
+vec3 map_point_lighting(vec3 position, vec3 normal)
+{
+  vec3 light = vec3(0.0);
+  vec2 uv = (gl_FragCoord.xy - MapLightViewport.xy) * MapLightViewport.zw;
+  ivec2 tile = clamp(ivec2(uv * vec2(7, 4)), ivec2(0), ivec2(6, 3));
+  int cell = tile.y * 7 + tile.x;
+  ivec2 range = MapLightRanges[cell].xy;
+  for (int slot = 0; slot < range.y; ++slot)
+  {
+    int i = range.x + slot;
+    vec4 emitter = MapLightPosition_Outer[i];
+    vec3 offset = emitter.xyz - position;
+    float distance_squared = dot(offset, offset);
+    if (distance_squared > 0.0 && distance_squared < emitter.w * emitter.w)
+    {
+      vec4 color_inner = MapLightColor_Inner[i];
+      float distance_to_light = sqrt(distance_squared);
+      float attenuation = clamp((emitter.w - distance_to_light) / max(emitter.w - color_inner.w, 0.0001), 0.0, 1.0);
+      light += color_inner.rgb * attenuation * max(dot(normal, offset) / distance_to_light, 0.0);
+    }
+  }
+  return light;
+}
+
 vec3 apply_lighting(vec3 material, float ambient_visibility)
 {
   vec3 ambient_term;
@@ -181,7 +209,8 @@ vec3 apply_lighting(vec3 material, float ambient_visibility)
     vec3 light_dir = bool(flags & eWMOBatch_RetailMaterials)
         ? vec3(-LightDir_FogRate.z, LightDir_FogRate.y, -LightDir_FogRate.x)
         : vec3(-LightDir_FogRate.x, LightDir_FogRate.z, -LightDir_FogRate.y);
-    float nDotL = clamp(dot(normalize(f_normal), -normalize(light_dir)), 0.0, 1.0);
+    vec3 normal = normalize(f_normal);
+    float nDotL = clamp(dot(normal, -normalize(light_dir)), 0.0, 1.0);
 
     vec3 ambientColor = ambient_term * ambient_visibility + vertex_color;
 
@@ -190,6 +219,7 @@ vec3 apply_lighting(vec3 material, float ambient_visibility)
 
     currColor = mix(groundColor, skyColor, 0.5 + (0.5 * nDotL));
     lDiffuse = diffuse_term * nDotL;
+    lDiffuse += map_point_lighting(f_position, normal);
   }
   else
   {

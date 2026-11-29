@@ -865,6 +865,7 @@ namespace Noggit
                         , paste_params
                         , false
                         , true
+                        , static_cast<ModelInstance*>(obj)->retailSource
                         );
 
           new_obj->model->wait_until_loaded();
@@ -1021,6 +1022,7 @@ namespace Noggit
         {
           auto original = static_cast<ModelInstance*>(obj);
           auto clone = new ModelInstance(original->model->file_key(), _map_view->getRenderContext());
+          clone->retailSource = original->retailSource;
           
           clone->scale = original->scale;
           clone->dir = original->dir;

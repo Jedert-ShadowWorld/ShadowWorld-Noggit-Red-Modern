@@ -12,6 +12,9 @@
 #include <glm/ext.hpp>
 
 #include <cstdint>
+#include <memory>
+
+namespace Noggit::Formats::ADT::RetailObjectTransfer { struct PlacementSource; }
 
 namespace math
 {
@@ -37,6 +40,7 @@ class ModelInstance : public SceneObject
 {
 public:
   scoped_model_reference model;
+  std::shared_ptr<Noggit::Formats::ADT::RetailObjectTransfer::PlacementSource const> retailSource;
 
   // per-placement particle/ribbon sim state, ticked only while this instance
   // is in view

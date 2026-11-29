@@ -10,6 +10,7 @@
 
 class MapChunk;
 class QGridLayout;
+class QLabel;
 
 namespace Noggit
 {
@@ -33,6 +34,7 @@ namespace Noggit
       void setTexture(size_t id, current_texture*);
       void shiftSelectedTextureLeft();
       void shiftSelectedTextureRight();
+      MapChunk* chunk() const { return _chunk; }
 
     private:
       void update(bool set_changed = true);
@@ -43,6 +45,10 @@ namespace Noggit
       std::vector<current_texture*> _labels;
       std::vector<scoped_blp_texture_reference> _textures;
       std::vector<QLabel*> _alphamap_preview_labels;
+      // Red ">8" markers over slots that the Retail client cannot show.
+      std::vector<QLabel*> _overflow_badges;
+      QWidget* _overflow_box = nullptr;
+      QLabel* _overflow_label = nullptr;
       MapChunk* _chunk;
       current_texture* _main_texture_window;
 
@@ -50,6 +56,8 @@ namespace Noggit
       void set_texture(scoped_blp_texture_reference texture);
       void shift_left();
       void shift_right();
+      void remove_unused_hidden_layers();
+      void compact_hidden_layers();
     };
   }
 }

@@ -31,7 +31,12 @@ namespace Noggit
     public:
       static void set(scoped_blp_texture_reference t);
       static std::optional<scoped_blp_texture_reference> get();
+      static void setSampleHeightMapping(texture_heightmapping_data data);
+      static std::optional<texture_heightmapping_data> sampleHeightMapping(scoped_blp_texture_reference const& texture);
       static std::optional<scoped_blp_texture_reference> texture;
+
+    private:
+      static std::optional<texture_heightmapping_data> height_mapping_sample;
     };
   }
 }

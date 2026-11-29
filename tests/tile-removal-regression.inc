@@ -24,7 +24,7 @@ struct MapTile
 {
   bool changed = false, failed = false;
   std::function<void(MapTile*)> attach;
-  void remove_model(SceneObject*);
+  bool remove_model(SceneObject*);
   void wait_until_loaded() {}
   bool loading_failed() const { return failed; }
   bool finishedLoading() { if (attach) attach(this); return !failed; }
@@ -45,8 +45,14 @@ struct SceneObject
   Model* instance_model() { return &model; }
   auto& getExtents() { return extents; }
 };
-void MapTile::remove_model(SceneObject* instance)
-{ instance->tiles.erase(std::find(instance->tiles.begin(), instance->tiles.end(), this)); }
+bool MapTile::remove_model(SceneObject* instance)
+{
+  auto const entry = std::find(instance->tiles.begin(), instance->tiles.end(), this);
+  if (entry == instance->tiles.end())
+    return false;
+  instance->tiles.erase(entry);
+  return true;
+}
 using selected_object_type = SceneObject*;
 using selection_type = std::variant<selected_object_type>;
 struct SelectionGroup { bool contains_object(SceneObject*) { return false; } void remove_member(std::uint32_t) {} };
@@ -61,6 +67,7 @@ struct World
     int calls = 0;
     std::array<MapTile, 2> tiles;
     std::mutex* storage_mutex = nullptr;
+    std::vector<std::uint32_t> dirty_uids;
     bool hasTile(TileIndex const& tile) const { return tile.x < tiles.size() && tile.z == 0; }
     MapTile* loadTile(TileIndex const& tile)
     {
@@ -70,6 +77,11 @@ struct World
       return &tiles.at(tile.x);
     }
     void update_model_tile(TileIndex, model_update, SceneObject*) { ++calls; }
+    void markObjectTileChanged(MapTile& tile, std::uint32_t uid)
+    {
+      tile.changed = true;
+      dirty_uids.push_back(uid);
+    }
   } mapIndex;
   std::vector<SelectionGroup> _selection_groups;
   std::mutex* storage_mutex = nullptr;
@@ -120,6 +132,7 @@ int main()
     object.tiles = {&a, &b};
     remove.apply(&world);
     check(a.changed && b.changed && object.tiles.empty());
+    check(world.mapIndex.dirty_uids == std::vector<std::uint32_t>{object.uid, object.uid});
     check(world.mapIndex.calls == 0 && object.model.waits == 0);
     Noggit::world_model_instances_storage storage{&world};
     world.storage_mutex = &storage._mutex;

@@ -4,6 +4,7 @@
 const float TILESIZE = 533.33333f;
 const float CHUNKSIZE = ((TILESIZE) / 16.0f);
 const float UNITSIZE = (CHUNKSIZE / 8.0f);
+const uint RETAIL_ATMOSPHERE_FLAG = 8u;
 
 in vec2 position;
 
@@ -52,7 +53,7 @@ out float depth_;
 out vec2 tex_coord_;
 out float dist_from_camera_;
 flat out uint tex_array;
-flat out uint type;
+flat out uint liquid_type_flags;
 flat out vec2 anim_uv;
 flat out int tex_frame;
 
@@ -106,8 +107,10 @@ void main()
   tex_coord_ = v_data.ba;
   dist_from_camera_ = distance(camera, final_pos.xyz);
   tex_array = params.texture_array;
-  type = params.type;
-  tex_frame = get_texture_frame(int(params.n_tex_frames), params.type);
+  liquid_type_flags = params.type;
+  uint frame_type = (params.type == (4u | RETAIL_ATMOSPHERE_FLAG) || params.type == (5u | RETAIL_ATMOSPHERE_FLAG))
+    ? params.type & ~RETAIL_ATMOSPHERE_FLAG : params.type;
+  tex_frame = get_texture_frame(int(params.n_tex_frames), frame_type);
   anim_uv = vec2(params.anim_u, params.anim_v);
 
   if(use_transform == 1)

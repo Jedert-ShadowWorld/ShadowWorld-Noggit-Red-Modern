@@ -30,7 +30,7 @@
 
 MapChunk::MapChunk(MapTile* maintile, BlizzardArchive::ClientFile* f, bool bigAlpha,tile_mode mode
                     , Noggit::NoggitRenderContext context, bool init_empty, int chunk_idx,
-                    bool load_textures, bool modern_root)
+                    bool load_textures, bool modern_root, bool retail_shadows)
   : _mode(mode)
   , mt(maintile)
   , use_big_alphamap(bigAlpha)
@@ -196,6 +196,8 @@ MapChunk::MapChunk(MapTile* maintile, BlizzardArchive::ClientFile* f, bool bigAl
         case 'MCVT': tmp_chunk_header.ofsHeight = offset; break;
         case 'MCNR': tmp_chunk_header.ofsNormal = offset; break;
         case 'MCSH':
+          if (retail_shadows && (sub_size != 512 || tmp_chunk_header.ofsShadow))
+            throw std::runtime_error("Retail ROOT MCNK has an invalid or duplicate MCSH.");
           tmp_chunk_header.ofsShadow = offset;
           tmp_chunk_header.sizeShadow = sub_size;
           break;
@@ -303,7 +305,7 @@ MapChunk::MapChunk(MapTile* maintile, BlizzardArchive::ClientFile* f, bool bigAl
     }
   }
   // - MCSH ----------------------------------------------
-  if((header_flags.flags.has_mcsh) && tmp_chunk_header.ofsShadow && tmp_chunk_header.sizeShadow)
+  if ((retail_shadows || header_flags.flags.has_mcsh) && tmp_chunk_header.ofsShadow && tmp_chunk_header.sizeShadow)
   {
     f->seek(base + tmp_chunk_header.ofsShadow);
     f->read(&fourcc, 4);
@@ -311,26 +313,12 @@ MapChunk::MapChunk(MapTile* maintile, BlizzardArchive::ClientFile* f, bool bigAl
 
     assert(fourcc == 'MCSH');
 
-    char compressed_shadow_map[64 * 64 / 8];
+    std::uint8_t packed[512];
+    f->read(packed, sizeof(packed));
+    f->seekRelative(-512);
+    loadShadowMask(packed, true);
 
-    // shadow map 64 x 64
-    f->read(&compressed_shadow_map, 0x200);
-    f->seekRelative(-0x200);
-
-    uint8_t *p;
-    char *c;
-    p = _shadow_map;
-    c = compressed_shadow_map;
-    for (int i = 0; i<64 * 8; ++i)
-    {
-      for (int b = 0x01; b != 0x100; b <<= 1)
-      {
-        *p++ = ((*c) & b) ? 85 : 0;
-      }
-      c++;
-    }
-
-    if (!header_flags.flags.do_not_fix_alpha_map)
+    if (!retail_shadows && !header_flags.flags.do_not_fix_alpha_map)
     {
       for (std::size_t i(0); i < 64; ++i)
       {
@@ -457,6 +445,13 @@ void MapChunk::update_intersect_points()
   vcenter = (vmin + vmax) * 0.5f;
 }
 
+
+void MapChunk::loadShadowMask(std::uint8_t const* packed, bool inRoot)
+{
+  _shadow_root = inRoot;
+  for (std::size_t i = 0; i < sizeof(_shadow_map); ++i)
+    _shadow_map[i] = (packed[i / 8] & (1u << (i % 8))) ? 85 : 0;
+}
 
 std::vector<uint8_t> MapChunk::compressed_shadow_map() const
 {
@@ -1461,14 +1456,16 @@ bool MapChunk::switchTexture(scoped_blp_texture_reference const& oldTexture, sco
   return changed;
 }
 
-bool MapChunk::paintTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure, scoped_blp_texture_reference texture)
+bool MapChunk::paintTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure,
+    scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited)
 {
-  return texture_set->paintTexture(xbase, zbase, pos.x, pos.z, brush, strength, pressure, std::move (texture));
+  return texture_set->paintTexture(xbase, zbase, pos.x, pos.z, brush, strength, pressure, std::move(texture), inherited);
 }
 
-bool MapChunk::stampTexture(glm::vec3 const& pos, Brush *brush, float strength, float pressure, scoped_blp_texture_reference texture, QImage* img, bool paint)
+bool MapChunk::stampTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure,
+    scoped_blp_texture_reference texture, QImage* img, bool paint, std::optional<texture_heightmapping_data> inherited)
 {
-  return texture_set->stampTexture(xbase, zbase, pos.x, pos.z, brush, strength, pressure, std::move (texture), img, paint);
+  return texture_set->stampTexture(xbase, zbase, pos.x, pos.z, brush, strength, pressure, std::move(texture), img, paint, inherited);
 }
 
 bool MapChunk::replaceTexture(glm::vec3 const& pos, float radius, scoped_blp_texture_reference const& old_texture, scoped_blp_texture_reference new_texture, bool entire_chunk)
@@ -2275,6 +2272,7 @@ void MapChunk::requeueChunkUpdate(unsigned flags)
 
 void MapChunk::registerChunkUpdate(unsigned flags)
 {
+  if (flags & ChunkUpdateFlags::SHADOW) _shadows_changed = true;
   requeueChunkUpdate(flags);
 
   // Unlike requeueChunkUpdate(), this entry point represents an actual edit.

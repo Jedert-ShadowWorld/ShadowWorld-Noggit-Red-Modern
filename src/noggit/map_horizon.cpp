@@ -177,6 +177,23 @@ map_horizon::map_horizon(const std::string& basename, World * const world)
       }
       case 'MAOF':
       {
+        if (Application::NoggitApplication::instance()->clientData()->version()
+            == BlizzardArchive::ClientVersion::RETAIL)
+        {
+          namespace Tables = Noggit::Formats::RetailWorldTables;
+          Tables::Bytes bytes(wdl_file.getBuffer(), wdl_file.getBuffer() + wdl_file.getSize());
+          for (auto const& [index, offsets] : Tables::wdlOffsets(bytes))
+          {
+            auto tile = std::make_unique<map_horizon_tile>();
+            std::memcpy(tile->height_17, bytes.data() + offsets.heights, sizeof(tile->height_17));
+            std::memcpy(tile->height_16, bytes.data() + offsets.heights + sizeof(tile->height_17), sizeof(tile->height_16));
+            if (offsets.holes)
+              std::memcpy(tile->holes, bytes.data() + *offsets.holes, sizeof(tile->holes));
+            _tiles[index / 64][index % 64] = std::move(tile);
+          }
+          done = true;
+          break;
+        }
         assert(size == 64 * 64 * sizeof(uint32_t));
 
         uint32_t mare_offsets[64][64];
@@ -225,12 +242,14 @@ map_horizon::map_horizon(const std::string& basename, World * const world)
       case 'MLDX':
       case 'MLMD':
       case 'MLMX':
+      case 'MSSN':
+      case 'MSSO':
+      case 'MSSF':
       {
-        // Modern WDL object LOD tables are not terrain heightmap chunks.
-        // This reader uses the tile-index minimap when MAOF/MARE are absent.
+        // Leave object LOD and sky-scene chunks to their own render paths.
         if (wdl_file.getPos() > wdl_file.getSize() || size > wdl_file.getSize() - wdl_file.getPos())
         {
-          LogError << "invalid WDL LOD chunk size in \"" << _filename << "\"" << std::endl;
+          LogError << "invalid WDL object or sky chunk size in \"" << _filename << "\"" << std::endl;
           done = true;
         }
         else
@@ -454,46 +473,52 @@ void map_horizon::save_wdl(World* world, bool regenerate, std::vector<TileIndex>
           TileIndex index(x, y);
           if (scope && std::find(scope->begin(), scope->end(), index) == scope->end()) continue;
           if (!world->mapIndex.hasTile(index)) continue;
-          if (regenerate)
+          try
           {
-            bool unload = !world->mapIndex.tileLoaded(index) && !world->mapIndex.tileAwaitingLoading(index);
-            auto* tile = world->mapIndex.loadTile(index, false, false, false);
-            if (!tile) throw std::runtime_error("Cannot load tile for Retail WDL");
-            try
+            if (regenerate)
             {
-              tile->wait_until_loaded();
-              if (tile->loading_failed())
-                throw std::runtime_error("Tile " + std::to_string(x) + "_" + std::to_string(y)
-                  + " failed to load; Retail WDL heights were not updated");
-              update_horizon_tile(tile);
-            }
-            catch (...)
-            {
+              bool unload = !world->mapIndex.tileLoaded(index) && !world->mapIndex.tileAwaitingLoading(index);
+              auto* tile = world->mapIndex.loadTile(index, false, false, false);
+              if (!tile) throw std::runtime_error("Cannot load saved terrain");
+              try
+              {
+                tile->wait_until_loaded();
+                if (tile->loading_failed()) throw std::runtime_error("Saved terrain failed to load");
+                update_horizon_tile(tile);
+              }
+              catch (...)
+              {
+                if (unload) world->mapIndex.unloadTile(index);
+                throw;
+              }
               if (unload) world->mapIndex.unloadTile(index);
-              throw;
             }
-            if (unload) world->mapIndex.unloadTile(index);
+            auto* tile = get_horizon_tile(y, x);
+            if (!tile) throw std::runtime_error("Tile has no sampled heights");
+            // Use the saved ROOT masks to distinguish complete holes from
+            // partial holes merged by the editor's 4x4 view.
+            auto root_name = mapPath + "_" + std::to_string(x) + "_" + std::to_string(y) + ".adt";
+            BlizzardArchive::ClientFile root(root_name, client);
+            Tables::Bytes rootBytes(root.getBuffer(), root.getBuffer() + root.getSize());
+            auto holes = Tables::wdlHoles(rootBytes);
+            Tables::updateWdlTile(bytes, offsets, y*64+x, tile->height_17, tile->height_16, holes);
+            lowered += Tables::lowerOcclusionTile(occlusion, occlusionOffsets, y*64+x, rootBytes);
+            std::memcpy(tile->holes, holes.data(), sizeof(tile->holes));
           }
-          auto* tile = get_horizon_tile(y, x);
-          if (!tile) throw std::runtime_error("Retail WDL tile has no sampled heights");
-          // The editor's 4x4 hole mask merges partial 8x8 holes. Read the saved
-          // ROOT so MAHO only removes chunks whose entire surface is a hole.
-          auto root_name = "World\\Maps\\" + world->basename + "\\" + world->basename
-            + "_" + std::to_string(x) + "_" + std::to_string(y) + ".adt";
-          BlizzardArchive::ClientFile root(root_name, client);
-          Tables::Bytes rootBytes(root.getBuffer(), root.getBuffer() + root.getSize());
-          auto holes = Tables::wdlHoles(rootBytes);
-          Noggit::Formats::RetailWorldTables::updateWdlTile(
-            bytes, offsets, y*64+x, tile->height_17, tile->height_16, holes);
-          lowered += Tables::lowerOcclusionTile(occlusion, occlusionOffsets, y*64+x, rootBytes);
-          std::memcpy(tile->holes, holes.data(), sizeof(tile->holes));
+          catch (std::exception const& error)
+          {
+            throw std::runtime_error("Retail WDL / occlusion " + world->basename + "_"
+              + std::to_string(x) + "_" + std::to_string(y) + ": " + error.what());
+          }
         }
       auto publish = [&](std::string const& name, Tables::Bytes const& data) {
         auto path = QString::fromStdString(client->getDiskPath(name));
-        if (!QDir().mkpath(QFileInfo(path).absolutePath())) throw std::runtime_error("Cannot create world table directory");
+        auto const directory = QFileInfo(path).absolutePath();
+        if (!QDir().mkpath(directory))
+          throw std::runtime_error("Cannot create world table directory " + directory.toStdString());
         QSaveFile output(path);
         if (!output.open(QIODevice::WriteOnly) || output.write(data.data(), data.size()) != qint64(data.size()) || !output.commit())
-          throw std::runtime_error("Cannot atomically save " + name);
+          throw std::runtime_error("Cannot atomically save " + path.toStdString() + ": " + output.errorString().toStdString());
       };
       // Publish the conservative occluder first. If either write fails, the
       // caller retains WDL pending state so the entire heightmap step is retried.

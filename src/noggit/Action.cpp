@@ -10,6 +10,28 @@
 #include <noggit/World.h>
 
 #include <cstring>
+#include <algorithm>
+
+bool Noggit::Action::referencesReloadedTerrain(std::unordered_set<MapChunk*> const& chunks,
+                                              std::unordered_set<MapTile*> const& tiles) const
+{
+  auto const intersects = [&chunks](auto const& states) {
+    return std::any_of(states.begin(), states.end(),
+      [&chunks](auto const& entry) { return chunks.contains(entry.first); });
+  };
+  auto const vertexIntersects = [&](auto const& state) {
+    return std::any_of(state.vertex_tiles.begin(), state.vertex_tiles.end(),
+             [&tiles](auto* tile) { return tiles.contains(tile); })
+        || std::any_of(state.vertex_border_chunks.begin(), state.vertex_border_chunks.end(),
+             [&chunks](auto* chunk) { return chunks.contains(chunk); });
+  };
+  return intersects(_chunk_terrain_pre) || intersects(_chunk_texture_pre)
+      || intersects(_chunk_vertex_color_pre) || intersects(_chunk_holes_pre)
+      || intersects(_chunk_area_id_pre) || intersects(_chunk_layerinfos_pre)
+      || intersects(_chunk_detaildoodad_exclusion_pre) || intersects(_chunk_flags_pre)
+      || intersects(_chunk_liquid_pre) || intersects(_chunk_shadow_map_pre)
+      || vertexIntersects(_vertex_selection_pre) || vertexIntersects(_vertex_selection_post);
+}
 
 
 Noggit::Action::Action(MapView* map_view)
@@ -76,6 +98,14 @@ void Noggit::Action::undo(bool redo)
     for (auto& pair : redo ? _chunk_texture_post : _chunk_texture_pre)
     {
       auto texture_set = pair.first->getTextureSet();
+
+      if (pair.second.material_only)
+      {
+        texture_set->restoreHeightMappingState(pair.second.height_mapping);
+        pair.first->requeueChunkUpdate(ChunkUpdateFlags::ALPHAMAP);
+        _map_view->getWorld()->mapIndex.setChanged(pair.first->mt);
+        continue;
+      }
 
       texture_set->setAlphamaps(pair.second.alphamaps);
 
@@ -271,7 +301,7 @@ unsigned Noggit::Action::handleObjectAdded(unsigned uid, bool redo)
           pair.second.retail_wmo ? &*pair.second.retail_wmo : nullptr);
       else
         obj = _map_view->getWorld()->addM2AndGetInstance(pair.second.file_key, pair.second.pos,
-                                                         pair.second.scale,  pair.second.dir, nullptr, false, false);
+                                                         pair.second.scale,  pair.second.dir, nullptr, false, false, pair.second.retail_model);
 
       obj->instance_model()->wait_until_loaded();
       obj->instance_model()->waitForChildrenLoaded();
@@ -336,7 +366,7 @@ unsigned Noggit::Action::handleObjectRemoved(unsigned uid, bool redo)
           pair.second.retail_wmo ? &*pair.second.retail_wmo : nullptr);
       else
         obj = _map_view->getWorld()->addM2AndGetInstance(pair.second.file_key, pair.second.pos,
-                                                         pair.second.scale,  pair.second.dir, nullptr, false, false);
+                                                         pair.second.scale,  pair.second.dir, nullptr, false, false, pair.second.retail_model);
 
       obj->instance_model()->wait_until_loaded();
       obj->instance_model()->waitForChildrenLoaded();
@@ -437,6 +467,12 @@ void Noggit::Action::finish()
 
       cache.n_textures = texture_set->num();
       cache.height_mapping = texture_set->heightMappingState();
+      cache.material_only = pre.second.material_only;
+      if (cache.material_only)
+      {
+        _chunk_texture_post.emplace_back(pre.first, std::move(cache));
+        continue;
+      }
 
       const auto& sourceAlphamaps = *texture_set->getAlphamaps();
       for (size_t i = 0; i < MAX_ALPHAMAPS; ++i) {
@@ -668,14 +704,17 @@ void Noggit::Action::registerChunkTerrainChange(MapChunk* chunk)
   //LogDebug << "Chunk: " << chunk->px << "_" << chunk->py << "on tile: " << chunk->mt->index.x << "_" << chunk->mt->index.z << std::endl;
 }
 
-void Noggit::Action::registerChunkTextureChange(MapChunk* chunk)
+void Noggit::Action::registerChunkTextureChange(MapChunk* chunk, bool material_only)
 {
   _flags |= ActionFlags::eCHUNKS_TEXTURE;
 
   for (auto& pair : _chunk_texture_pre)
   {
     if (pair.first == chunk)
+    {
+      pair.second.material_only &= material_only;
       return;
+    }
   }
 
   TextureChangeCache cache;
@@ -683,6 +722,7 @@ void Noggit::Action::registerChunkTextureChange(MapChunk* chunk)
 
   cache.n_textures = texture_set->num();
   cache.height_mapping = texture_set->heightMappingState();
+  cache.material_only = material_only;
   // cache.alphamaps = *texture_set->getAlphamaps();
   // cache.tmp_edit_values = *texture_set->getTempAlphamaps();
   const auto& sourceAlphamaps = *texture_set->getAlphamaps();
@@ -768,7 +808,8 @@ void Noggit::Action::registerObjectAdded(SceneObject* obj)
                                                            , obj->pos
                                                            , obj->dir
                                                            , obj->scale
-                                                           , type == ActionObjectTypes::WMO ? static_cast<WMOInstance*>(obj)->retail_state() : std::nullopt}
+                                                           , type == ActionObjectTypes::WMO ? static_cast<WMOInstance*>(obj)->retail_state() : std::nullopt
+                                                           , type == ActionObjectTypes::M2 ? static_cast<ModelInstance*>(obj)->retailSource : nullptr}
                                                            ));
 }
 
@@ -791,7 +832,8 @@ void Noggit::Action::registerObjectRemoved(SceneObject* obj)
                                                              , obj->pos
                                                              , obj->dir
                                                              , obj->scale
-                                                             , type == ActionObjectTypes::WMO ? static_cast<WMOInstance*>(obj)->retail_state() : std::nullopt}
+                                                             , type == ActionObjectTypes::WMO ? static_cast<WMOInstance*>(obj)->retail_state() : std::nullopt
+                                                             , type == ActionObjectTypes::M2 ? static_cast<ModelInstance*>(obj)->retailSource : nullptr}
                                                              ));
 }
 

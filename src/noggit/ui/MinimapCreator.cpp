@@ -69,7 +69,8 @@ namespace Noggit
 
       auto cur_adt_btn = new QPushButton("Current ADT", generate_widget);
       auto sel_adts_btn = new QPushButton("Selected ADTs", generate_widget);
-      auto all_adts_btn = new QPushButton("Map", generate_widget);
+      auto all_adts_btn = new QPushButton("Whole map", generate_widget);
+      all_adts_btn->setToolTip("Generate minimap tiles for every ADT on the open map, including client-only tiles.");
       auto maptexture_btn = new QPushButton("Map Textures", generate_widget);
       maptexture_btn->setVisible(false);
       auto maptexture_n_btn = new QPushButton("Map Textures (Normals)", generate_widget);
@@ -77,6 +78,18 @@ namespace Noggit
 
       generate_layout->addRow (cur_adt_btn);
       generate_layout->addRow (sel_adts_btn);
+      bool const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version()
+          == BlizzardArchive::ClientVersion::RETAIL;
+      if (retail)
+      {
+          auto* project_adts = new QPushButton("Project ADTs", generate_widget);
+          project_adts->setToolTip("Generate minimap tiles for ADTs saved in this project on the open map.");
+          generate_layout->addRow(project_adts);
+          connect(project_adts, &QPushButton::clicked, this, [this]() {
+              _render_settings.export_mode = MinimapGenMode::PROJECT_ADTS;
+              emit onSave();
+          });
+      }
       generate_layout->addRow (all_adts_btn);
 
       bool modern_features = Noggit::Application::NoggitApplication::instance()->getConfiguration()->modern_features;
@@ -88,8 +101,7 @@ namespace Noggit
           maptexture_n_btn->setVisible(true);
       }
 
-      if (Noggit::Application::NoggitApplication::instance()->clientData()->version()
-          == BlizzardArchive::ClientVersion::RETAIL)
+      if (retail)
       {
           auto paired_selected = new QPushButton("Both map textures: selected tiles", generate_widget);
           auto paired_stale = new QPushButton("Both map textures: changed / pending tiles", generate_widget);
@@ -108,6 +120,7 @@ namespace Noggit
               emit onSave();
           });
           auto derived_scope = new QComboBox(generate_widget);
+          derived_scope->addItem("Pending results (saved tiles)", static_cast<int>(MapTextureScope::Stale));
           derived_scope->addItem("Project tiles (edited areas)", static_cast<int>(MapTextureScope::Project));
           derived_scope->addItem("Selected tiles", static_cast<int>(MapTextureScope::Selected));
           derived_scope->addItem("Whole map (fully custom)", static_cast<int>(MapTextureScope::All));

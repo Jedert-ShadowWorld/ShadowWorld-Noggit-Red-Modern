@@ -10,6 +10,7 @@ function Read-Section([string]$begin, [string]$end) {
 }
 $helper = Read-Section 'namespace' 'TextureSet::TextureSet ('
 $methods = Read-Section 'bool TextureSet::paintTexture(' ' size_t const& TextureSet::num()'
+$methods += Read-Section 'TextureSet::LayerWeights TextureSet::layerWeightsAt' 'unsigned TextureSet::sum_alpha'
 $fixture = [IO.File]::ReadAllText((Join-Path $root 'tests\texture-paint-regression.inc'))
 if (!$fixture.Contains('// ACTUAL_PAINT_HELPER') -or !$fixture.Contains('// ACTUAL_PAINT_METHODS')) {
   throw 'Texture paint fixture markers missing'

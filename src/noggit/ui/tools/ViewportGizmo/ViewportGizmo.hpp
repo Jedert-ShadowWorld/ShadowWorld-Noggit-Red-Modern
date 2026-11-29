@@ -19,7 +19,8 @@ namespace Noggit
         enum GizmoContext
         {
           MAP_VIEW,
-          PRESET_EDITOR
+          PRESET_EDITOR,
+          MAP_LIGHT
         };
 
         enum GizmoInternalMode

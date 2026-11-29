@@ -3,6 +3,7 @@
 #include <noggit/Alphamap.hpp>
 #include <noggit/MapChunk.h>
 #include <noggit/MapView.h>
+#include <noggit/mapping/MappingViewport.hpp>
 #include <noggit/Misc.h>
 #include <noggit/ModelManager.h> // ModelManager
 #include <noggit/TextureManager.h> // TextureManager, Texture
@@ -103,6 +104,11 @@
 #include <QtWidgets/QOpenGLWidget>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QStatusBar>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QCheckBox>
+#include <QListWidget>
+#include <QVBoxLayout>
 #include <QWidgetAction>
 #include <QSurfaceFormat>
 #include <QMessageBox>
@@ -126,6 +132,8 @@
 #include <vector>
 #include <random>
 #include <format>
+#include <set>
+#include <unordered_set>
 
 
 namespace
@@ -134,6 +142,71 @@ namespace
   {
     auto* app = Noggit::Application::NoggitApplication::instance();
     return app->hasClientData() && app->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL;
+  }
+
+  QStringList savedObjectWarnings(MapIndex const& index, std::vector<TileIndex> const& tiles)
+  {
+    QStringList warnings;
+    for (auto const& tile : tiles)
+      if (auto* map_tile = index.getTile(tile); map_tile)
+        for (auto const& warning : map_tile->retailObjectWarnings())
+          warnings << QString::fromStdString(warning);
+    return warnings;
+  }
+
+  QStringList terrainLayerWarnings(MapIndex const& index, std::vector<TileIndex> const& tiles)
+  {
+    QStringList warnings;
+    for (auto const& tile : tiles)
+      if (auto* map_tile = index.getTile(tile); map_tile)
+      {
+        for (auto const& warning : map_tile->textureLayerWarnings())
+          warnings << QString::fromStdString(warning);
+        for (auto const& warning : map_tile->terrainMaterialWarnings())
+          warnings << QString::fromStdString(warning);
+      }
+    return warnings;
+  }
+
+  void showObjectWarnings(MapView* view, QStringList const& warnings)
+  {
+    if (warnings.isEmpty()) return;
+    QMessageBox report(QMessageBox::Warning, "Object draw distance",
+      "The objects were saved. Some placements need a draw-distance profile. "
+      "Open Details for the tile, model, UID and reason.", QMessageBox::Ok, view);
+    report.setDetailedText(warnings.join("\n"));
+    report.exec();
+  }
+
+  void showPendingTerrain(QStatusBar* bar, std::string const& map, bool afterSave)
+  {
+    using State = Noggit::DerivedMapState;
+    try
+    {
+      auto const flags = State::pendingFlags(Noggit::Project::CurrentProject::get()->ProjectPath, map);
+      int textures = 0, lod = 0, heights = 0;
+      for (auto tile : flags)
+      {
+        if (tile & (State::Diffuse | State::Normal)) ++textures;
+        if (tile & State::Lod) ++lod;
+        if (tile & State::Wdl) ++heights;
+      }
+      if (textures || lod || heights)
+      {
+        auto message = QString("%1 pending tiles for textures, %2 for LOD, %3 for heightmap. "
+                               "Continue with Tools > Update pending terrain results.")
+                         .arg(textures).arg(lod).arg(heights);
+        bar->showMessage(afterSave ? "Map saved. " + message : message, 20000);
+      }
+      else if (afterSave)
+        bar->showMessage("Map saved", 2000);
+    }
+    catch (std::exception const& error)
+    {
+      bar->showMessage(afterSave ? "Map saved. Could not read pending terrain results. See log.txt."
+                                 : "Could not read pending terrain results. See log.txt.", 20000);
+      LogError << "[Derived maps] " << map << ": " << error.what() << std::endl;
+    }
   }
 }
 
@@ -849,7 +922,7 @@ bool MapView::drawHoleGrid() const
 
 void MapView::invalidate()
 {
-    _needs_redraw = true;
+    update();
 }
 
 void MapView::selectObjects(std::array<glm::vec2, 2> selection_box, float depth)
@@ -890,6 +963,11 @@ void MapView::setupFileMenu()
   ADD_ACTION (file_menu, "Save current tile", "Ctrl+Shift+S", [this] { save(save_mode::current); emit saved();});
   ADD_ACTION (file_menu, "Save changed tiles", QKeySequence::Save, [this] { save(save_mode::changed); emit saved(); });
   ADD_ACTION (file_menu, "Save all tiles", "Ctrl+Shift+A", [this] { save(save_mode::all); emit saved(); });
+  if (usesRetailMapWorkflow())
+  {
+    ADD_ACTION_NS(file_menu, "Save selected tiles...", [this] { selectTileOperation(true); });
+    ADD_ACTION_NS(file_menu, "Reload selected tiles...", [this] { selectTileOperation(false); });
+  }
   ADD_ACTION(file_menu, "Generate new WDL", "", [this] 
       { 
      QMessageBox prompt;
@@ -2004,6 +2082,8 @@ void MapView::setupViewMenu()
           _world->renderer()->markTerrainParamsUniformBlockDirty();
       });
 
+  ADD_TOGGLE (view_menu, "Hidden texture layers (>8)", Qt::SHIFT | Qt::Key_F5, _draw_layer_overflow);
+
   ADD_TOGGLE_NS (view_menu, "Flight Bounds", _draw_mfbo);
 
   ADD_TOGGLE_NS (view_menu, "Models with box", _draw_models_with_box);
@@ -2174,6 +2254,16 @@ void MapView::setupToolsMenu()
     {
         tool->registerMenuItems(menu);
     }
+    auto* scripts = static_cast<Noggit::ScriptingTool*>(_tools[static_cast<int>(editing_mode::scripting)].get());
+    Noggit::Mapping::addMenu(*this, *menu, scripts->panel(), [this] {
+      auto* minimap = static_cast<Noggit::MinimapTool*>(_tools[static_cast<int>(editing_mode::minimap)].get());
+      return _gl_initialized && !_uid_fix_pending && !_uid_fix_failed && !minimap->isExportActive()
+             && _display_mode == display_mode::in_3D;
+    }, [this](QStringList& objectWarnings) {
+      if (!save(save_mode::changed, false, &objectWarnings)) return false;
+      emit saved();
+      return true;
+    });
 }
 
 void MapView::setupHelpMenu()
@@ -2427,7 +2517,10 @@ void MapView::setupHotkeys()
   addHotkey(Qt::Key_8, MOD_ctrl, [this] { change_selected_wmo_doodadset(8); });
   addHotkey(Qt::Key_9, MOD_ctrl, [this] { change_selected_wmo_doodadset(9); });
 
-  addHotkey(Qt::Key_Escape, MOD_none, [this] { _main_window->close(); });
+  addHotkey(Qt::Key_Escape, MOD_none, [this]
+  {
+    _main_window->close();
+  });
 
   addHotkey(Qt::Key_Plus, MOD_none, "addColor"_hash);
 
@@ -2725,19 +2818,15 @@ MapView::MapView( math::degrees camera_yaw0
   _update_every_event_loop.start (_frametime);
   connect(&_update_every_event_loop, &QTimer::timeout,[=]
       { 
-          _needs_redraw = true;
-
           Qt::ApplicationState app_state = QGuiApplication::applicationState();
           if (app_state == Qt::ApplicationState::ApplicationSuspended)
           {
-              _needs_redraw = false;
               return;
           };
 
           if (_main_window->isMinimized() && _settings->value("background_fps_limit", true).toBool())
           {
-              _needs_redraw = false;
-              // return;
+              return;
           }
 
           update();
@@ -2870,7 +2959,6 @@ void MapView::initializeGL()
         }
         if (result == uid_fix_status::failed) { on_uid_fix_fail(); return; }
         _uid_fix = uid_fix_mode::none;
-        _needs_redraw = true;
         update();
       });
       return;
@@ -2942,6 +3030,8 @@ void MapView::initializeGL()
   connect(context(), &QOpenGLContext::aboutToBeDestroyed, [this](){ emit aboutToLooseContext(); });
 
   _gl_initialized = true;
+  if (usesRetailMapWorkflow())
+    showPendingTerrain(_main_window->statusBar(), _world->basename, false);
 }
 
 void MapView::paintGL()
@@ -2955,10 +3045,9 @@ void MapView::paintGL()
   if (lock)
     return;
 
-  if (!_needs_redraw)
-    return;
-  else
-    _needs_redraw = false;
+  // NoPartialUpdate invalidates the framebuffer before every Qt paint request,
+  // including repaints caused by sibling editor controls between FPS ticks.
+  // Throttle scheduled update() calls, never skip a requested scene paint.
 
   if (!_gl_initialized)
   {
@@ -2974,8 +3063,8 @@ void MapView::paintGL()
   }
 
   const qreal now(_startup_time.elapsed() / 1000.0);
-
-  _last_frame_durations.emplace_back (now - _last_update);
+  bool const assistantCapture = static_cast<bool>(_secondaryPass);
+  if (!assistantCapture) _last_frame_durations.emplace_back(now - _last_update);
 
   lock = true;
   auto* frameTool = activeTool().get();
@@ -2989,7 +3078,7 @@ void MapView::paintGL()
   {
       // Export jobs keep receiving frames while the normal scene is paused.
       // Do not turn their duration into one large simulation tick on resume.
-      if (usesRetailMapWorkflow())
+      if (usesRetailMapWorkflow() && !assistantCapture)
       {
           _last_update = now;
           _last_frame_durations.pop_back();
@@ -3009,12 +3098,13 @@ void MapView::paintGL()
     draw_map();
     activeTool()->postRender();
     lock = false;
-    tick (now - _last_update);
+    if (!assistantCapture) tick(now - _last_update);
   }
 
-  _last_update = now;
+  if (!assistantCapture) _last_update = now;
 
-  if (_gizmo_on.get() && _world->has_selection())
+  bool const toolGizmo = _gizmo_on.get() && activeTool()->hasIndependentGizmo();
+  if (_gizmo_on.get() && (toolGizmo || _world->has_selection()))
   {
     ImGui::SetCurrentContext(_imgui_context);
     QtImGui::newFrame();
@@ -3025,22 +3115,19 @@ void MapView::paintGL()
     ImGui::Begin("Gizmo", &is_open, ImGuiWindowFlags_::ImGuiWindowFlags_NoTitleBar
                                                 | ImGuiWindowFlags_::ImGuiWindowFlags_NoBackground);
 
-    // auto mv = model_view();
-    // auto proj = projection();
-
-    _transform_gizmo.setCurrentGizmoOperation(_gizmo_operation);
-    _transform_gizmo.setCurrentGizmoMode(_gizmo_mode);
-    _transform_gizmo.setUseMultiselectionPivot(activeTool()->useMultiselectionPivot());
-
-    auto pivot = _world->multi_select_pivot().has_value() ?
-        _world->multi_select_pivot().value() : glm::vec3(0.f, 0.f, 0.f);
-
-    _transform_gizmo.setMultiselectionPivot(pivot);
-
-    _transform_gizmo.handleTransformGizmo(this, _world->current_selection(), _model_view, _projection);
-
-    // _world->update_selection_pivot();
-    activeTool()->renderImGui(_gizmo_mode, _gizmo_operation);
+    if (toolGizmo)
+    {
+      activeTool()->renderIndependentGizmo(_model_view, _projection);
+    }
+    else
+    {
+      _transform_gizmo.setCurrentGizmoOperation(_gizmo_operation);
+      _transform_gizmo.setCurrentGizmoMode(_gizmo_mode);
+      _transform_gizmo.setUseMultiselectionPivot(activeTool()->useMultiselectionPivot());
+      _transform_gizmo.setMultiselectionPivot(_world->multi_select_pivot().value_or(glm::vec3(0.f)));
+      _transform_gizmo.handleTransformGizmo(this, _world->current_selection(), _model_view, _projection);
+      activeTool()->renderImGui(_gizmo_mode, _gizmo_operation);
+    }
 
     ImGui::End();
 
@@ -3109,6 +3196,7 @@ void MapView::paintGL()
     );
   }
 
+  emit sceneFrameRendered();
   FrameMark
 }
 
@@ -3118,7 +3206,6 @@ void MapView::resizeGL (int width, int height)
   gl.viewport(0.0f, 0.0f, width, height);
   emit resized();
   _camera_moved_since_last_draw = true;
-  _needs_redraw = true;
 }
 
 
@@ -3516,7 +3603,12 @@ float MapView::aspect_ratio() const
 
 math::ray MapView::intersect_ray() const
 {
-  float mx = _last_mouse_pos.x(), mz = _last_mouse_pos.y();
+  return intersect_ray(_last_mouse_pos);
+}
+
+math::ray MapView::intersect_ray(QPointF const& screenPosition) const
+{
+  float mx = screenPosition.x(), mz = screenPosition.y();
 
   if (_display_mode == display_mode::in_3D)
   {
@@ -3541,15 +3633,15 @@ math::ray MapView::intersect_ray() const
   }
 }
 
-selection_result MapView::intersect_result(bool terrain_only)
+selection_result MapView::intersect_result(bool terrain_only, std::optional<QPoint> screenPosition, bool includeObjects)
 {
   bool const retailPreview = usesRetailMapWorkflow();
   selection_result results
   ( _world->intersect 
     ( glm::transpose(_model_view)
-    , intersect_ray()
+    , screenPosition ? intersect_ray(*screenPosition) : intersect_ray()
     , terrain_only
-    , terrainMode == editing_mode::object || terrainMode == editing_mode::minimap
+    , includeObjects || terrainMode == editing_mode::object || terrainMode == editing_mode::minimap
     , _draw_terrain.get()
     , _draw_wmo.get()
     , _draw_models.get()
@@ -3752,6 +3844,26 @@ glm::mat4x4 MapView::projection() const
   }
 }
 
+void MapView::withSecondaryRender(SecondaryPass pass)
+{
+  if (_secondaryPass) throw std::runtime_error("Another secondary render is pending.");
+  // Run between editor picking and the normal world pass. The latter rebuilds
+  // its visibility lists, sky, light grid and matrices before input or presentation.
+  bool drawn = false;
+  std::exception_ptr failure;
+  _secondaryPass = [&](WorldRenderParams const& params, MinimapRenderSettings& minimap) {
+    try { pass(params, minimap); }
+    catch (...) { failure = std::current_exception(); }
+    drawn = true;
+  };
+  // Qt may coalesce repaint() when another window covers the editor.
+  // grabFramebuffer() synchronously invokes paintGL on the widget's own FBO.
+  grabFramebuffer();
+  _secondaryPass = {};
+  if (failure) std::rethrow_exception(failure);
+  if (!drawn) throw std::runtime_error("The editor could not draw the secondary view. Keep the 3D map visible.");
+}
+
 void MapView::draw_map()
 {
   ZoneScoped;
@@ -3790,7 +3902,7 @@ void MapView::draw_map()
   _projection = projection();
 
   //! \note Select terrain below mouse, if no item selected or the item is map.
-  if (!(_world->has_selection()
+  if (!_secondaryPass && !(_world->has_selection()
     || _locked_cursor_mode.get()))
   {
     doSelection(true);
@@ -3820,6 +3932,7 @@ void MapView::draw_map()
   renderParams.use_ref_pos = use_ref_pos;
   renderParams.angled_mode = angled_mode;
   renderParams.draw_paintability_overlay = terrainMode == editing_mode::paint;
+  renderParams.draw_layer_overflow = _draw_layer_overflow.get();
   renderParams.editing_mode = terrainMode;
   renderParams.camera_moved = debug_cam ? false : _camera_moved_since_last_draw;
   renderParams.draw_mfbo = _draw_mfbo.get();
@@ -3844,6 +3957,13 @@ void MapView::draw_map()
   renderParams.render_select_m2_collission_bbox = _render_m2_collission_bbox;
   renderParams.render_select_wmo_aabb = _render_wmo_aabb;
   renderParams.render_select_wmo_groups_bounds = _render_wmo_groups_bounds;
+
+  if (_secondaryPass)
+  {
+    auto pass = std::move(_secondaryPass);
+    pass(renderParams, minimapRenderSettings);
+    renderParams.camera_moved = true;
+  }
 
   _world->renderer()->draw (
                   _model_view
@@ -4226,7 +4346,7 @@ void MapView::mousePressEvent(QMouseEvent* event)
   if (leftMouse && terrainMode == editing_mode::minimap && !_mod_ctrl_down)
   {
       _drag_start_pos = event->pos();
-      _needs_redraw = true;
+      update();
   }
 
   if (rightMouse)
@@ -4341,7 +4461,317 @@ void MapView::mouseReleaseEvent (QMouseEvent* event)
   }
 }
 
-void MapView::save(save_mode mode)
+MapView::ScopedTileResult MapView::inspectSelectedTiles(std::vector<TileIndex> const& requested,
+                                                       bool saving, bool include_related_edits)
+{
+  ScopedTileResult result;
+  if (!usesRetailMapWorkflow())
+  {
+    result.error = "Selected-tile operations are available on Retail maps.";
+    return result;
+  }
+  if (NOGGIT_CUR_ACTION)
+  {
+    result.error = "Finish the active editing action first.";
+    return result;
+  }
+  auto* terrainExport = static_cast<Noggit::MinimapTool*>(_tools[static_cast<int>(editing_mode::minimap)].get());
+  if (terrainExport && terrainExport->isExportActive())
+  {
+    result.error = "Finish or cancel the terrain export first.";
+    return result;
+  }
+  std::set<TileIndex> const unique(requested.begin(), requested.end());
+  if (unique.empty() || unique.size() > 64)
+  {
+    result.error = "Select between 1 and 64 tiles.";
+    return result;
+  }
+
+  auto& index = _world->mapIndex;
+  if (saving && index.hasUnsavedMapDefinition())
+  {
+    result.error = "The map's WDT has unsaved changes. Save the map definition first.";
+    return result;
+  }
+  _world->wait_for_all_tile_updates();
+  auto const related = index.relatedDirtyTiles({unique.begin(), unique.end()});
+  if (related.size() > 64)
+  {
+    result.error = "This group includes more than 64 dependent tiles.";
+    return result;
+  }
+  for (auto const& tile : related)
+  {
+    bool const selected = unique.contains(tile);
+    bool const dirty = index.has_unsaved_changes(tile);
+    if (dirty)
+      result.dirty.push_back(tile);
+    if (!selected)
+      result.related.push_back(tile);
+
+    if (!index.hasTile(tile)
+        || (saving && (!index.tileLoaded(tile) || index.getTile(tile)->loading_failed()))
+        || (!saving && dirty)
+        || (!selected && !include_related_edits))
+      result.blocked.push_back(tile);
+    else if (!saving || dirty)
+      result.tiles.push_back(tile);
+  }
+  if (!result.blocked.empty())
+    result.error = saving ? "Some tiles are unavailable or need related edits to be included."
+                          : "Some tiles are unavailable or have unsaved edits.";
+  return result;
+}
+
+MapView::ScopedTileResult MapView::saveSelectedTiles(std::vector<TileIndex> const& requested,
+                                                    bool include_related_edits)
+{
+  auto result = inspectSelectedTiles(requested, true, include_related_edits);
+  if (!result.error.empty())
+  {
+    result.tiles.clear();
+    return result;
+  }
+  if (result.tiles.empty())
+    return result;
+
+  makeCurrent();
+  OpenGL::context::scoped_setter const contextScope(::gl, context());
+  auto tiles = std::move(result.tiles);
+  try
+  {
+    _world->mapIndex.saveTileGroup(tiles, _world.get(), result.files);
+  }
+  catch (std::exception const& error)
+  {
+    result.error = error.what();
+    return result;
+  }
+  result.tiles = std::move(tiles);
+  result.object_warnings = savedObjectWarnings(_world->mapIndex, result.tiles);
+  result.layer_warnings = terrainLayerWarnings(_world->mapIndex, result.tiles);
+  try
+  {
+    using State = Noggit::DerivedMapState;
+    auto const flags = State::pendingFlags(Noggit::Project::CurrentProject::get()->ProjectPath, _world->basename);
+    for (auto const& tile : result.tiles)
+      if (auto const pending = flags[tile.index()] & State::All)
+      {
+        result.pending_derived.push_back(tile);
+        result.derived_flags.emplace_back(tile, pending);
+      }
+  }
+  catch (std::exception const& error)
+  {
+    LogError << "[ADT Save] Saved, but could not read pending terrain state: " << error.what() << std::endl;
+  }
+  emit saved();
+  return result;
+}
+
+MapView::ScopedTileResult MapView::updateSelectedTerrain(std::vector<TileIndex> const& requested, bool preview,
+                                                        bool recover_from_retained)
+{
+  ScopedTileResult result;
+  if (!usesRetailMapWorkflow())
+  {
+    result.error = "Terrain results are available on Retail maps.";
+    return result;
+  }
+  if (_world->mapIndex.hasUnsavedMapDefinition())
+  {
+    result.error = "Save the map definition before updating terrain results.";
+    return result;
+  }
+  using State = Noggit::DerivedMapState;
+  auto const flags = State::pendingFlags(Noggit::Project::CurrentProject::get()->ProjectPath, _world->basename);
+  std::set<TileIndex> const unique(requested.begin(), requested.end());
+  for (auto const& tile : unique)
+  {
+    if (!_world->mapIndex.hasTile(tile) || _world->mapIndex.has_unsaved_changes(tile))
+    {
+      result.blocked.push_back(tile);
+      continue;
+    }
+    if (auto const pending = flags[tile.index()] & State::All)
+    {
+      result.tiles.push_back(tile);
+      result.derived_flags.emplace_back(tile, pending);
+    }
+  }
+  if (!result.blocked.empty())
+    result.error = "Save the selected ADTs and verify that they exist on this map.";
+  if (!preview && result.error.empty() && !result.tiles.empty())
+  {
+    auto* minimap = static_cast<Noggit::MinimapTool*>(_tools[static_cast<int>(editing_mode::minimap)].get());
+    if (!minimap->queueSavedTerrain(result.tiles, recover_from_retained))
+      result.error = "Terrain results could not be queued.";
+    else
+      update();
+  }
+  return result;
+}
+
+MapView::ScopedTileResult MapView::reloadSelectedTiles(std::vector<TileIndex> const& requested)
+{
+  auto result = inspectSelectedTiles(requested, false);
+  if (!result.error.empty())
+  {
+    result.tiles.clear();
+    return result;
+  }
+  makeCurrent();
+  OpenGL::context::scoped_setter const contextScope(::gl, context());
+  auto& index = _world->mapIndex;
+  auto tiles = std::move(result.tiles);
+  for (auto const& tile : tiles)
+    if (auto* current = index.getTile(tile))
+      current->wait_until_loaded();
+  _world->wait_for_all_tile_updates();
+  for (auto const& tile : tiles)
+    if (index.has_unsaved_changes(tile))
+      result.blocked.push_back(tile);
+  if (!result.blocked.empty())
+  {
+    result.error = "Selected tiles acquired unsaved edits. Review them before reloading.";
+    return result;
+  }
+  std::unordered_set<MapTile*> previousTiles;
+  std::unordered_set<MapChunk*> previousChunks;
+  for (auto const& tile : tiles)
+    if (index.tileLoaded(tile) && !index.getTile(tile)->loading_failed())
+    {
+      auto* previous = index.getTile(tile);
+      previousTiles.insert(previous);
+      for (unsigned z = 0; z < 16; ++z)
+        for (unsigned x = 0; x < 16; ++x)
+          previousChunks.insert(previous->getChunk(x, z));
+    }
+  previousChunks.erase(nullptr);
+
+  std::vector<std::uint32_t> selectedObjects;
+  struct TerrainSelection
+  {
+    TileIndex tile;
+    unsigned x, z;
+    std::tuple<int, int, int> triangle;
+    glm::vec3 position;
+  };
+  std::vector<TerrainSelection> selectedTerrain;
+  for (auto const& selection : _world->current_selection())
+    if (auto* object = std::get_if<selected_object_type>(&selection))
+      selectedObjects.push_back((*object)->uid);
+    else if (auto* land = std::get_if<selected_chunk_type>(&selection))
+      selectedTerrain.push_back({land->chunk->mt->index, static_cast<unsigned>(land->chunk->px),
+        static_cast<unsigned>(land->chunk->py), land->triangle, land->position});
+
+  auto vertexSelection = _world->getVertexSelectionCache();
+  for (auto* chunk : previousChunks)
+    if (vertexSelection.vertex_chunks.erase(chunk))
+      for (auto& vertex : chunk->mVertices)
+        vertexSelection.vertices_selected.erase(&vertex);
+  for (auto* tile : previousTiles)
+    vertexSelection.vertex_tiles.erase(tile);
+  for (auto* chunk : previousChunks)
+    vertexSelection.vertex_border_chunks.erase(chunk);
+  _world->setVertexSelectionCache(vertexSelection);
+  NOGGIT_ACTION_MGR->forgetReloadedTerrain(previousChunks, previousTiles);
+  _world->reset_selection();
+
+  // Release old instances across the entire selection before loading any
+  // replacements, so a shared UID cannot collide with a stale neighbour.
+  for (auto const& tile : tiles)
+    index.unloadTile(tile);
+  for (auto const& tile : tiles)
+  {
+    auto* current = index.loadTile(tile, true);
+    if (current)
+      current->wait_until_loaded();
+    if (!current || current->loading_failed())
+      result.blocked.push_back(tile);
+    else
+      result.tiles.push_back(tile);
+  }
+  _world->wait_for_all_tile_updates();
+  for (auto uid : selectedObjects)
+    if (auto* object = _world->getObjectInstance(uid))
+      _world->add_to_selection(object, true);
+  for (auto const& land : selectedTerrain)
+    if (index.tileLoaded(land.tile) && !index.getTile(land.tile)->loading_failed())
+      if (auto* chunk = index.getTile(land.tile)->getChunk(land.x, land.z))
+        _world->add_to_selection(selected_chunk_type(chunk, land.triangle, land.position), true);
+
+  if (!result.blocked.empty())
+    result.error = "Some selected tiles could not be reloaded. Check the editor log.";
+  emit rotationChanged();
+  update();
+  return result;
+}
+
+void MapView::selectTileOperation(bool saving)
+{
+  QDialog dialog(this);
+  dialog.setWindowTitle(saving ? "Save selected tiles" : "Reload selected tiles");
+  auto* layout = new QVBoxLayout(&dialog);
+  auto* list = new QListWidget(&dialog);
+  auto const current = TileIndex(_camera.position);
+  auto& index = _world->mapIndex;
+  for (unsigned z = 0; z < 64; ++z)
+    for (unsigned x = 0; x < 64; ++x)
+    {
+      TileIndex const tile{x, z};
+      if (!index.hasTile(tile) || (saving && !index.tileLoaded(tile)))
+        continue;
+      bool const dirty = index.has_unsaved_changes(tile);
+      auto* entry = new QListWidgetItem(QString("%1_%2%3").arg(x).arg(z)
+        .arg(dirty ? "  (unsaved edits)" : ""), list);
+      entry->setData(Qt::UserRole, z * 64 + x);
+      entry->setCheckState(tile == current ? Qt::Checked : Qt::Unchecked);
+    }
+  layout->addWidget(list);
+  auto* includeRelated = new QCheckBox("Include tiles with related object edits", &dialog);
+  if (saving)
+    layout->addWidget(includeRelated);
+  else
+    includeRelated->hide();
+  auto* actions = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  connect(actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  layout->addWidget(actions);
+  dialog.resize(360, 500);
+  if (dialog.exec() != QDialog::Accepted)
+    return;
+
+  std::vector<TileIndex> selected;
+  for (int row = 0; row < list->count(); ++row)
+    if (auto* entry = list->item(row); entry->checkState() == Qt::Checked)
+    {
+      auto const encoded = entry->data(Qt::UserRole).toUInt();
+      selected.emplace_back(encoded % 64, encoded / 64);
+    }
+  auto result = saving ? saveSelectedTiles(selected, includeRelated->isChecked()) : reloadSelectedTiles(selected);
+  if (!result.error.empty())
+  {
+    QStringList blocked;
+    for (auto const& tile : result.blocked)
+      blocked << QString("%1_%2").arg(static_cast<unsigned>(tile.x)).arg(static_cast<unsigned>(tile.z));
+    auto message = QString::fromStdString(result.error);
+    if (!blocked.empty())
+      message += "\n" + blocked.join(", ");
+    QMessageBox::warning(this, dialog.windowTitle(), message);
+  }
+  else if (saving)
+  {
+    showPendingTerrain(_main_window->statusBar(), _world->basename, true);
+    showObjectWarnings(this, result.object_warnings);
+  }
+  else
+    _main_window->statusBar()->showMessage(
+      QString("Reloaded %1 tile(s)").arg(result.tiles.size()), 5000);
+}
+
+bool MapView::save(save_mode mode, bool interactive, QStringList* objectWarnings)
 {
   bool save = true;
 
@@ -4353,13 +4783,17 @@ void MapView::save(save_mode mode)
   if (terrain_export && terrain_export->isExportActive())
   {
     _main_window->statusBar()->showMessage("Finish or cancel the terrain export before saving.", 10000);
-    return;
+    return false;
   }
   if (retail)
   {
     auto const failures = AsyncLoader::instance->loading_failures();
     if (!failures.empty())
     {
+      if (!interactive) {
+        _main_window->statusBar()->showMessage("Map save needs review. Check unresolved loading errors.", 10000);
+        return false;
+      }
       QStringList details;
       for (auto const& failure : failures)
         details << QString::fromStdString(failure.asset) + "\n" + QString::fromStdString(failure.reason);
@@ -4383,6 +4817,10 @@ void MapView::save(save_mode mode)
   {
     if (AsyncLoader::instance->important_object_failed_loading())
     {
+      if (!interactive) {
+        _main_window->statusBar()->showMessage("Map save needs review. Check model loading errors.", 10000);
+        return false;
+      }
       save = false;
       QPushButton *yes, *no;
 
@@ -4425,7 +4863,8 @@ void MapView::save(save_mode mode)
     }
   }
 
-  if ( mode == save_mode::current 
+  if (!interactive && mode == save_mode::current) return false;
+  if (!retail && mode == save_mode::current
     && save 
     && (QMessageBox::warning
           (nullptr
@@ -4459,22 +4898,25 @@ void MapView::save(save_mode mode)
         else
           for (auto* tile : _world->mapIndex.loaded_tiles())
             if (mode == save_mode::all || tile->changed.load()) saved_tiles.push_back(tile->index);
+        saved_tiles = _world->mapIndex.relatedDirtyTiles(saved_tiles);
+        std::vector<std::string> written;
+        _world->mapIndex.saveTileGroup(saved_tiles, _world.get(), written);
+        tiles_saved = true;
       }
       // Required source writes finish before any optional rendering/generation.
-      auto const derived = retail ? derived_save_policy::defer : derived_save_policy::rebuild;
-      switch (mode)
+      else switch (mode)
       {
-      case save_mode::current: tiles_saved = _world->mapIndex.saveTile(TileIndex(_camera.position), _world.get(), false, derived); break;
-      case save_mode::changed: tiles_saved = _world->mapIndex.saveChanged(_world.get(), false, derived); break;
-      case save_mode::all:     tiles_saved = _world->mapIndex.saveall(_world.get(), derived); break;
+      case save_mode::current: tiles_saved = _world->mapIndex.saveTile(TileIndex(_camera.position), _world.get()); break;
+      case save_mode::changed: tiles_saved = _world->mapIndex.saveChanged(_world.get()); break;
+      case save_mode::all:     tiles_saved = _world->mapIndex.saveall(_world.get()); break;
       }
       if (!tiles_saved)
       {
         _main_window->statusBar()->showMessage("Map save incomplete", 10000);
-        QMessageBox::warning(this, "Map save incomplete",
+        if (interactive) QMessageBox::warning(this, "Map save incomplete",
           "One or more tiles could not be saved. Failed tiles remain marked as changed.\n\n"
           "Keep the map open and check log.txt for the failing tile and reason before retrying.");
-        return;
+        return false;
       }
       // Update the WDL only after every requested tile has been saved.
       if (!retail) _world->horizon.save_wdl(_world.get());
@@ -4488,10 +4930,10 @@ void MapView::save(save_mode mode)
     {
       LogError << "[Map Save] Save incomplete: " << error.what() << std::endl;
       _main_window->statusBar()->showMessage("Map save incomplete", 10000);
-      QMessageBox::warning(this, "Map save incomplete",
+      if (interactive) QMessageBox::warning(this, "Map save incomplete",
         QString("Saving failed: %1\n\nKeep the map open and retry after resolving the error.")
           .arg(QString::fromUtf8(error.what())));
-      return;
+      return false;
     }
 
     NOGGIT_ACTION_MGR->purge();
@@ -4499,8 +4941,12 @@ void MapView::save(save_mode mode)
     {
       AsyncLoader::instance->reset_object_fail();
       _main_window->statusBar()->showMessage("Map saved", 2000);
-      return;
+      return true;
     }
+
+    auto const warnings = savedObjectWarnings(_world->mapIndex, saved_tiles);
+    if (objectWarnings) *objectWarnings = warnings;
+    if (interactive) showObjectWarnings(this, warnings);
 
     if (!saved_tiles.empty() && QSettings().value("retail/generate_derived_on_save", false).toBool())
     {
@@ -4508,36 +4954,18 @@ void MapView::save(save_mode mode)
       {
         _main_window->statusBar()->showMessage(
           QString("Map saved. Updating terrain results for %1 saved tile(s)...").arg(saved_tiles.size()), 15000);
-        return;
+        return true;
       }
       // Source files and DB changes are already saved. Queue setup failures
       // leave the persistent flags available for a later manual retry.
       _main_window->statusBar()->showMessage("Map saved; terrain update was not started. Results remain pending.", 15000);
-      return;
+      return true;
     }
 
-    try
-    {
-      auto const& project_path = Noggit::Project::CurrentProject::get()->ProjectPath;
-      auto const textures = Noggit::DerivedMapState::pending(
-        project_path, _world->basename, Noggit::DerivedMapState::Diffuse | Noggit::DerivedMapState::Normal);
-      auto const lod = Noggit::DerivedMapState::pending(
-        project_path, _world->basename, Noggit::DerivedMapState::Lod);
-      auto const wdl = Noggit::DerivedMapState::pending(
-        project_path, _world->basename, Noggit::DerivedMapState::Wdl);
-      _main_window->statusBar()->showMessage(
-        QString("Map saved. Pending textures: %1 tile(s); pending LOD: %2 tile(s); pending heightmap: %3 tile(s). Use Update project terrain results when ready.")
-          .arg(static_cast<qulonglong>(textures.size())).arg(static_cast<qulonglong>(lod.size()))
-          .arg(static_cast<qulonglong>(wdl.size())), 15000);
-    }
-    catch (std::exception const& error)
-    {
-      _main_window->statusBar()->showMessage("Map saved; derived-result status could not be read", 15000);
-      LogError << "[Derived maps] Could not read stale state: " << error.what() << std::endl;
-    }
-
+    showPendingTerrain(_main_window->statusBar(), _world->basename, true);
+    return true;
   }
-  else
+  if (interactive)
   {
     QMessageBox::warning
       ( nullptr
@@ -4546,6 +4974,7 @@ void MapView::save(save_mode mode)
       , QMessageBox::Ok
       );
   }
+  return false;
 }
 
 void MapView::addHotkey(Qt::Key key, size_t modifiers, std::function<void()> function, std::function<bool()> condition)
@@ -4630,6 +5059,13 @@ QDockWidget* MapView::getAssetBrowser()
 Noggit::Ui::Tools::AssetBrowser::Ui::AssetBrowserWidget* MapView::getAssetBrowserWidget()
 {
   return _asset_browser;
+}
+
+Noggit::Ui::Tools::LightEditor* MapView::getLightEditor() const
+{
+  auto const index = static_cast<std::size_t>(editing_mode::light);
+  if (index >= _tools.size() || !_tools[index]) return nullptr;
+  return static_cast<Noggit::LightTool*>(_tools[index].get())->editor();
 }
 
 glm::vec3 MapView::cursorPosition() const

@@ -31,6 +31,7 @@ namespace Noggit {
       script_brush_event( script_settings * settings
                         , glm::vec3 const& pos
                         , float dt);
+      script_brush_event(glm::vec3 const& pos, float dt, float radius, float inner);
       glm::vec3 pos();
       float outer_radius();
       float inner_radius();
@@ -43,6 +44,7 @@ namespace Noggit {
       script_settings * _settings;
       glm::vec3 _pos;
       float _dt;
+      float _radius = 0, _inner = 0;
     };
 
     class script_brush: public script_object {

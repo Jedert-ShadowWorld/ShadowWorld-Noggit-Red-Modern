@@ -3,6 +3,7 @@
 #include <noggit/DBC.h>
 #include <noggit/Log.h>
 #include <noggit/Misc.h>
+#include <noggit/Sky.h>
 #include <noggit/client_data/ShadowlandsMapDB2Bridge.hpp>
 #include <noggit/client_data/ShadowlandsSkyDB2Bridge.hpp>
 #include <noggit/project/CurrentProject.hpp>
@@ -32,6 +33,7 @@ WMOAreaTableDB gWMOAreaTableDB;
 
 void OpenDBs(std::shared_ptr<BlizzardArchive::ClientData> clientData)
 {
+  Sky::clearParamCache();
   auto const project_version = Noggit::Project::CurrentProject::get()->projectVersion;
   bool const modern_db2_project = project_version == Noggit::Project::ProjectVersion::SL
     || project_version == Noggit::Project::ProjectVersion::RETAIL

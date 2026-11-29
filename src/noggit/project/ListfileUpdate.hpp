@@ -108,18 +108,13 @@ namespace Noggit::Project
 
   inline bool refreshListfile(QString const& directory, QString& error,
                               std::function<void(QString const&)> const& log,
-                              ListfileTransport const& transport = requestListfile)
+                              ListfileTransport const& transport = requestListfile,
+                              qint64 now = QDateTime::currentSecsSinceEpoch())
   {
     error.clear();
     auto const path = QDir(directory).filePath("listfile.csv");
     auto const metadata_path = path + ".update.json";
     bool const local = validListfile(path);
-    auto fallback = [&](QString const& why) {
-      log(why + (local ? "; using existing listfile." : "; no usable local listfile."));
-      if (!local) error = why + " No usable local listfile.csv is available.";
-      return local;
-    };
-    if (!QDir().mkpath(directory)) return fallback("Could not create listfile directory");
     QJsonObject metadata;
     QFile metadata_file(metadata_path);
     if (metadata_file.open(QIODevice::ReadOnly)) metadata = QJsonDocument::fromJson(metadata_file.readAll()).object();
@@ -127,6 +122,33 @@ namespace Noggit::Project
     QFileInfo const local_info(path);
     bool const cache_matches = local && metadata["size"].toDouble() == local_info.size()
       && metadata["modified"].toString() == QString::number(local_info.lastModified().toMSecsSinceEpoch());
+    auto const checked = static_cast<qint64>(metadata["checked"].toDouble());
+    qint64 const interval = metadata["retry"].toBool() ? 10 * 60 : 6 * 60 * 60;
+    if (cache_matches && checked > 0 && now >= checked && now - checked < interval)
+    {
+      log(metadata["retry"].toBool()
+        ? "Using local listfile; next update retry is not due yet."
+        : "Using recently checked listfile; no network request needed.");
+      return true;
+    }
+    auto remember = [&](QJsonObject state, bool retry = false) {
+      QFileInfo const info(path);
+      state["size"] = static_cast<double>(info.size());
+      state["modified"] = QString::number(info.lastModified().toMSecsSinceEpoch());
+      state["checked"] = static_cast<double>(now);
+      state["retry"] = retry;
+      QSaveFile file(metadata_path);
+      auto const bytes = QJsonDocument(state).toJson(QJsonDocument::Compact);
+      if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        log("Could not cache listfile update metadata.");
+    };
+    auto fallback = [&](QString const& why) {
+      log(why + (local ? "; using existing listfile." : "; no usable local listfile."));
+      if (local) remember(cache_matches ? metadata : QJsonObject{}, true);
+      else error = why + " No usable local listfile.csv is available.";
+      return local;
+    };
+    if (!QDir().mkpath(directory)) return fallback("Could not create listfile directory");
     QByteArray json;
     log("Checking for a newer wowdev listfile...");
     auto const response = transport(QUrl("https://api.github.com/repos/wowdev/wow-listfile/releases/latest"),
@@ -134,6 +156,7 @@ namespace Noggit::Project
       [&](QByteArray const& bytes) { json += bytes; return json.size() <= 2 * 1024 * 1024; }, false);
     if (response.complete && response.status == 304 && cache_matches)
     {
+      remember(metadata);
       log("Listfile is up to date; using existing file.");
       return true;
     }
@@ -149,20 +172,11 @@ namespace Noggit::Project
       return fallback("Invalid listfile release metadata");
     auto digest = asset["digest"].toString().toLatin1();
     if (digest.startsWith("sha256:")) digest = digest.mid(7).toLower(); else digest.clear();
-    auto remember = [&] {
-      QFileInfo const info(path);
-      QJsonObject state{{"asset", asset_id}, {"etag", QString::fromLatin1(response.etag)},
-                        {"size", static_cast<double>(info.size())},
-                        {"modified", QString::number(info.lastModified().toMSecsSinceEpoch())}};
-      QSaveFile file(metadata_path);
-      auto const bytes = QJsonDocument(state).toJson(QJsonDocument::Compact);
-      if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-        log("Could not cache listfile update metadata.");
-    };
+    QJsonObject const release{{"asset", asset_id}, {"etag", QString::fromLatin1(response.etag)}};
     if ((cache_matches && metadata["asset"].toString() == asset_id && local_info.size() == expected_size)
         || (local && local_info.size() == expected_size && !digest.isEmpty() && listfileHash(path) == digest))
     {
-      remember();
+      remember(release);
       log("Listfile is up to date; no CSV download needed.");
       return true;
     }
@@ -188,7 +202,7 @@ namespace Noggit::Project
       if (bytes.isEmpty() || destination.write(bytes) != bytes.size()) return fallback("Could not stage updated listfile");
     }
     if (!destination.commit()) return fallback("Could not replace listfile safely");
-    remember();
+    remember(release);
     log("Updated listfile installed successfully.");
     return true;
   }

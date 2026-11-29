@@ -6,6 +6,7 @@
 #include <QOpenGLFunctions_4_1_Core>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLFramebufferObject>
+#include <opengl/types.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -74,8 +75,45 @@ int main(int argc, char** argv)
     std::cerr << "FAIL: Extended terrain uniform layout size " << size << '\n';
     return 1;
   }
+
+  // The overlay UBO carries per-frame diagnostics, including the
+  // texture-layer overflow flag. Its std140 size must stay in sync with the
+  // CPU-side struct uploaded by WorldRender.
+  static_assert(sizeof(OpenGL::TerrainParamsUniformBlock) == 112,
+                "overlay UBO must be 112 bytes to match terrain_frag.glsl");
+  auto const overlay_block = gl->glGetUniformBlockIndex(program.programId(), "overlay_params");
+  GLint overlay_size = 0;
+  if (overlay_block != GL_INVALID_INDEX)
+    gl->glGetActiveUniformBlockiv(program.programId(), overlay_block, GL_UNIFORM_BLOCK_DATA_SIZE, &overlay_size);
+  GLuint overflow_uniform = GL_INVALID_INDEX;
+  GLint overflow_offset = -1;
+  if (overlay_block != GL_INVALID_INDEX)
+  {
+    char const* const overflow_names[]{
+      "overlay_params.draw_layer_overflow_overlay",
+      "draw_layer_overflow_overlay"
+    };
+    for (char const* const* name = overflow_names; name != overflow_names + 2; ++name)
+    {
+      gl->glGetUniformIndices(program.programId(), 1, name, &overflow_uniform);
+      if (overflow_uniform != GL_INVALID_INDEX)
+        break;
+    }
+    if (overflow_uniform != GL_INVALID_INDEX)
+      gl->glGetActiveUniformsiv(program.programId(), 1, &overflow_uniform, GL_UNIFORM_OFFSET, &overflow_offset);
+  }
+  if (overlay_block == GL_INVALID_INDEX
+      || overlay_size != static_cast<GLint>(sizeof(OpenGL::TerrainParamsUniformBlock))
+      || overflow_uniform == GL_INVALID_INDEX || overflow_offset != 104)
+  {
+    std::cerr << "FAIL: overlay UBO includes draw_layer_overflow_overlay: block="
+              << overlay_block << " size=" << overlay_size << " uniform=" << overflow_uniform
+              << " offset=" << overflow_offset << '\n';
+    return 1;
+  }
   std::cout << "PASS: Terrain shaders compile/link on " << gl->glGetString(GL_RENDERER)
-            << "; uniform block matches 240-byte CPU stride.\n";
+            << "; uniform block matches 240-byte CPU stride; overlay UBO is 112 bytes "
+               "and includes draw_layer_overflow_overlay.\n";
 
   // Keep the real blend function, isolating it from lighting and terrain geometry.
   auto fragment = read_shader("terrain_frag.glsl");

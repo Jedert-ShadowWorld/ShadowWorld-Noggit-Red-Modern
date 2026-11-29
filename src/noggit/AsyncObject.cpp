@@ -9,6 +9,7 @@
 #include <noggit/WMOInstance.h>
 #include <noggit/World.h>
 #include <noggit/application/NoggitApplication.hpp>
+#include <noggit/formats/adt/RetailResourceSave.hpp>
 
 #include <ClientFile.hpp>
 #include <Listfile.hpp>
@@ -90,8 +91,12 @@ namespace
       }
 
       auto const obj0_path = split_adt_path(root_path, "_obj0");
-      BlizzardArchive::Listfile::FileKey obj0_key(obj0_path);
-      BlizzardArchive::ClientFile obj0_file(obj0_key, client_data);
+      namespace Resources = Noggit::Formats::ADT::RetailResourceSave;
+      auto const ids = client_data->version() == BlizzardArchive::ClientVersion::RETAIL
+        ? Resources::tileFileIds(QString::fromStdString(root_path)) : std::nullopt;
+      auto const obj0_key = Resources::sourceKey(ids, obj0_path);
+      if (!obj0_key) { finish_state(); return; }
+      BlizzardArchive::ClientFile obj0_file(*obj0_key, client_data);
       if (obj0_file.isEof() || obj0_file.getSize() < 12)
       {
         finish_state();
@@ -103,6 +108,7 @@ namespace
       std::vector<ENTRY_MDDF> m2_placements;
       std::vector<ENTRY_MODF> wmo_placements;
       Noggit::Formats::ADT::RetailObjectTransfer::WmoSources retail_wmos;
+      Noggit::Formats::ADT::RetailObjectTransfer::ModelSources retail_models;
       if (client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
       {
         using namespace Noggit::Formats::ADT::RetailObjectTransfer;
@@ -112,10 +118,10 @@ namespace
         bool lod_known = true;
         try
         {
-          BlizzardArchive::Listfile::FileKey const lod_key(split_adt_path(root_path, "_obj1"));
-          if (client_data->exists(lod_key))
+          auto const lod_key = Resources::sourceKey(ids, split_adt_path(root_path, "_obj1"));
+          if (lod_key && (ids || client_data->exists(*lod_key)))
           {
-            BlizzardArchive::ClientFile file(lod_key, client_data);
+            BlizzardArchive::ClientFile file(*lod_key, client_data);
             if (file.isEof()) throw std::runtime_error("Present OBJ1 is unreadable");
             auto const* begin = reinterpret_cast<std::uint8_t const*>(file.getBuffer());
             lod.emplace(begin, begin + file.getSize());
@@ -129,14 +135,15 @@ namespace
         }
         try
         {
-          retail_wmos = readWmoSources(primary, lod, lod_known);
+          retail_wmos = readWmoSources(primary, lod, lod_known, &retail_models);
         }
         catch (std::exception const& error)
         {
           // Placements stay loaded; saving validates the source tables separately.
           LogError << "[ModernADT][Objects] Cannot retain WMO source metadata for " << root_path
                    << ": " << error.what() << std::endl;
-          try { retail_wmos = readWmoSources(primary, {}, false); }
+          retail_models.clear();
+          try { retail_wmos = readWmoSources(primary, {}, false, &retail_models); }
           catch (std::exception const&) {}
         }
       }
@@ -198,8 +205,10 @@ namespace
         }
 
         BlizzardArchive::Listfile::FileKey key(path, placement.nameID);
-        tile->add_model(world->add_model_instance(
-          ModelInstance(key, &placement, context), tile->tile_is_being_reloaded(), false));
+        ModelInstance instance(key, &placement, context);
+        if (auto it = retail_models.find(placement.uniqueID); it != retail_models.end())
+          instance.retailSource = std::make_shared<Noggit::Formats::ADT::RetailObjectTransfer::PlacementSource>(std::move(it->second));
+        tile->add_model(world->add_model_instance(std::move(instance), tile->tile_is_being_reloaded(), false));
         ++loaded_m2;
       }
 
@@ -283,9 +292,13 @@ namespace
 
     try
     {
-      BlizzardArchive::ClientFile file(
-        object->file_key(),
-        Noggit::Application::NoggitApplication::instance()->clientData());
+      namespace Resources = Noggit::Formats::ADT::RetailResourceSave;
+      auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
+      auto const ids = client_data->version() == BlizzardArchive::ClientVersion::RETAIL
+        ? Resources::tileFileIds(QString::fromStdString(path)) : std::nullopt;
+      auto const key = Resources::sourceKey(ids, path);
+      if (!key) { finish_state(); return; }
+      BlizzardArchive::ClientFile file(*key, client_data);
 
       auto const* data = file.getBuffer();
       auto const file_size = file.getSize();

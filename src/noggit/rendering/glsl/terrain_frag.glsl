@@ -11,6 +11,10 @@ layout (std140) uniform lighting
   vec4 OceanColorDark;
   vec4 RiverColorLight;
   vec4 RiverColorDark;
+  vec4 MapLightPosition_Outer[448];
+  vec4 MapLightColor_Inner[448];
+  ivec4 MapLightRanges[28];
+  vec4 MapLightViewport;
 };
 
 layout (std140) uniform overlay_params
@@ -38,6 +42,7 @@ layout (std140) uniform overlay_params
   int draw_noeffectdoodad_overlay;
   int draw_only_normals;
   int point_normals_up;
+  int draw_layer_overflow_overlay;
 };
 
 struct ChunkInstanceData
@@ -121,6 +126,7 @@ const float CHUNKSIZE = TILESIZE / 16.0;
 const float HOLESIZE  = CHUNKSIZE * 0.25;
 const float UNITSIZE = HOLESIZE * 0.5;
 const float PI = 3.14159265358979323846;
+const int RETAIL_CLIENT_TEXTURE_LAYERS = 8;
 
 vec3 random_color(float areaID)
 {
@@ -511,6 +517,30 @@ float contour_alpha(float unit_size, vec2 pos, vec2 line_width)
                   );
 }
 
+vec3 map_point_lighting(vec3 position, vec3 normal)
+{
+  vec3 light = vec3(0.0);
+  vec2 uv = (gl_FragCoord.xy - MapLightViewport.xy) * MapLightViewport.zw;
+  ivec2 tile = clamp(ivec2(uv * vec2(7, 4)), ivec2(0), ivec2(6, 3));
+  int cell = tile.y * 7 + tile.x;
+  ivec2 range = MapLightRanges[cell].xy;
+  for (int slot = 0; slot < range.y; ++slot)
+  {
+    int i = range.x + slot;
+    vec4 emitter = MapLightPosition_Outer[i];
+    vec3 offset = emitter.xyz - position;
+    float distance_squared = dot(offset, offset);
+    if (distance_squared > 0.0 && distance_squared < emitter.w * emitter.w)
+    {
+      vec4 color_inner = MapLightColor_Inner[i];
+      float distance_to_light = sqrt(distance_squared);
+      float attenuation = clamp((emitter.w - distance_to_light) / max(emitter.w - color_inner.w, 0.0001), 0.0, 1.0);
+      light += color_inner.rgb * attenuation * max(dot(normal, offset) / distance_to_light, 0.0);
+    }
+  }
+  return light;
+}
+
 void main()
 {
   float dist_from_camera = distance(camera, vary_position);
@@ -534,6 +564,8 @@ void main()
 
   currColor = mix(groundColor, skyColor, 0.5 + (0.5 * nDotL));
   lDiffuse = DiffuseColor_FogStart.xyz * nDotL;
+  // The point positions use world axes, while MCNR normals use (-z, y, -x).
+  lDiffuse += map_point_lighting(vary_position, vec3(-normalized_normal.z, normalized_normal.y, -normalized_normal.x));
 
   vec3 reflection = normalize(normalized_normal - (-LightDir_FogRate.xyz));
   float specularFactor = max(dot(reflection, normalize(camera - vary_position)), 0.0);
@@ -715,6 +747,16 @@ void main()
     float alpha = clamp((dist_from_camera - start) / (AmbientColor_FogEnd.w - start), 0.0, 1.0);
 
     out_color.rgb = mix(out_color.rgb, FogColor_FogOn.rgb, fogFactor);
+  }
+
+  // Chunks with more texture layers than the Retail client supports are saved
+  // unchanged but cannot be rendered by the client. Highlight them with a
+  // bright red chunk border and a faint red tint, independent of the grid.
+  if (draw_layer_overflow_overlay != 0
+      && instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b > RETAIL_CLIENT_TEXTURE_LAYERS)
+  {
+    float overflow_border = contour_alpha(CHUNKSIZE, vary_position.xz, fw.xz * 1.5);
+    out_color.rgb = mix(out_color.rgb, vec3(1.0, 0.0, 0.0), max(overflow_border, 0.06));
   }
 
   if(draw_wireframe != 0 && !lines_drawn)

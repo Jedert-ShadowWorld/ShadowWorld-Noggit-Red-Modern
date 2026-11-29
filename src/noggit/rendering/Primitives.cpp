@@ -252,6 +252,21 @@ void WireBox::setup_buffers()
 }
 
 
+void Sphere::drawRings(glm::mat4 const& mvp, glm::vec3 const& pos, glm::vec4 const& color, float radius)
+{
+  if (!_buffers_are_setup)
+    setup_buffers(32, 18);
+
+  OpenGL::Scoped::use_program shader{*_program};
+  shader.uniform("model_view_projection", mvp);
+  shader.uniform("origin", pos);
+  shader.uniform("radius", radius);
+  shader.uniform("color", color);
+  OpenGL::Scoped::vao_binder const vao(_vao[0]);
+  gl.drawElements(GL_LINES, _indices_vbo, 6 * ringSegments, GL_UNSIGNED_SHORT,
+                  reinterpret_cast<void const*>(_indice_count * sizeof(std::uint16_t)));
+}
+
 void Sphere::setup_buffers(int longitude, int latitude)
 {
   _vao.upload();
@@ -312,6 +327,22 @@ void Sphere::setup_buffers(int longitude, int latitude)
   }
 
   _indice_count = (int)indices.size();
+
+  // Three great circles share the sphere's VAO and use a separate index range.
+  for (int axis = 0; axis < 3; ++axis)
+  {
+    auto const first = static_cast<std::uint16_t>(vertices.size());
+    for (int segment = 0; segment < ringSegments; ++segment)
+    {
+      float const angle = glm::two_pi<float>() * segment / ringSegments;
+      glm::vec3 vertex(0.f);
+      vertex[(axis + 1) % 3] = std::cos(angle);
+      vertex[(axis + 2) % 3] = std::sin(angle);
+      vertices.push_back(vertex);
+      indices.push_back(first + segment);
+      indices.push_back(first + (segment + 1) % ringSegments);
+    }
+  }
 
   gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>
     (_vertices_vbo, vertices, GL_STATIC_DRAW);
@@ -521,10 +552,10 @@ void Square::setup_buffers()
 
   void Line::initSpline()
   {
-      draw(glm::mat4x4{},
-          std::vector<glm::vec3>{ {}, {} },
-          glm::vec4{},
-          false);
+      // Make sure the shared GPU resources exist. Geometry is uploaded by
+      // draw() through setup_buffers*(), so this is a cheap no-op once created.
+      if (!_buffers_are_setup || !_program)
+          setup_shader();
   }
 
   void Line::draw(glm::mat4x4 const& mvp
@@ -537,15 +568,12 @@ void Square::setup_buffers()
           return;
 
       if (!spline || points.size() == 2)
-      {
           setup_buffers(points);
-      }
       else
-      {
-          initSpline();
           setup_buffers_interpolated(points);
-      }
 
+      // The program, the VAO and the VBOs are created once by setup_shader();
+      // repeated draws only re-upload the vertex/index data in upload_buffers().
       OpenGL::Scoped::use_program line_shader{ *_program.get() };
 
       line_shader.uniform("model_view_projection", mvp);
@@ -555,28 +583,66 @@ void Square::setup_buffers()
       gl.drawElements(GL_LINE_STRIP, _indices_vbo, _indice_count, GL_UNSIGNED_SHORT, nullptr);
   }
 
-
-  void Line::setup_buffers(std::vector<glm::vec3> const points)
+  void Line::setup_shader()
   {
       _vao.upload();
       _buffers.upload();
 
-      std::vector<glm::vec3> vertices = points;
-      std::vector<std::uint16_t> indices;
+      _program.reset(new OpenGL::program(
+          {
+              { GL_VERTEX_SHADER, OpenGL::shader::src_from_qrc("line_vs") },
+              { GL_FRAGMENT_SHADER, OpenGL::shader::src_from_qrc("line_fs") }
+          }
+      ));
 
-      for (int i = 0; i < points.size(); ++i)
+      OpenGL::Scoped::index_buffer_manual_binder indices_binder(_indices_vbo);
+      OpenGL::Scoped::use_program shader(*_program.get());
+
       {
-          indices.push_back(i);
+          OpenGL::Scoped::vao_binder const _(_vao[0]);
+
+          OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const vertices_binder(_vertices_vbo);
+          shader.attrib("position", 3, GL_FLOAT, GL_FALSE, 0, 0);
+          indices_binder.bind();
       }
 
-      setup_shader(vertices, indices);
+      _buffers_are_setup = true;
   }
 
-  void Line::setup_buffers_interpolated(std::vector<glm::vec3> const points)
+  void Line::upload_buffers(std::vector<glm::vec3> const& vertices
+      , std::vector<std::uint16_t> const& indices
+  )
+  {
+      if (!_buffers_are_setup || !_program)
+          setup_shader();
+
+      _indice_count = static_cast<int>(indices.size());
+
+      OpenGL::Scoped::vao_binder const _(_vao[0]);
+      gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_vertices_vbo, vertices, GL_DYNAMIC_DRAW);
+      gl.bufferData<GL_ELEMENT_ARRAY_BUFFER, std::uint16_t>(_indices_vbo, indices, GL_DYNAMIC_DRAW);
+  }
+
+  void Line::setup_buffers(std::vector<glm::vec3> const& points)
+  {
+      std::vector<glm::vec3> vertices = points;
+      std::vector<std::uint16_t> indices;
+      indices.reserve(points.size());
+
+      for (std::size_t i = 0; i < points.size(); ++i)
+      {
+          indices.push_back(static_cast<std::uint16_t>(i));
+      }
+
+      upload_buffers(vertices, indices);
+  }
+
+  void Line::setup_buffers_interpolated(std::vector<glm::vec3> const& points)
   {
       const float tension = 0.5f;
 
       std::vector<glm::vec3> tempPoints;
+      tempPoints.reserve(points.size() + 2);
       tempPoints.push_back(points[0]);
 
       for (auto const& p : points)
@@ -587,7 +653,7 @@ void Square::setup_buffers()
       std::vector<glm::vec3> vertices;
       std::vector<std::uint16_t> indices;
 
-      for (int i = 1; i < tempPoints.size() - 2; i++)
+      for (std::size_t i = 1; i < tempPoints.size() - 2; i++)
       {
           auto s = tension * 2.f;
           auto p0 = tempPoints[i - 1];
@@ -615,12 +681,14 @@ void Square::setup_buffers()
           vertices.push_back(interpolate(1, p1, p2, m1, m2));
       }
 
-      for (int i = 0; i < vertices.size(); ++i)
+      indices.reserve(vertices.size());
+
+      for (std::size_t i = 0; i < vertices.size(); ++i)
       {
-          indices.push_back(i);
+          indices.push_back(static_cast<std::uint16_t>(i));
       }
 
-      setup_shader(vertices, indices);
+      upload_buffers(vertices, indices);
   }
 
   glm::vec3 Line::interpolate(float t, glm::vec3 p0, glm::vec3 p1, glm::vec3 m0, glm::vec3 m1)
@@ -634,39 +702,12 @@ void Square::setup_buffers()
       return (c0 * p0 + c1 * m0 + c2 * p1 + c3 * m1);
   }
 
-  void Line::setup_shader(std::vector<glm::vec3> vertices, std::vector<std::uint16_t> indices)
-  {
-      _indice_count = (int)indices.size();
-      _program.reset(new OpenGL::program(
-          {
-              { GL_VERTEX_SHADER, OpenGL::shader::src_from_qrc("line_vs") },
-              { GL_FRAGMENT_SHADER, OpenGL::shader::src_from_qrc("line_fs") }
-          }
-      ));
-
-      gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_vertices_vbo, vertices, GL_STATIC_DRAW);
-      gl.bufferData<GL_ELEMENT_ARRAY_BUFFER, std::uint16_t>(_indices_vbo, indices, GL_STATIC_DRAW);
-
-      OpenGL::Scoped::index_buffer_manual_binder indices_binder(_indices_vbo);
-      OpenGL::Scoped::use_program shader(*_program.get());
-
-      {
-          OpenGL::Scoped::vao_binder const _(_vao[0]);
-
-          OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const vertices_binder(_vertices_vbo);
-          shader.attrib("position", 3, GL_FLOAT, GL_FALSE, 0, 0);
-          indices_binder.bind();
-      }
-
-      _buffers_are_setup = true;
-  }
-
   void Line::unload()
   {
       _vao.unload();
       _buffers.unload();
       _program.reset();
 
+      _indice_count = 0;
       _buffers_are_setup = false;
-
   }

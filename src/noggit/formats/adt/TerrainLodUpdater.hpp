@@ -55,6 +55,10 @@ namespace Noggit::Formats::ADT
       std::vector<std::uint8_t> const& reference_lod,
       std::vector<std::uint8_t> const& current_lod);
 
+    [[nodiscard]] static bool canRebuildFromRetained(
+      std::vector<std::uint8_t> const& saved_root, std::vector<std::uint8_t> const& current,
+      std::vector<std::uint8_t> const& retained, TerrainLodReferenceInspection const& reference);
+
     // Throws std::runtime_error for invalid data, uncertain orientation, or
     // unsupported mesh boundaries or legacy/PBR liquid representations.
     // diagnostics receives all four orientation scores, including on rejection.

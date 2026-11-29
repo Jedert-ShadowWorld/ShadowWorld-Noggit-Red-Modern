@@ -136,6 +136,7 @@ void ModelRender::unload()
 
   _uploaded = false;
   _vao_setup = false;
+  _single_vao_setup = false;
 }
 
 void ModelRender::draw(glm::mat4x4 const& model_view
@@ -164,22 +165,29 @@ void ModelRender::draw(glm::mat4x4 const& model_view
   if (!_uploaded)
   {
     upload();
+  }
 
-    OpenGL::Scoped::vao_binder const _(_vao);
+  // Skyboxes use the non-instanced program. Keep its layout separate from
+  // world instances, and keep the VAO bound through every indexed draw.
+  OpenGL::Scoped::vao_binder const vao(_single_vao);
 
+  if (!_single_vao_setup)
+  {
     {
         OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const binder(_vertices_buffer);
         m2_shader.attrib("pos", 3, GL_FLOAT, GL_FALSE, sizeof(ModelVertex), 0);
+        m2_shader.attribi("bones_weight", 4, GL_UNSIGNED_BYTE, sizeof(ModelVertex), reinterpret_cast<void*>(sizeof(glm::vec3)));
+        m2_shader.attribi("bones_indices", 4, GL_UNSIGNED_BYTE, sizeof(ModelVertex), reinterpret_cast<void*>(sizeof(glm::vec3) + 4));
         m2_shader.attrib("normal", 3, GL_FLOAT, GL_FALSE, sizeof(ModelVertex), reinterpret_cast<void*> (sizeof(::glm::vec3) + 8));
         m2_shader.attrib("texcoord1", 2, GL_FLOAT, GL_FALSE, sizeof(ModelVertex), reinterpret_cast<void*> (sizeof(::glm::vec3) * 2 + 8));
         m2_shader.attrib("texcoord2", 2, GL_FLOAT, GL_FALSE, sizeof(ModelVertex), reinterpret_cast<void*> (sizeof(::glm::vec3) * 2 + 8 + sizeof(glm::vec2)));
     }
 
-    {
-        OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const transform_binder(_transform_buffer);
-        m2_shader.uniform("transform", instance.transformMatrix());
-    }
+    _single_vao_setup = true;
   }
+
+  // The camera-centred skybox moves every frame, even when already uploaded.
+  m2_shader.uniform("transform", instance.transformMatrix());
 
   if (_model->animated && animate && (!_model->anim_calculated || _model->_per_instance_animation))
   {
@@ -188,6 +196,12 @@ void ModelRender::draw(glm::mat4x4 const& model_view
   }
 
   updateBoneMatrices();
+  m2_shader.uniform("anim_bones", _model->animBones);
+  if (_model->animBones)
+  {
+    gl.activeTexture(GL_TEXTURE0);
+    gl.bindTexture(GL_TEXTURE_BUFFER, _bone_matrices_buf_tex);
+  }
   OpenGL::Scoped::buffer_binder<GL_ELEMENT_ARRAY_BUFFER> indices_binder(_indices_buffer);
 
   for (ModelRenderPass& p : _render_passes)

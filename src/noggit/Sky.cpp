@@ -14,12 +14,15 @@
 #include <glm/glm.hpp>
 #include <noggit/project/CurrentProject.hpp>
 #include <math/trig.hpp>
+#include <math/ray.hpp>
+#include <math/sphere.hpp>
 #include <math/bounding_box.hpp>
 
 #include <algorithm>
 #include <string>
 #include <array>
 #include <unordered_map>
+#include <unordered_set>
 #include <QFile>
 #include <QTextStream>
 #include <QStringList>
@@ -308,26 +311,28 @@ int Sky::getId() const
 
 std::optional<SkyParam*> Sky::getParam(int param_index) const
 {
-  unsigned int param_id = skyParams[param_index];
-  if (param_id == 0)
-    return std::nullopt;
-  
-  if (cachedCurrentParam && cachedCurrentParam->Id == param_id) {
-    return cachedCurrentParam;
-  }
-  
-  SkyParam* param_ptr = skyparams::getOrCreateParam(param_id, _context);
+  auto edit = _retailEdits.find(param_index);
+  if (edit != _retailEdits.end()) return &edit->second;
+  return getSavedParam(param_index);
+}
 
-  if (param_ptr)
-  {
-    cachedCurrentParam = param_ptr;
-    return cachedCurrentParam;
-  }
-  else
-  {
-    cachedCurrentParam = nullptr;
-    return std::nullopt;
-  }
+std::optional<SkyParam*> Sky::getSavedParam(int param_index) const
+{
+  if (param_index >= 0 && param_index < NUM_SkyParamsNames)
+    if (auto* param = skyparams::getOrCreateParam(skyParams[param_index], _context)) return param;
+  return std::nullopt;
+}
+
+SkyParam* Sky::editRetailParam(int param_index)
+{
+  if (auto param = getSavedParam(param_index))
+    return &_retailEdits.try_emplace(param_index, **param).first->second;
+  return nullptr;
+}
+
+void Sky::clearParamCache()
+{
+  skyparams::skyParamMap.clear();
 }
 
 std::optional<SkyParam*> Sky::getCurrentParam() const
@@ -478,10 +483,12 @@ void Skies::loadZoneLights(int map_id)
   {
     try
     {
-      for (auto fields : Noggit::ClientData::supplementalRows("ZoneLight", "ZoneLight.3.4.3.56262.csv", {"ID", "Name", "MapID", "LightID"}))
+      std::vector<std::string> columns{"ID", "Name", "MapID", "LightID"};
+      if (retail) columns.insert(columns.end(), {"Zmin", "Zmax", "PlayerConditionID"});
+      for (auto fields : Noggit::ClientData::supplementalRows("ZoneLight", "ZoneLight.3.4.3.56262.csv", columns))
       {
-        assert(fields.size() == 4);
-        if (fields.size() != 4)
+        assert(fields.size() == static_cast<int>(columns.size()));
+        if (fields.size() != static_cast<int>(columns.size()))
         {
           continue;
         }
@@ -498,6 +505,12 @@ void Skies::loadZoneLights(int map_id)
         zone_light_entry.name = fields[1].toStdString();
         // zone_light_entry.mapId = light_map_id;
         zone_light_entry.lightId = fields[3].toInt(&ok);
+        if (retail)
+        {
+          zone_light_entry.zMin = fields[4].toFloat();
+          zone_light_entry.zMax = fields[5].toFloat();
+          zone_light_entry.playerConditionId = fields[6].toUInt();
+        }
 
         // zoneLightsWotlk[zone_light_entry.id] = zone_light_entry;
         zoneLightsWotlk.push_back(zone_light_entry);
@@ -608,6 +621,7 @@ void Skies::loadZoneLights(int map_id)
     for (auto& point : list)
     {
       zone_light.points.push_back(glm::vec2(point.posX, point.posY));
+      zone_light.pointIds.push_back(point.id);
     }
 
     // calculate 2d extents
@@ -637,6 +651,8 @@ Skies::Skies(unsigned int mapid, Noggit::NoggitRenderContext context)
   , _indices_count(0)
   , _last_pos(glm::vec3(0.0f, 0.0f, 0.0f))
 {
+  auto const* project = Noggit::Project::CurrentProject::get();
+  _retailLighting = project && project->projectVersion == Noggit::Project::ProjectVersion::RETAIL;
   bool has_global = false;
   for (DBCFile::Iterator i = gLightDB.begin(); i != gLightDB.end(); ++i)
   {
@@ -673,8 +689,11 @@ Skies::Skies(unsigned int mapid, Noggit::NoggitRenderContext context)
   // smaller skies will have precedence when calculating weights to achieve smooth transitions etc.
   std::sort(skies.begin(), skies.end());
 
-  // load Zone Lights data, was hardcoded in 3.3.5 and moved to a dbc in Cata. Noggit stores them in a csv
-  if (Noggit::Project::CurrentProject::get()->projectVersion == Noggit::Project::ProjectVersion::WOTLK)
+  // WotLK uses the supplemental CSV; Retail resolves the same zones from
+  // project/client DB2 tables through supplementalRows().
+  auto const project_version = Noggit::Project::CurrentProject::get()->projectVersion;
+  if (project_version == Noggit::Project::ProjectVersion::WOTLK
+      || project_version == Noggit::Project::ProjectVersion::RETAIL)
   {
     loadZoneLights(mapid);
   }
@@ -711,63 +730,361 @@ Sky* Skies::createNewSky(Sky*  old_sky, unsigned int new_id, glm::vec3& pos)
   return nullptr;
 }
 
-// returns the global light, not the highest weight
-Sky* Skies::findSkyWeights(glm::vec3 pos)
+Sky* Skies::addRetailLight(Sky const& source, unsigned mapId, glm::vec3 position)
 {
-  Sky* default_sky = nullptr;
-
-  for (auto& sky : skies)
+  if (!source.skyParams[SKY_PARAM_CLEAR])
+    throw std::runtime_error("Select a light with a clear-weather profile as the template.");
+  Sky light = source;
+  light.Id = 0;
+  light.mapId = mapId;
+  light.pos = position;
+  light.global = false;
+  light.zone_light = false;
+  light.weight = 0.f;
+  light.curr_sky_param = SKY_PARAM_CLEAR;
+  light._retailEdits.clear();
+  if (source.global || !std::isfinite(light.r1) || !std::isfinite(light.r2) || light.r2 <= 0.f)
   {
-    if (sky.pos == glm::vec3(0, 0, 0))
-    {
-      default_sky = &sky;
-      break;
-    }
+    light.r1 = 25.f;
+    light.r2 = 100.f;
   }
+  else
+    light.r1 = std::clamp(light.r1, 0.f, light.r2);
+  light.saveRetail();
+  skies.push_back(std::move(light));
+  ++numSkies;
+  force_update();
+  return &skies.back();
+}
 
-  std::sort(skies.begin(), skies.end(), [=](Sky& a, Sky& b)
+void Skies::deleteRetailLight(unsigned id, unsigned mapId)
+{
+  auto* light = findSkyById(id);
+  if (!light || light->global || light->zone_light)
+    throw std::runtime_error("Global lights and lights referenced by polygons cannot be removed here.");
+  Noggit::ClientData::removeRetailLight(id, mapId);
+  gLightDB.removeRecord(id);
+  gLightDB.markSaved();
+  std::erase_if(skies, [id](Sky const& candidate) { return candidate.Id == id; });
+  --numSkies;
+  force_update();
+}
+
+std::optional<ZoneLightVertex> Skies::zoneVertexAt(glm::vec2 mouse, glm::vec2 viewport,
+  glm::mat4 const& viewProjection, std::optional<glm::vec3> terrainHit, int selectedId) const
+{
+  if (!selectedId || viewport.x <= 0.f || viewport.y <= 0.f) return {};
+  auto const sky = std::find_if(skies.begin(), skies.end(), [selectedId](auto const& light) { return light.Id == selectedId; });
+  if (sky == skies.end()) return {};
+
+  float maxDepth = 1.f;
+  if (terrainHit)
   {
-    return glm::distance(pos, a.pos) > glm::distance(pos, b.pos);
-  });
-
-  for (auto& sky : skies)
-  {
-    float distance_to_light = glm::distance(pos, sky.pos);
-
-    if (default_sky == &sky || distance_to_light > sky.r2)
-    {
-      sky.weight = 0.f;
-      continue;
-    }
-
-    float length_of_falloff = sky.r2 - sky.r1;
-    sky.weight = (sky.r2 - distance_to_light) / length_of_falloff;
-
-    if (distance_to_light <= sky.r1)
-    {
-      sky.weight = 1.0f;
-    }
-
+    auto const clip = viewProjection * glm::vec4(*terrainHit, 1.f);
+    if (clip.w > 0.f) maxDepth = std::min(maxDepth, clip.z / clip.w + 1e-6f);
   }
-
-  // Light zones
-  glm::vec2 const pos_2d = glm::vec2(pos.x, pos.z);
-  for (auto& lightzone : zoneLightsWotlk)
+  glm::vec2 const mouseNdc{mouse.x * 2.f / viewport.x - 1.f, 1.f - mouse.y * 2.f / viewport.y};
+  float bestPixels = 10.f;
+  float bestDepth = maxDepth;
+  std::optional<ZoneLightVertex> best;
+  for (auto const& zone : zoneLightsWotlk)
   {
-    if (math::is_inside_of_aabb_2d(pos_2d, lightzone._extents[0], lightzone._extents[1]))
+    if (zone.lightId != static_cast<unsigned>(selectedId)) continue;
+    for (std::size_t i = 0; i < zone.points.size(); ++i)
     {
-      bool inside = math::is_inside_of_polygon(pos_2d, lightzone.points);
-
-      if (inside)
+      auto const& point = zone.points[i];
+      auto const clip = viewProjection * glm::vec4(point.x, sky->pos.y, point.y, 1.f);
+      if (clip.w <= 0.f) continue;
+      auto const ndc = glm::vec3(clip) / clip.w;
+      if (ndc.z < -1.f || ndc.z > maxDepth) continue;
+      float const pixels = glm::length((glm::vec2(ndc) - mouseNdc) * (viewport * 0.5f));
+      if (pixels < bestPixels || (pixels == bestPixels && ndc.z < bestDepth))
       {
-        Sky* sky = findSkyById(lightzone.lightId);
-        if (sky)
-          sky->weight = 1.0f;
+        best = ZoneLightVertex{zone.id, zone.pointIds[i]};
+        bestPixels = pixels;
+        bestDepth = ndc.z;
       }
     }
   }
+  return best;
+}
 
-  return default_sky;
+std::pair<ZoneLight*, glm::vec2*> Skies::findZoneVertex(ZoneLightVertex vertex)
+{
+  auto const zone = std::find_if(zoneLightsWotlk.begin(), zoneLightsWotlk.end(),
+    [vertex](auto const& value) { return value.id == vertex.zoneId; });
+  if (zone == zoneLightsWotlk.end()) return {};
+  auto const id = std::find(zone->pointIds.begin(), zone->pointIds.end(), vertex.pointId);
+  if (id == zone->pointIds.end()) return {};
+  return {&*zone, &zone->points[id - zone->pointIds.begin()]};
+}
+
+std::optional<glm::vec3> Skies::zoneVertexPosition(ZoneLightVertex vertex)
+{
+  auto const [zone, point] = findZoneVertex(vertex);
+  if (!point) return {};
+  auto const* sky = findSkyById(zone->lightId);
+  if (!sky) return {};
+  return glm::vec3(point->x, sky->pos.y, point->y);
+}
+
+bool Skies::setZoneVertexPosition(ZoneLightVertex vertex, glm::vec2 position)
+{
+  if (!std::isfinite(position.x) || !std::isfinite(position.y)) return false;
+  auto const [zone, point] = findZoneVertex(vertex);
+  if (!point || *point == position) return false;
+  *point = position;
+  math::aabb_2d const bounds(zone->points);
+  zone->_extents = {bounds.min, bounds.max};
+  force_update();
+  return true;
+}
+
+bool Skies::beginZoneVertexMove(ZoneLightVertex vertex)
+{
+  if (!_retailLighting || _movingZoneVertex) return false;
+  auto const point = zoneVertexPosition(vertex);
+  if (!point) return false;
+  _movingZoneVertex = ZoneVertexMove{vertex, {point->x, point->z}};
+  return true;
+}
+
+bool Skies::previewZoneVertexMove(glm::vec2 position)
+{
+  return _movingZoneVertex && setZoneVertexPosition(_movingZoneVertex->vertex, position);
+}
+
+void Skies::finishZoneVertexMove(bool commit)
+{
+  if (!_movingZoneVertex) return;
+  auto const move = *_movingZoneVertex;
+  _movingZoneVertex.reset();
+  if (!commit)
+  {
+    setZoneVertexPosition(move.vertex, move.before);
+    return;
+  }
+  auto const point = zoneVertexPosition(move.vertex);
+  if (!point || glm::vec2(point->x, point->z) == move.before) return;
+  auto const edit = _zoneVertexEdits.try_emplace(move.vertex.pointId, ZoneVertexEdit{move.before, move.before}).first;
+  edit->second.current = {point->x, point->z};
+  _zoneVertexUndo.push_back(move);
+}
+
+std::optional<ZoneLightVertex> Skies::undoZoneVertexMove()
+{
+  if (!canUndoZoneVertexMove()) return {};
+  auto const move = _zoneVertexUndo.back();
+  _zoneVertexUndo.pop_back();
+  if (!setZoneVertexPosition(move.vertex, move.before)) return {};
+  _zoneVertexEdits.at(move.vertex.pointId).current = move.before;
+  return move.vertex;
+}
+
+bool Skies::hasUnsavedZoneLightVertices() const
+{
+  return std::ranges::any_of(_zoneVertexEdits, [](auto const& edit) { return edit.second.saved != edit.second.current; });
+}
+
+void Skies::saveRetailLighting(Sky& light)
+{
+  std::vector<Noggit::ClientData::RetailZoneLightPointEdit> edits;
+  for (auto const& [id, edit] : _zoneVertexEdits)
+    if (edit.saved != edit.current)
+      edits.push_back({id, edit.current.x, edit.current.y, edit.saved.x, edit.saved.y});
+  light.saveRetail(edits);
+  for (auto const& edit : edits)
+  {
+    auto& vertex = _zoneVertexEdits.at(edit.id);
+    vertex.saved = vertex.current;
+  }
+}
+
+// A terrain probe must use the same radius and ZoneLight rules as the renderer
+// without moving the camera or changing any Sky weights used by the current frame.
+namespace
+{
+  std::unordered_set<unsigned> enclosingZones(auto const& zones, glm::vec3 position)
+  {
+    std::unordered_set<unsigned> lights;
+    glm::vec2 const horizontal(position.x, position.z);
+    for (auto const& zone : zones)
+      if (!zone.playerConditionId && position.y >= zone.zMin && position.y <= zone.zMax
+          && math::is_inside_of_aabb_2d(horizontal, zone._extents[0], zone._extents[1])
+          && math::is_inside_of_polygon(horizontal, zone.points))
+        lights.insert(zone.lightId);
+    return lights;
+  }
+
+  float localWeight(Sky const& sky, float distance, std::unordered_set<unsigned> const& zones)
+  {
+    if (!sky.skyParams[sky.curr_sky_param] || sky.pos == glm::vec3(0.f)) return 0.f;
+    if (zones.contains(sky.Id)) return 1.f;
+    if (distance > sky.r2) return 0.f;
+    return distance <= sky.r1 ? 1.f : (sky.r2 - distance) / (sky.r2 - sky.r1);
+  }
+}
+
+int Skies::volumeAt(glm::vec2 mouse, glm::vec2 viewport, glm::mat4 const& viewProjection,
+                    glm::vec3 camera, float cullDistance, std::optional<glm::vec3> terrainHit, bool currentOnly,
+                    int selectedId)
+{
+  if (!(viewport.x > 0.f && viewport.y > 0.f)) return 0;
+  int id = 0;
+  glm::vec2 const ndc{mouse.x * 2.f / viewport.x - 1.f, 1.f - mouse.y * 2.f / viewport.y};
+  auto const inverse = glm::inverse(glm::dmat4(viewProjection));
+  auto const unproject = [&](float depth) {
+    auto const p = inverse * glm::dvec4(ndc, depth, 1.0);
+    return glm::dvec3(p) / p.w;
+  };
+  auto const rayOrigin = unproject(-1.f);
+  math::ray const ray(glm::vec3(rayOrigin), glm::vec3(unproject(0.f) - rayOrigin));
+  auto depthOf = [&](glm::vec3 point) {
+    auto const clip = viewProjection * glm::vec4(point, 1.f);
+    return clip.w > 0.f ? clip.z / clip.w : 2.f;
+  };
+  float bestDepth = terrainHit ? depthOf(*terrainHit) + 1e-6f : 1.f;
+  auto pickEdge = [&](glm::vec4 start, glm::vec4 b, int lightId)
+  {
+    // Clip edges crossing the camera near plane before projecting.
+    float const da = start.z + start.w, db = b.z + b.w;
+    if (da < 0.f && db < 0.f) return;
+    if ((da < 0.f) != (db < 0.f))
+    {
+      auto const clipped = glm::mix(start, b, da / (da - db));
+      if (da < 0.f) start = clipped;
+      else b = clipped;
+    }
+    if (!(start.w > 0.f && b.w > 0.f)) return;
+    auto const pa = glm::vec3(start) / start.w, pb = glm::vec3(b) / b.w;
+    auto const toMouse = (ndc - glm::vec2(pa)) * (viewport * 0.5f);
+    auto const segment = glm::vec2(pb - pa) * (viewport * 0.5f);
+    float const length2 = glm::dot(segment, segment);
+    float const t = length2 > 0.f ? std::clamp(glm::dot(toMouse, segment) / length2, 0.f, 1.f) : 0.f;
+    float const depth = glm::mix(pa.z, pb.z, t);
+    if (depth < bestDepth && depth >= -1.f && glm::length(toMouse - t * segment) <= 6.f)
+    {
+      id = lightId;
+      bestDepth = depth;
+    }
+  };
+  for (auto const& sky : skies)
+  {
+    bool const selected = sky.Id == selectedId;
+    if (sky.global || sky.r2 <= 0.f ||
+        (!selected && sky.weight <= 0.f && (currentOnly || glm::distance(camera, sky.pos) > cullDistance)))
+      continue;
+    if (sky.zone_light && (selected || (sky.weight == 0.f && !currentOnly)))
+    {
+      // Zone lights also have a visible wire box around the sphere.
+      std::array<glm::vec4, 8> corners;
+      for (int i = 0; i < 8; ++i)
+      {
+        glm::vec3 const sign{i & 1 ? 1.f : -1.f, i & 2 ? 1.f : -1.f, i & 4 ? 1.f : -1.f};
+        corners[i] = viewProjection * glm::vec4(sky.pos + sign * sky.r2, 1.f);
+      }
+      for (int i = 0; i < 8; ++i)
+        for (int axis : {1, 2, 4})
+          if (!(i & axis)) pickEdge(corners[i], corners[i | axis], sky.Id);
+    }
+    auto const hit = ray.intersects_sphere({sky.pos, sky.r2});
+    if (!hit.hit) continue;
+    float const depth = depthOf(hit.position);
+    if (depth >= -1.f && depth < bestDepth) { id = sky.Id; bestDepth = depth; }
+  }
+
+  // The visible ZoneLight outline lies at the associated Light's height.
+  for (auto const& zone : zoneLightsWotlk)
+  {
+    auto const* sky = findSkyById(zone.lightId);
+    if (!sky || zone.points.size() < 3 ||
+        (sky->Id != selectedId && glm::distance(camera, sky->pos) > cullDistance + sky->r2)) continue;
+    auto project = [&](glm::vec2 p) {
+      return viewProjection * glm::vec4(p.x, sky->pos.y, p.y, 1.f);
+    };
+    auto a = project(zone.points.back());
+    for (auto point : zone.points)
+    {
+      auto b = project(point);
+      pickEdge(a, b, sky->Id);
+      a = b;
+    }
+  }
+  return id;
+}
+
+int Skies::atmosphereAt(glm::vec3 pos) const
+{
+  auto const zones = enclosingZones(zoneLightsWotlk, pos);
+  struct Sample { float distance; float weight; int id; };
+  std::vector<Sample> samples;
+  int global = 0;
+  for (auto const& sky : skies)
+  {
+    if (sky.pos == glm::vec3(0.f) && sky.skyParams[sky.curr_sky_param])
+      global = sky.Id;
+    auto const distance = glm::distance(pos, sky.pos);
+    auto const weight = localWeight(sky, distance, zones);
+    if (weight > 0.f) samples.push_back({distance, weight, sky.Id});
+  }
+  std::sort(samples.begin(), samples.end(), [](auto const& a, auto const& b) {
+    return a.distance == b.distance ? a.id < b.id : a.distance < b.distance;
+  });
+  float remaining = 1.f, largest = 0.f;
+  int id = 0;
+  for (auto const& sample : samples)
+  {
+    float const contribution = remaining * sample.weight;
+    if (contribution > largest) { largest = contribution; id = sample.id; }
+    remaining *= 1.f - sample.weight;
+  }
+  return global && remaining > largest ? global : id;
+}
+
+Sky* Skies::findSkyWeights(glm::vec3 pos)
+{
+  // Color blending runs farthest to nearest. Retail uses ID order for ties
+  // so the surface probe and rendered profile agree at shared centers.
+  std::sort(skies.begin(), skies.end(), [=](Sky const& a, Sky const& b)
+  {
+    float const da = glm::distance(pos, a.pos), db = glm::distance(pos, b.pos);
+    return _retailLighting && da == db ? a.Id > b.Id : da > db;
+  });
+
+  auto const zones = enclosingZones(zoneLightsWotlk, pos);
+  auto const* held = _previewLightId ? findSkyById(_previewLightId) : nullptr;
+  Sky* global = nullptr;
+  for (auto& sky : skies)
+  {
+    if (sky.pos == glm::vec3(0.f) && !global) global = &sky;
+    sky.weight = held && held->skyParams[held->curr_sky_param]
+        ? (&sky == held && sky.pos != glm::vec3(0.f) ? 1.f : 0.f)
+        : localWeight(sky, glm::distance(pos, sky.pos), zones);
+  }
+  return global;
+}
+
+Sky* Skies::findDominantSky(bool global_only)
+{
+  global_only = global_only || _last_global_only;
+  // Color blending applies each local light over the previous result. Calculate
+  // the same effective contributions for model selection, including the global
+  // remainder. A winning light without a model intentionally uses the sky dome.
+  Sky* result = nullptr;
+  Sky* global = nullptr;
+  float remaining = 1.f, largest = 0.f;
+  for (auto it = skies.rbegin(); it != skies.rend(); ++it)
+  {
+    if (it->pos == glm::vec3(0.f)) { global = &*it; continue; }
+    if (global_only || !it->skyParams[it->curr_sky_param]) continue;
+    float const weight = std::clamp(it->weight, 0.f, 1.f);
+    float const contribution = weight * remaining;
+    if (contribution > largest) { result = &*it; largest = contribution; }
+    remaining *= 1.f - weight;
+  }
+  if (global && global->skyParams[global->curr_sky_param] && remaining > largest)
+    result = global;
+  return result;
 }
 
 Sky* Skies::findClosestSkyByWeight()
@@ -822,11 +1139,12 @@ void Skies::setCurrentParam(int param_id)
 
 void Skies::update_sky_colors(glm::vec3 pos, int time, bool global_only)
 {
-  if (numSkies == 0 || (_last_time == time && _last_pos == pos && !_force_update))
+  if (numSkies == 0 || (_last_time == time && _last_pos == pos && _last_global_only == global_only && !_force_update))
   {
     return;
   }
   _force_update = false;
+  _last_global_only = global_only;
 
   Sky* default_sky = findSkyWeights(pos);
 
@@ -1026,11 +1344,14 @@ bool Skies::draw(glm::mat4x4 const& model_view
     bool combine_flag = false;
     bool has_skybox = false;
 
-    // only draw one skybox model ?
+    bool const retail = Noggit::Project::CurrentProject::get()->projectVersion
+        == Noggit::Project::ProjectVersion::RETAIL;
+    Sky* const dominant = retail ? findDominantSky() : nullptr;
     for (Sky& sky : skies)
     {
+      if (retail && &sky != dominant) continue;
       auto param_opt = sky.getCurrentParam();
-      if (sky.weight > 0.f && param_opt.has_value() && param_opt.value()->skybox)
+      if ((retail || sky.weight > 0.f) && param_opt.has_value() && param_opt.value()->skybox)
       {
         has_skybox = true;
 
@@ -1040,7 +1361,7 @@ bool Skies::draw(glm::mat4x4 const& model_view
             combine_flag = true; // flag 0x2 = still render stars, sun and moons and clouds
     
         auto& model = curr_param->skybox.value();
-        model.model->trans = sky.weight;
+        model.model->trans = retail ? 1.f : sky.weight;
         model.pos = camera_pos;
         model.scale = 0.1f;
         model.recalcExtents();
@@ -1489,6 +1810,34 @@ bool Sky::operator<(const Sky& s) const
 bool Sky::selected() const
 {
   return _selected;
+}
+
+void Sky::saveRetail(std::span<Noggit::ClientData::RetailZoneLightPointEdit const> zoneEdits)
+{
+  std::array<unsigned, NUM_SkyParamsNames> profiles{};
+  Id = Noggit::ClientData::saveRetailLight(*this, mapId, profiles, zoneEdits);
+  auto row = gLightDB.CheckIfIdExists(Id) ? gLightDB.getByID(Id) : gLightDB.addRecord(Id);
+  row.write(LightDB::Map, mapId);
+  row.write(LightDB::PositionX, pos.x * skymul);
+  row.write(LightDB::PositionY, pos.y * skymul);
+  row.write(LightDB::PositionZ, pos.z * skymul);
+  row.write(LightDB::RadiusInner, r1 * skymul);
+  row.write(LightDB::RadiusOuter, r2 * skymul);
+  for (std::size_t slot = 0; slot < profiles.size(); ++slot)
+  {
+    auto id = profiles[slot];
+    row.write(LightDB::DataIDs + slot, id);
+    auto edit = _retailEdits.find(static_cast<int>(slot));
+    if (edit != _retailEdits.end())
+    {
+      edit->second.Id = id;
+      edit->second.retailSkyboxEdited = false;
+      skyparams::skyParamMap.insert_or_assign(id, std::move(edit->second));
+    }
+    skyParams[slot] = id;
+  }
+  _retailEdits.clear();
+  gLightDB.markSaved();
 }
 
 void Sky::save_to_dbc()

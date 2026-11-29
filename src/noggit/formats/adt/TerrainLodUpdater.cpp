@@ -271,6 +271,21 @@ namespace Noggit::Formats::ADT
       for (int layout = 0; layout < 4; ++layout)
       {
         if (result.matches[best] - result.matches[layout] >= count * 0.05) continue;
+        if (result.matches[best] == count && result.matches[layout] < count) continue;
+        if (layout != best && result.matches[best] >= count * 0.98)
+        {
+          // Flat tiles can agree at almost every vertex even in the wrong
+          // orientation. Compare the samples where only one layout can fit.
+          std::size_t wins = 0, losses = 0, unmatched = 0;
+          for (std::size_t i = 0; i < count; ++i)
+          {
+            if (std::abs(candidates[layout][i] - candidates[best][i]) <= 0.02f) continue;
+            if (std::abs(lod.values[i] - candidates[best][i]) <= 0.01f) ++wins;
+            else if (std::abs(lod.values[i] - candidates[layout][i]) <= 0.01f) ++losses;
+            else ++unmatched;
+          }
+          if (wins >= 32 && wins > losses * 8 && wins > unmatched) continue;
+        }
         result.candidate_layouts |= static_cast<std::uint8_t>(1u << layout);
         ++candidate_count;
         equivalent &= equivalent_heights(candidates[best], candidates[layout])
@@ -674,11 +689,12 @@ namespace Noggit::Formats::ADT
               }
             }
             if (!bad) break;
-            if (pass == 16)
+            if (pass == 96)
               throw std::runtime_error("LOD height refinement pass limit reached at level " + std::to_string(level));
             for (auto const& [key, vertices] : splits)
               refined_edges[level][key].insert(vertices.begin(),vertices.end());
             std::size_t total = 0;
+            auto const before_pass = refined_triangles;
             for (std::size_t ni = 0; ni < nodes.size(); ++ni)
             {
               if (nodes[ni].level != level) continue;
@@ -710,6 +726,8 @@ namespace Noggit::Formats::ADT
               refined_triangles += output.size()/3-input.size()/3;
               repaired[ni] = std::move(output);
             }
+            if (refined_triangles == before_pass)
+              throw std::runtime_error("LOD height refinement made no progress at level " + std::to_string(level));
           }
         }
       if (!filled && !cut_triangles && !refined_triangles) return 0;
@@ -939,6 +957,37 @@ namespace Noggit::Formats::ADT
     for (std::size_t i = 0; i < heights.size(); ++i)
       put_float(calibrated,current.heights.offset+i*4,heights[i]);
     return calibrated;
+  }
+
+  bool TerrainLodUpdater::canRebuildFromRetained(Bytes const& saved_root, Bytes const& current,
+                                                Bytes const& retained, TerrainLodReferenceInspection const& reference)
+  {
+    auto const layout = inspectReference(saved_root, current);
+    if (!reference.usable || !reference.unique_layout || !layout.usable
+        || layout.unique_layout != reference.unique_layout)
+      return false;
+
+    // Verify that rebuilding the generated mesh preserves the opaque sections.
+    auto unchanged_chunks = [](Bytes const& bytes) {
+      std::vector<std::pair<std::string, Bytes>> unchanged;
+      for (auto const& chunk : chunks(bytes, 0, bytes.size()))
+      {
+        auto const& name = chunk.name;
+        if (name == "MLVH" || name == "MLVI" || name == "MLND" || name == "MLLL" || name == "MLSI"
+            || name == "MLLD" || name == "MLLN" || name == "MLLI" || name == "MLLV")
+          continue;
+        auto const start = bytes.begin() + chunk.offset;
+        Bytes payload(start, start + chunk.size);
+        if (name == "MLHD")
+        {
+          if (payload.size() < 28) throw std::runtime_error("Invalid MLHD size.");
+          std::fill(payload.begin() + 4, payload.begin() + 28, 0);
+        }
+        unchanged.emplace_back(name, std::move(payload));
+      }
+      return unchanged;
+    };
+    return unchanged_chunks(current) == unchanged_chunks(retained);
   }
 
   std::vector<std::uint8_t> TerrainLodUpdater::update(

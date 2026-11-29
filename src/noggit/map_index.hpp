@@ -10,7 +10,10 @@
 
 #include <cstdint>
 #include <mutex>
+#include <map>
+#include <set>
 #include <string>
+#include <vector>
 
 
 enum class uid_fix_status
@@ -162,6 +165,10 @@ public:
   MapTile *loadTile(const TileIndex& tile, bool reloading = false, bool load_models = true, bool load_textures = true);
 
   void update_model_tile(const TileIndex& tile, model_update type, SceneObject* instance);
+  void markObjectTileChanged(MapTile& tile, std::uint32_t uid);
+  std::vector<TileIndex> relatedDirtyTiles(std::vector<TileIndex> const& requested);
+  void saveTileGroup(std::vector<TileIndex> const& tiles, World* world,
+                     std::vector<std::string>& files);
 
   void setChanged(const TileIndex& tile);
   void setChanged(MapTile* tile);
@@ -169,6 +176,7 @@ public:
   void unsetChanged(const TileIndex& tile);
   void setFlag(bool to, glm::vec3 const& pos, uint32_t flag);
   bool has_unsaved_changes(const TileIndex& tile) const;
+  bool hasUnsavedMapDefinition() const { return changed || _needs_wdt_creation; }
 
   bool saveTile(const TileIndex& tile, World*, bool save_unloaded = false,
                 derived_save_policy derived = derived_save_policy::rebuild);
@@ -181,6 +189,10 @@ public:
   bool isTileExternal(const TileIndex& tile) const;
 
   bool hasAGlobalWMO() const;
+  std::uint32_t retailMapLightFileDataId() const { return _retail_map_light_fdid; }
+  std::uint32_t retailMapOcclusionFileDataId() const { return _retail_mphd ? mphd.unused[0] : 0; }
+  std::uint32_t retailMapFogFileDataId() const { return _retail_mphd ? mphd.unused[1] : 0; }
+  std::uint32_t retailMapWdlFileDataId() const { return _retail_mphd ? mphd.unused[4] : 0; }
   bool hasTile(const TileIndex& index) const;
   bool tileAwaitingLoading(const TileIndex& tile) const;
   bool tileLoaded(const TileIndex& tile) const;
@@ -227,6 +239,7 @@ public:
 private:
   uid_fix_status reviewAndFixUIDs(World*, bool projectOnly);
 	void ensureModernWdtInProject();
+  std::vector<char> serializeRetailWdt();
 	uint32_t getHighestGUIDFromFile(const std::string& pFilename) const;
 
   bool _uid_fix_all_in_progress = false;
@@ -266,6 +279,8 @@ private:
   uint32_t highestGUID;
 
   MPHD mphd{};
+  std::uint32_t _retail_map_light_fdid = 0;
+  bool _retail_mphd = false;
 
   // Holding all MapTiles there can be in a World.
   MapTileEntry mTiles[64][64];
@@ -276,4 +291,6 @@ private:
   Noggit::NoggitRenderContext _context;
 
   std::mutex _mutex;
+  std::mutex _object_changes_mutex;
+  std::map<std::uint32_t, std::set<TileIndex>> _object_changed_tiles;
 };
