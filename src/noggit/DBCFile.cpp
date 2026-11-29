@@ -339,30 +339,14 @@ void DBCFile::removeRecord(size_t id, size_t id_field)
   {
     if (i->getUInt(id_field) == id)
     {
-      size_t initial_size = data.size();
-
-      size_t row_position = row_counter * recordSize; // position of the record to remove
-
-      size_t datasizeafterRow = recordSize * (recordCount - row_counter); // size of the data after the row that needs to be moved at the old row's position
-
-      // assert(initial_size >= (datasizeafterRow + row_position));
-      if ((row_position + datasizeafterRow) > initial_size)
+      size_t const row_position = row_counter * recordSize;
+      if (row_position > data.size() || recordSize > data.size() - row_position)
       {
         throw std::out_of_range("Attempting to remove more data than available");
       }
 
-      // size_t numRecordsToMove = recordCount - row_counter; // Number of records to move down
-
-      unsigned char* record = data.data() + row_position; // data to remove at position
-
-      // Move all data after the row to the row's position
-      // only do it if it wasn't the last row
-      if (row_position + recordSize < initial_size)
-      {
-        assert(row_counter < recordCount);
-        std::memmove(record, record + recordSize, datasizeafterRow);
-      }
-      data.resize(initial_size - recordSize);
+      auto const row = data.begin() + row_position;
+      data.erase(row, row + recordSize);
 
       recordCount--;
       invalidateLookupCaches();

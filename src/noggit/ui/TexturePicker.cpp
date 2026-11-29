@@ -13,6 +13,8 @@
 #include <noggit/ui/tools/UiCommon/expanderwidget.h>
 
 #include <QtWidgets/QGridLayout>
+#include <QtWidgets/QHBoxLayout>
+#include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 
 #include <algorithm>
@@ -95,6 +97,23 @@ namespace Noggit
         layout->addWidget(click_label, i / texture_picker_columns, i % texture_picker_columns);
         _labels.push_back(click_label);
 
+        QLabel* overflow_badge = nullptr;
+        if (i >= RETAIL_CLIENT_TEXTURE_LAYERS)
+        {
+          overflow_badge = new QLabel(">8", click_label);
+          overflow_badge->setStyleSheet(
+            "QLabel { background-color: rgba(190, 0, 0, 235); color: white;"
+            " font-weight: bold; border-radius: 3px; padding: 1px 3px; }");
+          overflow_badge->setAlignment(Qt::AlignCenter);
+          overflow_badge->setAttribute(Qt::WA_TransparentForMouseEvents);
+          overflow_badge->setToolTip(
+            "This chunk has more than 8 texture layers. Layers above slot 7 are "
+            "saved unchanged, but the Retail client will not render them.");
+          overflow_badge->adjustSize();
+          overflow_badge->hide();
+        }
+        _overflow_badges.push_back(overflow_badge);
+
         QLabel* alphamap_label = new QLabel(this);
         alphamap_label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         alphamap_label->setMinimumSize(128, 128);
@@ -130,7 +149,31 @@ namespace Noggit
 
       int texture_rows = (texture_picker_slots + texture_picker_columns - 1) / texture_picker_columns;
 
+      // Footer with the overflow summary and the two cleanup actions. It is
+      // only shown while the edited chunk uses more than 8 texture layers.
+      _overflow_box = new QWidget(this);
+      auto* overflow_layout = new QHBoxLayout(_overflow_box);
+      _overflow_label = new QLabel(_overflow_box);
+      _overflow_label->setWordWrap(true);
+      auto* btn_remove_unused = new QPushButton("Remove zero-weight (>8)", _overflow_box);
+      auto* btn_compact = new QPushButton("Compact into 0-7", _overflow_box);
+      btn_remove_unused->setToolTip(
+        "Remove texture layers above slot 7 that carry no alpha weight anywhere in the chunk.");
+      btn_compact->setToolTip(
+        "Drop zero-weight layers so every weighted layer is moved into slots 0-7, "
+        "where the Retail client can render it.");
+      overflow_layout->addWidget(_overflow_label);
+      overflow_layout->addWidget(btn_remove_unused);
+      overflow_layout->addWidget(btn_compact);
+      _overflow_box->hide();
+
+      connect(btn_remove_unused, &QPushButton::clicked, this,
+        [this] { emit remove_unused_hidden_layers(); });
+      connect(btn_compact, &QPushButton::clicked, this,
+        [this] { emit compact_hidden_layers(); });
+
       layout->addItem(btn_layout, texture_rows, 0, 1, texture_picker_columns, Qt::AlignHCenter | Qt::AlignBottom);
+      layout->addWidget(_overflow_box, texture_rows + 1, 0, 1, texture_picker_columns, Qt::AlignLeft);
       layout->addWidget(AlphamapsBox, texture_rows + 2, 0, 1, texture_picker_columns, Qt::AlignLeft);
 
       connect ( btn_left, &QPushButton::clicked
@@ -226,6 +269,8 @@ namespace Noggit
       scoped_blp_texture_reference texture = _textures[id];
 
       emit set_texture(texture);
+      if (_chunk && id < _chunk->texture_set->num())
+        selected_texture::setSampleHeightMapping(_chunk->texture_set->effectiveHeightMappingData(id));
       current_texture_window->set_texture(texture->file_key().filepath());
       updateSelection();
     }
@@ -288,6 +333,24 @@ namespace Noggit
         _textures.push_back(_chunk->texture_set->texture(index));
         _labels[index]->set_texture(_textures[index]->file_key().filepath());
         _labels[index]->show();
+
+        if (index >= static_cast<size_t>(RETAIL_CLIENT_TEXTURE_LAYERS))
+        {
+          // set_texture() resets the tooltip to the filename, so explain the
+          // overflow state afterwards to keep it discoverable.
+          _labels[index]->setToolTip(
+            QString("Texture layer %1 is above the Retail client's %2-layer limit. "
+                    "It is saved unchanged, but the Retail client will not render it.")
+              .arg(index + 1).arg(RETAIL_CLIENT_TEXTURE_LAYERS));
+        }
+
+        if (index < _overflow_badges.size() && _overflow_badges[index])
+        {
+          _overflow_badges[index]->move(
+            _labels[index]->width() - _overflow_badges[index]->width() - 3, 3);
+          _overflow_badges[index]->show();
+          _overflow_badges[index]->raise();
+        }
 
         if (_main_texture_window->filename() == _labels[index]->filename())
             _labels[index]->select();
@@ -353,6 +416,23 @@ namespace Noggit
       {
         _labels[index]->hide();
         _alphamap_preview_labels[index]->hide();
+      }
+
+      if (_overflow_box)
+      {
+        size_t const layer_count = _chunk->texture_set->num();
+        int const hidden_layer_count = layer_count > static_cast<size_t>(RETAIL_CLIENT_TEXTURE_LAYERS)
+          ? static_cast<int>(layer_count) - RETAIL_CLIENT_TEXTURE_LAYERS : 0;
+
+        if (hidden_layer_count > 0)
+        {
+          _overflow_label->setText(
+            QString("%1 layer(s) above the Retail client limit of %2 slots. "
+                    "They are saved unchanged, but the Retail client will not render them.")
+              .arg(hidden_layer_count).arg(RETAIL_CLIENT_TEXTURE_LAYERS));
+        }
+
+        _overflow_box->setVisible(hidden_layer_count > 0);
       }
     }
   }

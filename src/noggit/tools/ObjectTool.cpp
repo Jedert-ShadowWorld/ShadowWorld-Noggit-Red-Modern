@@ -15,8 +15,11 @@
 #include <noggit/ui/object_palette.hpp>
 #include <noggit/ui/windows/noggitWindow/NoggitWindow.hpp>
 #include <noggit/World.h>
+#include <noggit/mapping/MappingTerrain.hpp>
+#include <opengl/scoped.hpp>
 
 #include <QDateTime>
+#include <QMessageBox>
 #include <QSettings>
 
 #include <fstream>
@@ -168,6 +171,24 @@ namespace Noggit
         addMenuItem(menu, "Last M2 from WMV", QKeySequence{ "Shift+V" }, [this] { _objectEditor->import_last_model_from_wmv(eMODEL); });
         addMenuItem(menu, "Last WMO from WMV", QKeySequence{ "Alt+V" }, [this] { _objectEditor->import_last_model_from_wmv(eWMO); });
         addMenuItem(menu, "Helper models", [this] {_objectEditor->helper_models_widget->show(); });
+        addMenuItem(menu, "Align and space between first and last selected objects", [this] {
+            auto& view = *mapView();
+            try
+            {
+                view.makeCurrent();
+                OpenGL::context::scoped_setter const scoped(::gl, view.context());
+                auto plan = Mapping::objectRow(view, {{"mode", "move"}, {"preview", true}});
+                if (QMessageBox::question(&view, "Align objects",
+                    QString("Distribute %1 objects along the line, spaced %2 yards apart?")
+                        .arg(plan["count"].toInt()).arg(plan["step"].toDouble(), 0, 'f', 2)) != QMessageBox::Yes) return;
+                view.makeCurrent();
+                Mapping::objectRow(view, {{"mode", "move"}, {"preview", false}});
+            }
+            catch (std::exception const& error)
+            {
+                QMessageBox::warning(&view, "Align objects", QString::fromUtf8(error.what()));
+            }
+        });
     }
 
     void ObjectTool::registerContextMenuItems(QMenu* menu)

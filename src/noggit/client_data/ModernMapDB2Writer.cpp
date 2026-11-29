@@ -1,8 +1,12 @@
 #include "ModernMapDB2Writer.hpp"
 #include "ModernDB2Delta.hpp"
+#include "RetailLightCoordinates.hpp"
+#include "RetailLightingHotfixSql.hpp"
 
 #include <noggit/DBC.h>
 #include <noggit/Log.h>
+#include <noggit/Model.h>
+#include <noggit/Sky.h>
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/project/CurrentProject.hpp>
 #include <noggit/formats/adt/RetailLiquidLod.hpp>
@@ -15,8 +19,11 @@
 #include <QDialog>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHeaderView>
+#include <QLockFile>
 #include <QMessageBox>
 #include <QSaveFile>
 #include <QTableWidget>
@@ -69,6 +76,7 @@ namespace
     std::string definitionDirectory;
     std::string schemaBuild;
     std::string name;
+    dbc::FileHeaderInfo header;
 
     explicit NativeTable(std::string tableName = "Map", bool readOnly = false) : name(std::move(tableName))
     {
@@ -90,7 +98,7 @@ namespace
       file.close();
 
       std::string error;
-      auto header = dbc::InspectHeader(path(input), error);
+      header = dbc::InspectHeader(path(input), error);
       if (!error.empty()) throw std::runtime_error(error);
       if (header.format < dbc::FileFormat::WDC1 || header.format > dbc::FileFormat::WDC5 || !header.layoutHash)
         throw std::runtime_error(name + ".db2 is not a supported WDC1-WDC5 table.");
@@ -226,11 +234,21 @@ namespace
               {4,"Pos[2]",K::Float},{5,"Radius",K::Float},{6,"Box_length",K::Float},
               {7,"Box_width",K::Float},{8,"Box_height",K::Float},{9,"Box_yaw",K::Float}};
     if (name == "Light")
-      return {{1,"ContinentID"},{2,"GameCoords[0]",K::Float,36},{3,"GameCoords[1]",K::Float,36},
+    {
+      std::vector<EditorField> fields{{1,"ContinentID"},{2,"GameCoords[0]",K::Float,36},{3,"GameCoords[1]",K::Float,36},
               {4,"GameCoords[2]",K::Float,36},{5,"GameFalloffStart",K::Float,36},
               {6,"GameFalloffEnd",K::Float,36},{7,"LightParamsID[0]"},{8,"LightParamsID[1]"},
               {9,"LightParamsID[2]"},{10,"LightParamsID[3]"},{11,"LightParamsID[4]"},
               {12,"LightParamsID[5]"},{13,"LightParamsID[6]"},{14,"LightParamsID[7]"}};
+      if (Noggit::Project::CurrentProject::get()->projectVersion == Noggit::Project::ProjectVersion::RETAIL)
+      {
+        // Change detection must follow the same axis permutation as serialization.
+        fields[1].offset = LightDB::PositionZ;
+        fields[2].offset = LightDB::PositionX;
+        fields[3].offset = LightDB::PositionY;
+      }
+      return fields;
+    }
     if (name == "LightParams")
       return {{1,"HighlightSky"},{2,"LightSkyboxID"},{3,"CloudTypeID"},{4,"Glow",K::Float},
               {5,"WaterShallowAlpha",K::Float},{6,"WaterDeepAlpha",K::Float},
@@ -278,6 +296,14 @@ namespace
 
   std::string nativeValue(DBCFile::Record const& row, EditorField const& field, dbc::Column const& column)
   {
+    if (field.name.rfind("GameCoords[", 0) == 0
+        && Noggit::Project::CurrentProject::get()->projectVersion == Noggit::Project::ProjectVersion::RETAIL)
+    {
+      auto const world = Noggit::ClientData::editorLightToRetail(glm::vec3(
+          row.getFloat(LightDB::PositionX), row.getFloat(LightDB::PositionY),
+          row.getFloat(LightDB::PositionZ)) / 36.f);
+      return dbc::CellToString(static_cast<double>(world[field.name[11] - '0']));
+    }
     auto value = legacyValue(row, field, column);
     if (field.kind == LegacyKind::Float)
       return dbc::CellToString(static_cast<double>(row.getFloat(field.offset)) / field.scale);
@@ -306,6 +332,172 @@ namespace
     setCell(native, row, native.idColumn(), std::to_string(id));
     return row;
   }
+
+  // A single project file publishes Light and its dependencies together.
+  struct LightingHotfix
+  {
+    struct Entry
+    {
+      QString operation;
+      std::map<std::string, std::string> fields;
+    };
+
+    static constexpr auto header = "Table,Operation,ID,Field,Value";
+    static QString projectFile()
+    {
+      return QDir(QString::fromStdString(Noggit::Project::CurrentProject::get()->ProjectPath))
+          .filePath("hotfix_Lighting.csv");
+    }
+    QString filename = projectFile();
+    std::map<std::string, std::map<std::uint32_t, Entry>> tables;
+
+    static bool supports(std::string const& table)
+    {
+      return table == "Light" || table == "LightParams" || table == "LightData" || table == "LightSkybox"
+          || table == "ZoneLightPoint";
+    }
+
+    LightingHotfix()
+    {
+      QFile file(filename);
+      if (!file.exists()) return;
+      if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        throw std::runtime_error(file.errorString().toStdString());
+      QTextStream input(&file);
+      input.setCodec("UTF-8");
+      if (input.readLine() != header) throw std::runtime_error("Invalid hotfix_Lighting.csv header.");
+      unsigned lineNumber = 1;
+      while (!input.atEnd())
+      {
+        auto line = input.readLine();
+        ++lineNumber;
+        if (line.isEmpty()) continue;
+        auto invalid = [&] {
+          throw std::runtime_error("Invalid hotfix_Lighting.csv row " + std::to_string(lineNumber) + ".");
+        };
+        auto fields = line.split(',');
+        if (fields.size() < 5) invalid();
+        auto table = fields[0].toStdString();
+        auto operation = fields[1];
+        bool ok = false;
+        auto id = fields[2].toUInt(&ok);
+        if (!ok || !id || !supports(table) ||
+            (operation != "add" && operation != "update" && operation != "delete")) invalid();
+        auto& entry = tables[table][id];
+        if (!entry.operation.isEmpty() && (entry.operation != operation || operation == "delete")) invalid();
+        entry.operation = operation;
+        auto value = line.section(',', 4);
+        if (operation == "delete")
+        {
+          if (!fields[3].isEmpty() || !value.isEmpty()) invalid();
+          continue;
+        }
+        if (value.startsWith('"'))
+        {
+          if (value.size() < 2 || !value.endsWith('"')) invalid();
+          value = value.mid(1, value.size() - 2);
+          for (int at = 0; (at = value.indexOf('"', at)) >= 0; ++at)
+          {
+            if (at + 1 >= value.size() || value[at + 1] != '"') invalid();
+            value.remove(at, 1);
+          }
+        }
+        else if (value.contains(',') || value.contains('"')) invalid();
+        if (fields[3].isEmpty() || !entry.fields.emplace(fields[3].toStdString(), value.toStdString()).second)
+          invalid();
+      }
+      if (input.status() != QTextStream::Ok) throw std::runtime_error("Could not read hotfix_Lighting.csv.");
+    }
+
+    void apply(NativeTable& native) const
+    {
+      auto found = tables.find(native.name);
+      if (found == tables.end()) return;
+      auto const idColumn = native.idColumn();
+      std::vector<Noggit::ClientData::NativeRowChange> changes;
+      std::set<std::uint32_t> removed;
+      for (auto const& [id, entry] : found->second)
+      {
+        if (entry.operation == "delete") { removed.insert(id); continue; }
+        Noggit::ClientData::NativeRowChange change{id, entry.operation == "add", {}};
+        for (auto const& [name, text] : entry.fields)
+        {
+          auto column = columnIndex(native, name);
+          auto const& definition = native.table.columns[column];
+          auto value = defaultValue(definition);
+          std::string error;
+          if (!parseCell(value, definition, text, error))
+            throw std::runtime_error(native.name + "." + name + ": " + error);
+          change.fields.emplace(column, std::move(value));
+        }
+        changes.push_back(std::move(change));
+      }
+      Noggit::ClientData::applyNativeEditorChanges(native.table, idColumn, changes, removed);
+    }
+
+    std::uint32_t nextId(NativeTable const& native) const
+    {
+      auto const column = native.idColumn();
+      std::uint64_t largest = 0;
+      for (auto const& row : native.table.rows)
+        largest = std::max<std::uint64_t>(largest, std::stoull(dbc::CellToString(row.cells[column])));
+      auto found = tables.find(native.name);
+      if (found != tables.end() && !found->second.empty())
+        largest = std::max<std::uint64_t>(largest, found->second.rbegin()->first);
+      if (largest >= std::numeric_limits<int>::max())
+        throw std::runtime_error(native.name + " ID space is exhausted.");
+      return static_cast<std::uint32_t>(largest + 1);
+    }
+
+    void put(NativeTable const& native, std::uint32_t id, dbc::Row const& row, bool added,
+             dbc::Row const* previous = nullptr)
+    {
+      auto& entry = tables[native.name][id];
+      if (entry.operation.isEmpty()) entry.operation = added ? "add" : "update";
+      for (std::size_t i = 0; i < native.table.columns.size(); ++i)
+      {
+        auto const& column = native.table.columns[i];
+        if (!column.id && (!previous || row.cells[i] != previous->cells[i]))
+          entry.fields[column.name] = dbc::CellToString(row.cells[i]);
+      }
+      if (entry.fields.empty()) tables[native.name].erase(id);
+    }
+
+    void remove(std::string const& table, std::uint32_t id)
+    {
+      // A previous export may already have published an editor-added record.
+      // Keep its removal for the next client hotfix and reserve its ID.
+      tables[table][id] = {"delete", {}};
+    }
+
+    void commit() const
+    {
+      QSaveFile file(filename);
+      file.setDirectWriteFallback(false);
+      if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+        throw std::runtime_error(file.errorString().toStdString());
+      QTextStream output(&file);
+      output.setCodec("UTF-8");
+      output << header << '\n';
+      for (auto const& [table, entries] : tables)
+        for (auto const& [id, entry] : entries)
+        {
+          auto prefix = QString::fromStdString(table) + ',' + entry.operation + ',' + QString::number(id) + ',';
+          if (entry.operation == "delete") output << prefix << ",\n";
+          else for (auto const& [name, text] : entry.fields)
+          {
+            auto value = QString::fromStdString(text);
+            if (value.contains('\n') || value.contains('\r'))
+              throw std::runtime_error("Lighting hotfix values must fit on one line.");
+            value.replace("\"", "\"\"");
+            output << prefix << QString::fromStdString(name) << ",\"" << value << "\"\n";
+          }
+        }
+      output.flush();
+      if (output.status() != QTextStream::Ok || !file.commit())
+        throw std::runtime_error("Could not save hotfix_Lighting.csv: " + file.errorString().toStdString());
+    }
+  };
 
   void saveEditorTable(DBCFile& legacy, std::string const& name)
   {
@@ -397,6 +589,11 @@ namespace
     bool changed() const { return keys != oldKeys; }
   };
 
+  constexpr std::array<char const*, 18> colorFields = {"DirectColor", "AmbientColor", "SkyTopColor", "SkyMiddleColor",
+      "SkyBand1Color", "SkyBand2Color", "SkySmogColor", "SkyFogColor", "ShadowOpacity", "SunColor",
+      "CloudSunColor", "CloudEmissiveColor", "CloudLayer1AmbientColor", "CloudLayer2AmbientColor",
+      "OceanCloseColor", "OceanFarColor", "RiverCloseColor", "RiverFarColor"};
+
   std::map<std::uint32_t, double> bandKeys(DBCFile& file, std::uint32_t id, bool color)
   {
     std::map<std::uint32_t, double> result;
@@ -430,10 +627,6 @@ namespace
     for (auto* file : {static_cast<DBCFile*>(&gLightFloatBandDB), oldFloats.get()})
       for (auto const& row : *file) if (row.getUInt(0)) parameters.insert((row.getUInt(0) - 1) / 6 + 1);
     std::map<std::uint32_t, std::vector<LightBand>> changes;
-    std::array<char const*, 18> const colorFields = {"DirectColor", "AmbientColor", "SkyTopColor", "SkyMiddleColor",
-        "SkyBand1Color", "SkyBand2Color", "SkySmogColor", "SkyFogColor", "ShadowOpacity", "SunColor",
-        "CloudSunColor", "CloudEmissiveColor", "CloudLayer1AmbientColor", "CloudLayer2AmbientColor",
-        "OceanCloseColor", "OceanFarColor", "RiverCloseColor", "RiverFarColor"};
     std::array<char const*, 6> const floatFields = {"FogEnd", "FogScaler", "", "CloudDensity", "", ""};
     for (auto param : parameters)
     {
@@ -520,6 +713,123 @@ namespace
     gLightIntBandDB.markSaved();
     gLightFloatBandDB.markSaved();
   }
+
+  unsigned readUInt(dbc::Row const& row, std::size_t column)
+  {
+    return static_cast<unsigned>(std::stoul(dbc::CellToString(row.cells[column])));
+  }
+
+  void setUInt(NativeTable const& table, dbc::Row& row, std::string const& column, unsigned value)
+  {
+    setCell(table, row, columnIndex(table, column), std::to_string(value));
+  }
+
+  void setFloat(NativeTable const& table, dbc::Row& row, std::string const& column, float value)
+  {
+    setCell(table, row, columnIndex(table, column), dbc::CellToString(static_cast<double>(value)));
+  }
+
+  std::map<std::uint32_t, double> colorKeys(std::vector<SkyColor> const& colors)
+  {
+    std::map<std::uint32_t, double> keys;
+    for (auto const& key : colors)
+    {
+      unsigned rgb = 0;
+      for (int component = 0; component < 3; ++component)
+        rgb = (rgb << 8) | static_cast<unsigned>(std::lround(std::clamp(key.color[component], 0.f, 1.f) * 255.f));
+      if (key.time < 0 || key.time >= DAY_DURATION || !keys.emplace(key.time, rgb).second)
+        throw std::runtime_error("Lighting contains an invalid or duplicate time key.");
+    }
+    return keys;
+  }
+
+  void patchRetailLightData(LightingHotfix& hotfix, NativeTable& data,
+      unsigned source, unsigned target, std::vector<LightBand> const& bands)
+  {
+    if (source == target && std::none_of(bands.begin(), bands.end(), [](auto const& b) { return b.changed(); }))
+      return;
+    auto const relation = columnIndex(data, "LightParamID");
+    auto const timeColumn = columnIndex(data, "Time");
+    auto const idColumn = data.idColumn();
+    std::map<unsigned, dbc::Row const*> originals;
+    std::set<unsigned> times;
+    for (auto const& row : data.table.rows)
+    {
+      if (readUInt(row, relation) != source) continue;
+      auto time = readUInt(row, timeColumn);
+      if (!originals.emplace(time, &row).second)
+        throw std::runtime_error("Duplicate native LightData parameter/time.");
+      times.insert(time);
+    }
+    if (originals.empty())
+    {
+      if (bands.empty()) return;
+      throw std::runtime_error("The source light profile has no LightData rows.");
+    }
+    for (auto const& band : bands)
+      for (auto const& [time, value] : band.keys)
+        times.insert(time);
+    if (times.size() > 16 && times.size() > originals.size())
+      throw std::runtime_error("The lighting preview supports up to 16 distinct times per profile.");
+
+    auto nextId = hotfix.nextId(data);
+    for (auto time : times)
+    {
+      auto existing = originals.find(time);
+      bool newTime = existing == originals.end();
+      auto preceding = originals.upper_bound(time);
+      auto const* original = (preceding == originals.begin() ? originals.rbegin()->second : std::prev(preceding)->second);
+      auto row = *original;
+      bool added = newTime || target != source;
+      auto id = added ? nextId++ : readUInt(row, idColumn);
+      if (added)
+      {
+        setCell(data, row, idColumn, std::to_string(id));
+        setCell(data, row, relation, std::to_string(target));
+        setCell(data, row, timeColumn, std::to_string(time));
+      }
+      if (newTime)
+      {
+        // A native time row covers all channels. Preserve their curves when
+        // a key is inserted for just one color, and retain discrete values.
+        auto left = preceding == originals.begin() ? std::prev(originals.end()) : std::prev(preceding);
+        auto right = preceding == originals.end() ? originals.begin() : preceding;
+        for (std::size_t column = 0; column < data.table.columns.size(); ++column)
+        {
+          auto const& field = data.table.columns[column];
+          bool const packed = std::find(colorFields.begin(), colorFields.end(), field.name) != colorFields.end();
+          bool const floating = field.type == dbc::ValueType::Float;
+          if ((!packed && !floating) || left == right) continue;
+          auto value = [&](auto const& sourceRow) {
+            return floating ? std::get<double>(sourceRow.cells[column])
+                            : static_cast<double>(readUInt(sourceRow, column));
+          };
+          double sample = Noggit::ClientData::sampleNativeLightBand(
+              {{left->first, value(*left->second)}, {right->first, value(*right->second)}}, time, packed);
+          if (floating)
+            setCell(data, row, column, dbc::CellToString(sample));
+          else
+          {
+            auto color = static_cast<unsigned>(sample);
+            setCell(data, row, column, field.type == dbc::ValueType::SignedInteger
+                ? std::to_string(static_cast<std::int32_t>(color)) : std::to_string(color));
+          }
+        }
+      }
+      for (auto const& band : bands)
+      {
+        if (band.keys.empty() || (!newTime && (!band.changed() ||
+              (!band.oldKeys.contains(time) && !band.keys.contains(time))))) continue;
+        auto column = columnIndex(data, band.field);
+        auto rgb = static_cast<unsigned>(std::lround(sampleBand(band, time)));
+        auto packed = (readUInt(row, column) & 0xff000000u) | rgb;
+        auto text = data.table.columns[column].type == dbc::ValueType::SignedInteger
+            ? std::to_string(static_cast<std::int32_t>(packed)) : std::to_string(packed);
+        setCell(data, row, column, text);
+      }
+      hotfix.put(data, id, row, added, added ? nullptr : original);
+    }
+  }
 }
 
 std::vector<QStringList> Noggit::ClientData::supplementalRows(
@@ -531,6 +841,7 @@ std::vector<QStringList> Noggit::ClientData::supplementalRows(
   if (project->projectVersion == Noggit::Project::ProjectVersion::RETAIL)
   {
     NativeTable native(name, true);
+    if (LightingHotfix::supports(name)) LightingHotfix{}.apply(native);
     std::vector<std::size_t> indices;
     for (auto const& column : columns) indices.push_back(columnIndex(native, column));
     rows.reserve(native.table.rows.size());
@@ -557,6 +868,264 @@ std::vector<QStringList> Noggit::ClientData::supplementalRows(
     }
   }
   return rows;
+}
+
+std::uint32_t Noggit::ClientData::saveRetailLight(Sky const& light, int mapId, std::array<unsigned, 8>& profiles,
+                                                 std::span<RetailZoneLightPointEdit const> zoneEdits)
+{
+  QLockFile lock(LightingHotfix::projectFile() + ".lock");
+  if (!lock.tryLock(0)) throw std::runtime_error("Could not lock the project's lighting file for saving.");
+  LightingHotfix hotfix;
+  NativeTable lights("Light", true);
+  hotfix.apply(lights);
+  bool const added = light.Id == 0;
+  auto const id = added ? hotfix.nextId(lights) : static_cast<unsigned>(light.Id);
+  auto const existing = lights.find(id);
+  if (!added && (existing == lights.table.rows.end() ||
+                 readUInt(*existing, columnIndex(lights, "ContinentID")) != static_cast<unsigned>(mapId)))
+    throw std::runtime_error("This light is no longer present on the current map.");
+  auto row = added ? emptyRow(lights, id) : *existing;
+  if (added) setUInt(lights, row, "ContinentID", mapId);
+  auto const coords = editorLightToRetail(light.pos);
+  if (added || !light.global)
+  {
+    auto const previous = added ? std::optional<DBCFile::Record>{} : gLightDB.getByID(id);
+    std::array<std::size_t, 3> const offsets{LightDB::PositionZ, LightDB::PositionX, LightDB::PositionY};
+    std::array<float, 3> const positions{light.pos.z, light.pos.x, light.pos.y};
+    bool positionChanged = added;
+    for (int i = 0; !positionChanged && i < 3; ++i)
+      positionChanged = previous->getFloat(offsets[i]) / 36.f != positions[i];
+    if (positionChanged && (light.pos == glm::vec3(0.f) || coords == glm::vec3(0.f)))
+      throw std::runtime_error("The zero position is reserved for the map's global light.");
+    for (int i = 0; i < 3; ++i)
+      if (added || previous->getFloat(offsets[i]) / 36.f != positions[i])
+        setFloat(lights, row, "GameCoords[" + std::to_string(i) + "]", coords[i]);
+
+    bool const innerChanged = added || previous->getFloat(LightDB::RadiusInner) / 36.f != light.r1;
+    bool const outerChanged = added || previous->getFloat(LightDB::RadiusOuter) / 36.f != light.r2;
+    // Some client lights have zero or reversed falloffs. Preserve those
+    // authored values when the user only edits the position or the profile.
+    if ((innerChanged || outerChanged) && (!std::isfinite(light.r1) || !std::isfinite(light.r2)
+        || light.r1 < 0.f || light.r2 <= 0.f || light.r1 > light.r2))
+      throw std::runtime_error("Use a nonnegative inner radius and a positive outer radius at least as large.");
+    if (innerChanged)
+      setFloat(lights, row, "GameFalloffStart", light.r1);
+    if (outerChanged)
+      setFloat(lights, row, "GameFalloffEnd", light.r2);
+  }
+
+  std::copy_n(light.skyParams, profiles.size(), profiles.begin());
+  std::optional<NativeTable> params, data, skyboxes;
+  for (auto const& [slot, draft] : light.retailEdits())
+  {
+    auto const source = profiles.at(slot);
+    auto const* baseline = light.getSavedParam(slot).value();
+    std::vector<LightBand> bands;
+    bool changed = draft.retailSkyboxEdited || draft.highlight_sky() != baseline->highlight_sky()
+        || draft.glow() != baseline->glow() || draft.river_shallow_alpha() != baseline->river_shallow_alpha()
+        || draft.river_deep_alpha() != baseline->river_deep_alpha()
+        || draft.ocean_shallow_alpha() != baseline->ocean_shallow_alpha()
+        || draft.ocean_deep_alpha() != baseline->ocean_deep_alpha();
+    for (int i = 0; i < NUM_SkyColorNames; ++i)
+    {
+      auto const& old = baseline->colorRows[i];
+      auto const& edited = draft.colorRows[i];
+      if (old.size() == edited.size() && std::equal(old.begin(), old.end(), edited.begin(),
+          [](auto const& a, auto const& b) { return a.time == b.time && a.color == b.color; }))
+        continue;
+      LightBand band{colorFields[i], colorKeys(edited), colorKeys(old), true};
+      if (band.changed())
+      {
+        if (band.keys.empty()) throw std::runtime_error("A lighting color channel must retain a time key.");
+        changed = true;
+        bands.push_back(std::move(band));
+      }
+    }
+    if (!changed) continue;
+    if (!params)
+    {
+      params.emplace("LightParams", true);
+      hotfix.apply(*params);
+      data.emplace("LightData", true);
+      hotfix.apply(*data);
+    }
+    auto original = params->find(source);
+    if (original == params->table.rows.end()) throw std::runtime_error("The source light profile is missing.");
+
+    // Reuse a private project profile. A shared or client-owned profile gets
+    // a new ID so unrelated lights and other states retain their appearance.
+    unsigned references = 0;
+    for (std::size_t i = 0; i < profiles.size(); ++i)
+    {
+      auto column = columnIndex(lights, "LightParamsID[" + std::to_string(i) + "]");
+      for (auto const& candidate : lights.table.rows)
+        references += readUInt(candidate, column) == source;
+    }
+    auto const& entries = hotfix.tables["LightParams"];
+    auto patch = entries.find(source);
+    bool const clone = references != 1 || patch == entries.end() || patch->second.operation != "add";
+    auto const target = clone ? hotfix.nextId(*params) : source;
+    auto param = *original;
+    if (clone) setCell(*params, param, params->idColumn(), std::to_string(target));
+    if (draft.highlight_sky() != baseline->highlight_sky()) setUInt(*params, param, "HighlightSky", draft.highlight_sky());
+    if (draft.glow() != baseline->glow()) setFloat(*params, param, "Glow", draft.glow());
+    if (draft.river_shallow_alpha() != baseline->river_shallow_alpha())
+      setFloat(*params, param, "WaterShallowAlpha", draft.river_shallow_alpha());
+    if (draft.river_deep_alpha() != baseline->river_deep_alpha())
+      setFloat(*params, param, "WaterDeepAlpha", draft.river_deep_alpha());
+    if (draft.ocean_shallow_alpha() != baseline->ocean_shallow_alpha())
+      setFloat(*params, param, "OceanShallowAlpha", draft.ocean_shallow_alpha());
+    if (draft.ocean_deep_alpha() != baseline->ocean_deep_alpha())
+      setFloat(*params, param, "OceanDeepAlpha", draft.ocean_deep_alpha());
+
+    if (draft.retailSkyboxEdited)
+    {
+      unsigned boxId = 0;
+      if (draft.skybox)
+      {
+        if (!skyboxes)
+        {
+          skyboxes.emplace("LightSkybox", true);
+          hotfix.apply(*skyboxes);
+        }
+        auto client = Noggit::Project::CurrentProject::get()->ClientData;
+        auto key = draft.skybox->model->file_key();
+        key.deduceOtherComponent(client->listfile());
+        if (!key.hasFileDataID() || !client->exists(key))
+          throw std::runtime_error("The skybox model needs a valid client FileDataID.");
+        auto oldBox = skyboxes->find(readUInt(param, columnIndex(*params, "LightSkyboxID")));
+        if (oldBox != skyboxes->table.rows.end()
+            && readUInt(*oldBox, columnIndex(*skyboxes, "SkyboxFileDataID")) == key.fileDataID()
+            && readUInt(*oldBox, columnIndex(*skyboxes, "Flags")) == static_cast<unsigned>(draft.skyboxFlags))
+          boxId = readUInt(*oldBox, skyboxes->idColumn());
+        else
+        {
+          boxId = hotfix.nextId(*skyboxes);
+          auto box = oldBox == skyboxes->table.rows.end() ? emptyRow(*skyboxes, boxId) : *oldBox;
+          setCell(*skyboxes, box, skyboxes->idColumn(), std::to_string(boxId));
+          if (key.hasFilepath()) setCell(*skyboxes, box, columnIndex(*skyboxes, "Name"), key.filepath());
+          setUInt(*skyboxes, box, "SkyboxFileDataID", key.fileDataID());
+          setUInt(*skyboxes, box, "Flags", draft.skyboxFlags);
+          hotfix.put(*skyboxes, boxId, box, true);
+        }
+      }
+      setUInt(*params, param, "LightSkyboxID", boxId);
+    }
+    hotfix.put(*params, target, param, clone, clone ? nullptr : &*original);
+    patchRetailLightData(hotfix, *data, source, target, bands);
+    profiles[slot] = target;
+  }
+
+  for (std::size_t slot = 0; slot < profiles.size(); ++slot)
+    if (added || profiles[slot] != light.skyParams[slot])
+      setUInt(lights, row, "LightParamsID[" + std::to_string(slot) + "]", profiles[slot]);
+  hotfix.put(lights, id, row, added, added ? nullptr : &*existing);
+  if (!zoneEdits.empty())
+  {
+    NativeTable points("ZoneLightPoint", true);
+    hotfix.apply(points);
+    for (auto const& edit : zoneEdits)
+    {
+      auto const point = points.find(edit.id);
+      if (point == points.table.rows.end())
+        throw std::runtime_error("ZoneLightPoint " + std::to_string(edit.id) + " is no longer present.");
+      auto updated = *point;
+      auto updateAxis = [&](std::string const& column, float editorPosition, float savedPosition)
+      {
+        if (editorPosition == savedPosition) return;
+        auto const nativePosition = std::get<double>(point->cells[columnIndex(points, column)]);
+        auto const diskPosition = ZEROPOINT - static_cast<float>(nativePosition);
+        if (diskPosition == editorPosition) return;
+        if (diskPosition != savedPosition)
+          throw std::runtime_error("ZoneLightPoint " + std::to_string(edit.id)
+            + " changed on disk. Reopen the map before editing the same vertex coordinate.");
+        setFloat(points, updated, column, ZEROPOINT - editorPosition);
+      };
+      updateAxis("Pos[0]", edit.editorZ, edit.savedEditorZ);
+      updateAxis("Pos[1]", edit.editorX, edit.savedEditorX);
+      hotfix.put(points, edit.id, updated, false, &*point);
+    }
+  }
+  hotfix.commit();
+  return id;
+}
+
+void Noggit::ClientData::removeRetailLight(unsigned id, int mapId)
+{
+  QLockFile lock(LightingHotfix::projectFile() + ".lock");
+  if (!lock.tryLock(0)) throw std::runtime_error("Could not lock the project's lighting file for saving.");
+  LightingHotfix hotfix;
+  NativeTable lights("Light", true);
+  hotfix.apply(lights);
+  auto light = lights.find(id);
+  if (light == lights.table.rows.end() ||
+      readUInt(*light, columnIndex(lights, "ContinentID")) != static_cast<unsigned>(mapId))
+    throw std::runtime_error("This light is no longer present on the current map.");
+  if (std::get<double>(light->cells[columnIndex(lights, "GameCoords[0]")]) == 0.0 &&
+      std::get<double>(light->cells[columnIndex(lights, "GameCoords[1]")]) == 0.0 &&
+      std::get<double>(light->cells[columnIndex(lights, "GameCoords[2]")]) == 0.0)
+    throw std::runtime_error("The map's global light cannot be removed.");
+  NativeTable zones("ZoneLight", true);
+  auto lightColumn = columnIndex(zones, "LightID");
+  if (std::any_of(zones.table.rows.begin(), zones.table.rows.end(), [&](auto const& zone) {
+    return readUInt(zone, lightColumn) == id;
+  })) throw std::runtime_error("This light is referenced by a ZoneLight polygon.");
+  hotfix.remove("Light", id);
+  hotfix.commit();
+}
+
+Noggit::ClientData::RetailLightingExportResult Noggit::ClientData::exportRetailLightingHotfix(
+    RetailLightingExportOptions const& options)
+{
+  auto const* project = Noggit::Project::CurrentProject::get();
+  if (project->projectVersion != Noggit::Project::ProjectVersion::RETAIL)
+    throw std::runtime_error("TrinityCore lighting export requires a Retail project.");
+  if (options.outputFile.isEmpty() || !options.outputFile.endsWith(".sql", Qt::CaseInsensitive))
+    throw std::runtime_error("Choose a .sql destination for the TrinityCore hotfix.");
+  QLockFile lock(LightingHotfix::projectFile() + ".lock");
+  if (!lock.tryLock(0)) throw std::runtime_error("The project's lighting changes are being saved. Retry the export.");
+  LightingHotfix hotfix;
+  std::vector<LightingSqlTable> tables;
+  bool const changed = std::any_of(hotfix.tables.begin(), hotfix.tables.end(), [](auto const& table) { return !table.second.empty(); });
+  if (!changed) throw std::runtime_error("Save DB2 lighting changes before exporting a hotfix.");
+  for (std::string const name : {"Light", "LightParams", "LightData", "LightSkybox", "ZoneLight", "ZoneLightPoint"})
+  {
+    // Existing lighting overlays may target a client without ZoneLightPoint.
+    if ((name == "ZoneLightPoint" || name == "ZoneLight") && !hotfix.tables.contains("ZoneLightPoint")) continue;
+    NativeTable native(name, true);
+    hotfix.apply(native);
+    LightingSqlTable table;
+    table.name = name;
+    table.tableHash = native.header.tableHash;
+    table.layoutHash = native.header.layoutHash.value_or(0);
+    table.data = std::move(native.table);
+    if (auto const entries = hotfix.tables.find(name); entries != hotfix.tables.end())
+      for (auto const& [id, entry] : entries->second) table.operations.emplace(id, entry.operation.toStdString());
+    tables.push_back(std::move(table));
+  }
+  auto output = makeRetailLightingHotfixSql(tables, options,
+    Noggit::Project::CurrentProject::get()->buildId());
+  if (!QDir().mkpath(QFileInfo(options.outputFile).absolutePath()))
+    throw std::runtime_error("Could not create the TrinityCore hotfix export directory.");
+  QSaveFile destination(options.outputFile);
+  destination.setDirectWriteFallback(false);
+  if (!destination.open(QIODevice::WriteOnly) || destination.write(output.sql) != output.sql.size() || !destination.commit())
+    throw std::runtime_error("Could not export the TrinityCore hotfix: " + destination.errorString().toStdString());
+  return output.result;
+}
+
+Noggit::ClientData::RetailLightingChangeSummary Noggit::ClientData::retailLightingChangeSummary()
+{
+  RetailLightingChangeSummary summary;
+  LightingHotfix const hotfix;
+  for (auto const& [table, entries] : hotfix.tables)
+    for (auto const& [id, entry] : entries)
+    {
+      if (entry.operation == "add") ++summary.added;
+      else if (entry.operation == "update") ++summary.updated;
+      else if (entry.operation == "delete") ++summary.removed;
+    }
+  return summary;
 }
 
 bool Noggit::ClientData::saveModernMapDB2(std::uint32_t map_id, QWidget* parent)

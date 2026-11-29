@@ -10,14 +10,24 @@ function Slice([string]$start, [string]$end) {
 }
 $includes = @'
 #include <noggit/MapHeaders.h>
+#include <noggit/formats/adt/RetailRootLayout.hpp>
+#include <noggit/formats/adt/ShadowlandsADTCodec.hpp>
+#include <noggit/formats/adt/TextureAlpha.hpp>
+using Noggit::Formats::ADT::ShadowEdit;
+using Noggit::Formats::ADT::TextureAlpha;
+using Noggit::Formats::ADT::decodeTextureAlpha;
+using Noggit::Formats::ADT::finalizeRetailRootLayout;
 #include <noggit/formats/adt/RetailObjectTables.hpp>
 #include <noggit/formats/adt/RetailObjectTransfer.hpp>
+#include <noggit/formats/adt/RetailTerrainPatch.hpp>
 namespace RetailObjectTables = Noggit::Formats::ADT::RetailObjectTables;
 namespace RetailObjectTransfer = Noggit::Formats::ADT::RetailObjectTransfer;
+namespace RetailTerrainPatch = Noggit::Formats::ADT::RetailTerrainPatch;
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -46,5 +56,5 @@ namespace Noggit::Application {
   };
 }
 '@
-$code = $includes + "`n" + $mock + "`n" + (Slice '    struct ChunkView' '    constexpr std::size_t part_index') + (Slice '    std::vector<ChunkView> parse_chunks' '    std::vector<std::uint8_t> chunk_bytes') + (Slice '    std::vector<std::uint8_t> replace_top_level_chunk' '    void validate_tex0_alpha_layout') + (Slice '    std::string indexed_path' '    void save_parts') + [IO.File]::ReadAllText((Join-Path $root 'tests\obj1-regression-main.inc'))
+$code = $includes + "`n" + $mock + "`n" + (Slice '    struct ChunkView' '    constexpr std::size_t part_index') + (Slice '    std::vector<ChunkView> parse_chunks' '    std::vector<std::uint8_t> chunk_bytes') + (Slice '    struct TexturePaletteRemap' '    std::vector<std::uint8_t> rewrite_mcnks(') + (Slice '    std::vector<std::uint8_t> uint32_payload' '    void validate_tex0_alpha_layout') + (Slice '    std::string indexed_path' '    void transaction_log') + [IO.File]::ReadAllText((Join-Path $root 'tests\obj1-regression-main.inc'))
 [IO.File]::WriteAllText($OutputPath, $code)

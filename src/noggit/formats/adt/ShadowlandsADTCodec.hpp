@@ -11,11 +11,14 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <set>
 #include <noggit/map_enums.hpp>
 #include "RetailObjectTransfer.hpp"
+#include "TextureMetadata.hpp"
 
 namespace Noggit::Formats::ADT
 {
+  namespace SplitAdtSave { struct TileParts; }
   enum class ShadowlandsADTPart : std::uint8_t
   {
     Root = 0,
@@ -25,6 +28,9 @@ namespace Noggit::Formats::ADT
     Lod,
     Count
   };
+
+  enum class ShadowEdit : std::uint8_t { Preserve, Root, Tex0 };
+  using RetailShadowEdits = std::array<ShadowEdit, 256>;
 
   struct ShadowlandsADTSource
   {
@@ -67,9 +73,28 @@ namespace Noggit::Formats::ADT
     // pipeline; OBJ1 and LOD are retained when present.
     [[nodiscard]] static ShadowlandsADTBackingStore loadBackingStore(std::string const& root_path);
 
+    // Exact Retail edits operate on the native backing copy and use the normal
+    // split-save journal when published from a clean viewport.
+    static void swapRetailOverlays(ShadowlandsADTBackingStore& backing, unsigned x, unsigned z,
+                                   unsigned a, unsigned b, std::uint32_t expectedA, std::uint32_t expectedB);
+    static bool setRetailHole(ShadowlandsADTBackingStore& backing, unsigned x, unsigned z,
+                              unsigned cellX, unsigned cellZ, bool hole);
+    static std::array<unsigned, 3> clipRetailLiquid(ShadowlandsADTBackingStore& backing,
+      double localX, double localZ, double radius, double selectionRadius, double level, unsigned type);
+    static void saveRetailPart(ShadowlandsADTBackingStore const& backing, ShadowlandsADTPart part);
+    static unsigned normalizeRetailDoodadFileIds(ShadowlandsADTBackingStore& backing);
+    static unsigned restoreRetailModelLod(ShadowlandsADTBackingStore& backing, std::uint32_t modelId,
+      std::vector<std::uint8_t> const* donor = nullptr, bool* usedDonor = nullptr,
+      std::set<std::uint32_t> const& syncExisting = {});
+    static std::vector<std::uint8_t> loadRetailModelLodDonor(std::string const& rootPath);
+
+    // Retail only: restore interrupted split-file transactions before map/UID
+    // scans or asynchronous tile readers can observe a partially replaced tile.
+    static void recoverPendingSaves();
+
     // Retail only. Rebuilds LOD and OBJ1 liquid data from the saved ROOT/OBJ1;
     // ROOT/TEX0/OBJ0 are not written.
-    static void rebuildDerived(std::string const& root_path);
+    static void rebuildDerived(std::string const& root_path, bool recover_from_retained = false);
 
     // Optional, project-local source of coherent ROOT/LOD pairs for imported maps.
     // The directory contains <map>_<x>_<y>.adt and its _lod.adt sibling. Each
@@ -90,6 +115,11 @@ namespace Noggit::Formats::ADT
     static bool saveFromLegacy(ShadowlandsADTBackingStore const& backing,
                                std::vector<std::uint8_t> const& legacy_adt,
                                RetailObjectTransfer::WmoSources const* wmo_sources = nullptr,
-                               derived_save_policy derived = derived_save_policy::rebuild);
+                               derived_save_policy derived = derived_save_policy::rebuild,
+                               RetailShadowEdits const& shadowEdits = {},
+                               TextureParameterEdits const& textureParameters = {},
+                               SplitAdtSave::TileParts* staged = nullptr,
+                               RetailObjectTransfer::ModelSources const* model_sources = nullptr,
+                               RetailObjectTransfer::SaveResult* objectResult = nullptr);
   };
 }

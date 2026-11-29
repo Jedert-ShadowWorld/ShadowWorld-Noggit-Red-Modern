@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/mapping">
+    <file alias="viewer.html">mapping-viewer.html</file>
+  </qresource>
+</RCC>

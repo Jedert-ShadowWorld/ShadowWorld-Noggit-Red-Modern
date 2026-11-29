@@ -416,6 +416,11 @@ message(STATUS "Extracted prebuilt MySQL Qt driver at ${QMYSQL_EXTRACT_DIR}. Dep
 
   
 # deploy
+foreach(mapping_file server.py tools.json README.md)
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:noggit>/mapping-mcp/${mapping_file}"
+                  INPUT "${PROJECT_SOURCE_DIR}/tools/mapping-mcp/${mapping_file}")
+endforeach()
+
 add_custom_command(TARGET noggit POST_BUILD
 COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${QMYSQL_EXTRACT_DIR}"

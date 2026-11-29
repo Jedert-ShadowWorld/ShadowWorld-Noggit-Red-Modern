@@ -12,6 +12,7 @@
 #include <external/imguizmo/ImGuizmo.h>
 
 #include <glm/vec3.hpp>
+#include <glm/mat4x4.hpp>
 
 #include <QLineF>
 #include <QPoint>
@@ -177,6 +178,8 @@ namespace Noggit
 
         // Imgui specific draw-calls (e.g. gizmo related stuff) can be made here
         virtual void renderImGui(ImGuizmo::MODE mode, ImGuizmo::OPERATION operation);
+        virtual bool hasIndependentGizmo() const { return false; }
+        virtual void renderIndependentGizmo(glm::mat4 const&, glm::mat4 const&) {}
 
         // will be called whenever a mouse button is pressed
         virtual void onMousePress(MousePressParameters const& params);

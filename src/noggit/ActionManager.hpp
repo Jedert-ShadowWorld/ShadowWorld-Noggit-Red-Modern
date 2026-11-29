@@ -4,6 +4,7 @@
 #define NOGGITQT_ACTIONMANAGER_HPP
 
 #include <QObject>
+#include <cstddef>
 #include <deque>
 #include <stdexcept>
 #include <noggit/Action.hpp>
@@ -43,9 +44,17 @@ namespace Noggit
         void setLimit(unsigned limit);
 
         void purge();
+        void forgetReloadedTerrain(std::unordered_set<MapChunk*> const& chunks,
+                                   std::unordered_set<MapTile*> const& tiles);
 
         [[nodiscard]]
         unsigned limit() const;
+
+        [[nodiscard]]
+        std::size_t undoDepth() const;
+
+        [[nodiscard]]
+        std::size_t redoDepth() const;
 
         void undo();
         void redo();

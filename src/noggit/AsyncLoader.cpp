@@ -10,6 +10,7 @@
 #include <noggit/errorHandling.h>
 #include <noggit/Log.h>
 #include <noggit/MapTile.h>
+#include <noggit/formats/adt/ShadowlandsADTCodec.hpp>
 #include <noggit/project/CurrentProject.hpp>
 #include <util/exception_to_string.hpp>
 
@@ -72,15 +73,6 @@ namespace
           || project->projectVersion == Noggit::Project::ProjectVersion::RETAIL
           || project->projectVersion == Noggit::Project::ProjectVersion::FOREVER)
       && is_root_adt_path(path);
-  }
-
-  std::string split_adt_path(std::string const& root_path, std::string const& suffix)
-  {
-    auto const extension = root_path.rfind(".adt");
-    if (extension == std::string::npos)
-      return root_path + suffix;
-
-    return root_path.substr(0, extension) + suffix + ".adt";
   }
 
   std::string fourcc_name(std::uint32_t value)
@@ -169,19 +161,15 @@ namespace
   ModernAdtScanResult scan_modern_adt_file(std::string const& path,
                                            std::string const& label,
                                            bool mcnk_has_header,
-                                           bool verbose)
+                                           bool verbose, std::vector<std::uint8_t> const& bytes)
   {
     ModernAdtScanResult result;
 
-    auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
     try
     {
-      BlizzardArchive::Listfile::FileKey key(path);
-      BlizzardArchive::ClientFile file(key, client_data);
       result.opened = true;
-
-      auto const* data = file.getBuffer();
-      auto const file_size = file.getSize();
+      auto const* data = reinterpret_cast<char const*>(bytes.data());
+      auto const file_size = bytes.size();
       std::size_t pos = 0;
       bool valid = true;
 
@@ -254,15 +242,21 @@ namespace
     return result;
   }
 
-  bool run_shadowlands_split_adt_diagnostics(std::string const& root_path, bool verbose)
+  bool run_shadowlands_split_adt_diagnostics(Noggit::Formats::ADT::ShadowlandsADTBackingStore const& backing, bool verbose)
   {
+    using Part = Noggit::Formats::ADT::ShadowlandsADTPart;
+    auto const& root_path = backing.source.root_path;
     if (verbose)
       LogDebug << "[ModernADT] Shadowlands split-ADT diagnostic path engaged for '"
                << root_path << "'." << '\n';
 
-    auto const root = scan_modern_adt_file(root_path, "ROOT", true, verbose);
-    auto const tex0 = scan_modern_adt_file(split_adt_path(root_path, "_tex0"), "TEX0", false, verbose);
-    auto const obj0 = scan_modern_adt_file(split_adt_path(root_path, "_obj0"), "OBJ0", false, verbose);
+    auto scan = [&](Part part, char const* label) {
+      return scan_modern_adt_file(backing.source.paths[static_cast<unsigned>(part)], label, part == Part::Root,
+                                  verbose, backing.part(part).bytes);
+    };
+    auto const root = scan(Part::Root, "ROOT");
+    auto const tex0 = scan(Part::Tex0, "TEX0");
+    auto const obj0 = scan(Part::Obj0, "OBJ0");
 
     bool const complete = root.opened && tex0.opened && obj0.opened
       && root.structurally_valid && tex0.structurally_valid && obj0.structurally_valid
@@ -293,10 +287,11 @@ void AsyncLoader::setup(int threads)
   instance = new AsyncLoader(std::max(1, threads));
 }
 
-bool AsyncLoader::is_loading()
+bool AsyncLoader::is_loading(bool include_queued)
 {
   std::lock_guard<std::mutex> const lock (_guard);
-  return !_currently_loading.empty();
+  return !_currently_loading.empty() || (include_queued && std::any_of(_to_load.begin(), _to_load.end(),
+    [](auto const& queue) { return !queue.empty(); }));
 }
 
 void AsyncLoader::process()
@@ -354,7 +349,8 @@ void AsyncLoader::process()
 
       if (is_shadowlands_root_adt(object_name))
       {
-        bool const split_verified = run_shadowlands_split_adt_diagnostics(object_name, detailed_adt_log);
+        auto const backing = Noggit::Formats::ADT::ShadowlandsADTCodec::loadBackingStore(object_name);
+        bool const split_verified = run_shadowlands_split_adt_diagnostics(backing, detailed_adt_log);
         if (!split_verified)
         {
           std::lock_guard<std::mutex> const lock(_guard);
@@ -371,7 +367,7 @@ void AsyncLoader::process()
 
         if (auto* tile = dynamic_cast<MapTile*>(object))
         {
-          tile->finishLoadingShadowlandsTerrainOnly();
+          tile->finishLoadingShadowlandsTerrainOnly(backing);
 
           if (additional_log)
           {

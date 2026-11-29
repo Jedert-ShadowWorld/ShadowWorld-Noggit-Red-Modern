@@ -18,7 +18,9 @@ enum MinimapGenMode
   LOD_MAPTEXTURES_N,
   LOD_MAPTEXTURES_BOTH,
   TERRAIN_DERIVED,
+  WDL_SAMPLE,
   WDL_HEIGHTMAP,
+  PROJECT_ADTS,
 };
 
 enum class MapTextureScope { All, Selected, Stale, Project };

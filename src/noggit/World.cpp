@@ -1904,7 +1904,8 @@ void World::recalc_norms (MapChunk* chunk) const
     chunk->recalcNorms();
 }
 
-bool World::paintTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure, scoped_blp_texture_reference texture)
+bool World::paintTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure,
+                         scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited)
 {
   ZoneScoped;
   return for_all_chunks_in_range
@@ -1912,12 +1913,13 @@ bool World::paintTexture(glm::vec3 const& pos, Brush* brush, float strength, flo
     , [&] (MapChunk* chunk)
       {
         NOGGIT_CUR_ACTION->registerChunkTextureChange(chunk);
-        return chunk->paintTexture(pos, brush, strength, pressure, texture);
+        return chunk->paintTexture(pos, brush, strength, pressure, texture, inherited);
       }
     );
 }
 
-bool World::stampTexture(glm::vec3 const& pos, Brush *brush, float strength, float pressure, scoped_blp_texture_reference texture, QImage* img, bool paint)
+bool World::stampTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure,
+    scoped_blp_texture_reference texture, QImage* img, bool paint, std::optional<texture_heightmapping_data> inherited)
 {
   ZoneScoped;
   return for_all_chunks_in_rect
@@ -1925,12 +1927,13 @@ bool World::stampTexture(glm::vec3 const& pos, Brush *brush, float strength, flo
       , [&] (MapChunk* chunk)
       {
         NOGGIT_CUR_ACTION->registerChunkTextureChange(chunk);
-        return chunk->stampTexture(pos, brush, strength, pressure, texture, img, paint);
+        return chunk->stampTexture(pos, brush, strength, pressure, texture, img, paint, inherited);
       }
     );
 }
 
-bool World::sprayTexture(glm::vec3 const& pos, Brush *brush, float strength, float pressure, float spraySize, float sprayPressure, scoped_blp_texture_reference texture)
+bool World::sprayTexture(glm::vec3 const& pos, Brush* brush, float strength, float pressure, float spraySize,
+    float sprayPressure, scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited)
 {
   ZoneScoped;
   bool succ = false;
@@ -1942,7 +1945,7 @@ bool World::sprayTexture(glm::vec3 const& pos, Brush *brush, float strength, flo
     {
       if ((sqrt(pow(px - pos.x, 2) + pow(pz - pos.z, 2)) <= spraySize) && ((rand() % 1000) < sprayPressure))
       {
-        succ |= paintTexture({px, pos.y, pz}, brush, strength, pressure, texture);
+        succ |= paintTexture({px, pos.y, pz}, brush, strength, pressure, texture, inherited);
       }
     }
   }
@@ -2471,10 +2474,12 @@ ModelInstance* World::addM2AndGetInstance ( BlizzardArchive::Listfile::FileKey c
     , Noggit::object_paste_params* paste_params
     , bool ignore_params
     , bool action
+    , std::shared_ptr<Noggit::Formats::ADT::RetailObjectTransfer::PlacementSource const> source
 )
 {
   ZoneScoped;
   ModelInstance model_instance = ModelInstance(file_key, _context);
+  model_instance.retailSource = std::move(source);
 
   model_instance.uid = mapIndex.newGUID();
   model_instance.pos = newPos;

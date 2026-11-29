@@ -27,6 +27,7 @@ namespace Noggit
         virtual Ui::FontNoggit::Icons icon() const override;
 
         void setupUi(Ui::Tools::ToolPanel* toolPanel) override;
+        Scripting::scripting_tool* panel() const { return _scriptingTool; }
 
         [[nodiscard]]
         ToolDrawParameters drawParameters() const override;

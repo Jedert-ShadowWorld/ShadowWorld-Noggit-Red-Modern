@@ -3,6 +3,7 @@
 #include "ApplicationProjectWriter.h"
 #include "ListfileUpdate.hpp"
 #include <noggit/Log.h>
+#include <noggit/formats/adt/SplitAdtSaveTransaction.hpp>
 
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
 #include <noggit/World.h>
@@ -19,6 +20,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMessageBox>
+#include <QElapsedTimer>
 #include <exception>
 #include <algorithm>
 #include <fstream>
@@ -265,16 +267,27 @@ namespace Noggit::Project
 
     Log << "Loading Client Path : " << project->ClientPath << std::endl;
 
+    QElapsedTimer startup_stage;
+    startup_stage.start();
     std::string listfile_error;
-    if (!refreshWowdevListfile(project_path, listfile_error))
+    if (client_archive_version != BlizzardArchive::ClientVersion::WOTLK
+        && !refreshWowdevListfile(project_path, listfile_error))
     {
       LogError << listfile_error << std::endl;
       QMessageBox::critical(nullptr, "Error", QString::fromStdString(listfile_error));
       return {};
     }
+    if (client_archive_version == BlizzardArchive::ClientVersion::WOTLK)
+      Log << "[Listfile] MPQ client uses archive file lists; skipping community listfile update." << std::endl;
+    Log << "[Startup] Listfile update check: " << startup_stage.elapsed() << " ms" << std::endl;
+    startup_stage.restart();
 
     try
     {
+      // Restore interrupted registrations before ClientData indexes custom-listfile.csv.
+      if (client_archive_version == BlizzardArchive::ClientVersion::RETAIL)
+        Noggit::Formats::ADT::SplitAdtSave::recoverAll(QString::fromStdString(project_path.generic_string()),
+          [](QString const& line) { Log << line.toStdString() << std::endl; });
       project->ClientData = std::make_shared<BlizzardArchive::ClientData>(
         project->ClientPath, client_archive_version, client_archive_locale, project_path.generic_string());
     }
@@ -315,6 +328,7 @@ namespace Noggit::Project
       return {};
     }
 
+    Log << "[Startup] Client archive and listfile initialization: " << startup_stage.elapsed() << " ms" << std::endl;
     if ((project->projectVersion == ProjectVersion::SL || project->projectVersion == ProjectVersion::RETAIL
          || project->projectVersion == ProjectVersion::FOREVER)
         && !project->ClientData->exists(BlizzardArchive::Listfile::FileKey("dbfilesclient/map.db2")))

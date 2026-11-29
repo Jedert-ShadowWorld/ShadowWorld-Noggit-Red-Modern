@@ -28,7 +28,8 @@ namespace Noggit
 
     if (from_reloading || uid_after != uid)
     {
-      _world->updateTilesModel(&_m2s.at(uid_after), model_update::add);
+      _world->updateTilesModel(&_m2s.at(uid_after),
+        uid_after == uid ? model_update::reattach : model_update::add);
     }
 
     return uid_after;
@@ -95,7 +96,8 @@ namespace Noggit
     if (from_reloading || uid_after != uid)
     {
       WMOInstance* wmo_instance = &_wmos.at(uid_after);
-      _world->updateTilesWMO(wmo_instance, model_update::add);
+      _world->updateTilesWMO(wmo_instance,
+        uid_after == uid ? model_update::reattach : model_update::add);
 
       // update WDL uid if it changed
       [[unlikely]]
@@ -242,7 +244,7 @@ namespace Noggit
         tile->wait_until_loaded();
         if (tile->loading_failed() || !tile->finishedLoading())
           throw std::runtime_error("Extent tile could not be attached");
-        tile->changed = true;
+        _world->mapIndex.markObjectTileChanged(*tile, uid);
       }
       if (!fallback_tiles.empty()) _world->wait_for_all_tile_updates();
     }

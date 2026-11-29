@@ -2,6 +2,8 @@
 
 #include "WorldRender.hpp"
 #include <noggit/rendering/MapPreviewQuality.hpp>
+#include <noggit/rendering/MapLightSelection.hpp>
+#include <noggit/rendering/MapLightGrid.hpp>
 #include <noggit/rendering/SurfaceDecalPreview.hpp>
 #include <external/PNG2BLP/Png2Blp.h>
 #include <noggit/formats/RetailMapTexture.hpp>
@@ -9,12 +11,14 @@
 #include <math/frustum.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
 #include <noggit/application/NoggitApplication.hpp>
+#include <noggit/client_data/RetailMapLightFile.hpp>
 #include <noggit/DBC.h>
 #include <noggit/DetailDoodads.hpp>
 #include <noggit/MapChunk.h>
 #include <noggit/MapTile.h>
 #include <noggit/TileIndex.hpp>
 #include <noggit/MinimapRenderSettings.hpp>
+#include <noggit/TerrainExportLog.hpp>
 #include <noggit/Misc.h>
 #include <noggit/Model.h>
 #include <noggit/ModelInstance.h>
@@ -31,8 +35,11 @@
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QListWidget>
 #include <QOpenGLFramebufferObjectFormat>
+#include <QOpenGLFunctions>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSaveFile>
 #include <memory>
@@ -41,6 +48,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 
 using namespace Noggit::Rendering;
@@ -138,6 +147,103 @@ WorldRender::WorldRender(World* world)
 {
 }
 
+WorldRender::~WorldRender() = default;
+
+Noggit::ClientData::RetailMapLightFile* WorldRender::mapLights()
+{
+  if (!_map_lights)
+  {
+    auto const* project = Project::CurrentProject::get();
+    if (!project || project->projectVersion != Project::ProjectVersion::RETAIL || !project->ClientData)
+      return nullptr;
+
+    _map_lights = std::make_unique<ClientData::RetailMapLightFile>(ClientData::RetailMapLightFile::load(
+      *project->ClientData, _world->basename, _world->mapIndex.retailMapLightFileDataId()));
+    if (!_map_lights->error.empty())
+      LogError << "Map lighting for " << _world->basename << ": " << _map_lights->error << std::endl;
+  }
+  return _map_lights.get();
+}
+
+bool WorldRender::hasUnsavedMapLights() const
+{
+  return _map_lights && _map_lights->hasUnsavedChanges();
+}
+
+std::optional<std::uint32_t> WorldRender::pickMapLight(glm::vec2 mouse, glm::vec2 viewport,
+    glm::mat4 const& viewProjection, std::optional<glm::vec3> terrainHit, glm::vec3 terrainNormal) const
+{
+  auto const inverseSize = glm::vec2(_lighting_ubo_data.MapLightViewport.z, _lighting_ubo_data.MapLightViewport.w);
+  if (!previewMapLights || viewport.x <= 0 || viewport.y <= 0 || inverseSize.x <= 0 || inverseSize.y <= 0)
+    return {};
+  // Qt mouse coordinates start at the upper left; gl_FragCoord starts at the lower left.
+  auto const tile = MapLightGrid::mouseCell(mouse, viewport, 1.f / inverseSize);
+  int const cell = tile.y * MapLightGrid::Columns + tile.x;
+  auto const range = _lighting_ubo_data.MapLightRanges[cell];
+  auto const lights = std::span(_map_light_preview).subspan(range.x, range.y);
+  return MapLightSelection::pickAt(lights, _map_light_handles, viewProjection, mouse, viewport, terrainHit, terrainNormal);
+}
+
+void WorldRender::updateMapLightPreview(glm::vec3 const& camera_pos, glm::mat4 const& mvp,
+                                       math::frustum const& frustum, bool enabled)
+{
+  static_assert(MapLightGrid::Slots == OpenGL::MapLightSlots);
+  std::ranges::fill(_lighting_ubo_data.MapLightRanges, glm::ivec4(0));
+  auto const* file = enabled ? mapLights() : nullptr;
+  if (!file || !file->lights || file->lights->empty()) return;
+
+  GLint viewport[4];
+  glGetIntegerv(GL_VIEWPORT, viewport);
+  if (viewport[2] <= 0 || viewport[3] <= 0) return;
+  _lighting_ubo_data.MapLightViewport = {float(viewport[0]), float(viewport[1]), 1.f / viewport[2], 1.f / viewport[3]};
+
+  MapLightGrid::Projection const projection(mvp);
+  std::array<MapLightGrid::Bucket, MapLightGrid::Cells> buckets;
+  auto const& points = *file->lights;
+  for (std::size_t index = 0; index < points.size(); ++index)
+  {
+    auto const& light = points[index];
+    bool const selected = _map_light_editor_active && _selected_map_light == light.id;
+    if (_map_light_editor_active && previewSelectedMapLightOnly && _selected_map_light && !selected)
+      continue;
+    float const radius = light.attenuationEnd;
+    int const peak = std::max({light.color[0], light.color[1], light.color[2]});
+    if (!(radius > 0.f && light.intensity > 0.f && light.attenuationStart >= 0.f && light.attenuationStart <= radius)
+        || !std::isfinite(radius) || !std::isfinite(light.intensity) || !peak)
+      continue;
+    auto const delta = camera_pos - light.position;
+    float const distanceSquared = glm::dot(delta, delta);
+    float const limit = _view_distance + radius;
+    if (!std::isfinite(distanceSquared) || distanceSquared > limit * limit || !frustum.intersectsSphere(light.position, radius))
+      continue;
+    auto const bounds = projection.bounds(light.position, radius);
+    if (!bounds) continue;
+    // Estimate apparent lit area times brightness when a cell is oversubscribed.
+    float const score = selected ? std::numeric_limits<float>::infinity()
+        : light.intensity * peak * std::min(1.f, radius * radius / std::max(distanceSquared, 0.0001f));
+    for (int y = bounds->first.y; y <= bounds->last.y; ++y)
+      for (int x = bounds->first.x; x <= bounds->last.x; ++x)
+        buckets[y * MapLightGrid::Columns + x].offer({index, light.id, score});
+  }
+  auto const kept = MapLightGrid::counts(buckets);
+  int slot = 0;
+  for (int cell = 0; cell < MapLightGrid::Cells; ++cell)
+  {
+    auto& bucket = buckets[cell];
+    if (kept[cell] < bucket.count)
+      std::partial_sort(bucket.points.begin(), bucket.points.begin() + kept[cell], bucket.points.begin() + bucket.count, MapLightGrid::Bucket::stronger);
+    _lighting_ubo_data.MapLightRanges[cell] = {slot, kept[cell], 0, 0};
+    for (int i = 0; i < kept[cell]; ++i, ++slot)
+    {
+      auto const& light = points[bucket.points[i].index];
+      _map_light_preview[slot] = light;
+      auto const color = glm::vec3(light.color[0], light.color[1], light.color[2]) * (light.intensity / 255.f);
+      _lighting_ubo_data.MapLightPosition_Outer[slot] = {light.position, light.attenuationEnd};
+      _lighting_ubo_data.MapLightColor_Inner[slot] = {color, light.attenuationStart};
+    }
+  }
+}
+
 void WorldRender::draw (glm::mat4x4 const& model_view
     , glm::mat4x4 const& projection
     , glm::vec3 const& cursor_pos
@@ -149,8 +255,12 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     , std::span<MapTile* const> terrain_tiles
 )
 {
+  _map_light_handles.clear();
 
   ZoneScoped;
+
+  auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
+  bool const retail_client = client_data && client_data->version() == BlizzardArchive::ClientVersion::RETAIL;
 
   glm::mat4x4 const mvp(projection * model_view);
   math::frustum const frustum (mvp);
@@ -165,11 +275,13 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     int daytime = static_cast<int>(_world->time) % 2880;
     // always render local lights in sky/lightning editing mode.
     bool render_local_lightning = render_settings.editing_mode == editing_mode::light ? true : local_lightning;
-    _skies->update_sky_colors(camera_pos, daytime, !render_local_lightning);
+    _skies->update_sky_colors(camera_pos, daytime, !(render_local_lightning && previewLocalDb2Lights));
+    updateMapLightPreview(camera_pos, mvp, frustum, render_local_lightning && previewMapLights);
     updateLightingUniformBlock(render_settings.draw_fog, camera_pos);
   }
   else
   {
+    std::ranges::fill(_lighting_ubo_data.MapLightRanges, glm::ivec4(0));
     updateLightingUniformBlockMinimap(minimap_render_settings);
   }
 
@@ -193,9 +305,19 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     _need_terrain_params_ubo_update = true;
   }
 
-  // After coming out of minimap rendering mode and draw_only_normals is still on, disable it.
-  if (!render_settings.minimap_render && _terrain_params_ubo_data.draw_only_normals) {
-      _terrain_params_ubo_data.draw_only_normals = false;
+  // The next pass must restore its own terrain shading after a diagnostic capture.
+  bool const secondaryNormals = render_settings.secondary_view && render_settings.secondary_view->terrainNormals;
+  if (!render_settings.minimap_render && bool(_terrain_params_ubo_data.draw_only_normals) != secondaryNormals) {
+      _terrain_params_ubo_data.draw_only_normals = secondaryNormals;
+      _need_terrain_params_ubo_update = true;
+  }
+
+  // Texture-layer overflow is a retail-only diagnostic for the main viewport:
+  // minimap, assistant and model previews keep their regular terrain shading.
+  bool const draw_layer_overflow = render_settings.draw_layer_overflow && retail_client
+      && !render_settings.minimap_render && !render_settings.secondary_view;
+  if (bool(_terrain_params_ubo_data.draw_layer_overflow_overlay) != draw_layer_overflow) {
+      _terrain_params_ubo_data.draw_layer_overflow_overlay = draw_layer_overflow;
       _need_terrain_params_ubo_update = true;
   }
 
@@ -244,20 +366,20 @@ void WorldRender::draw (glm::mat4x4 const& model_view
         tile->renderer()->setObjectsFrustumCullTest( tile->renderer()->objectsFrustumCullTest() + 1);
       }
 
-      if (tile->renderer()->isFrustumCulled())
+      if (!render_settings.secondary_view && tile->renderer()->isFrustumCulled())
       {
         tile->renderer()->setOverrideOcclusionCulling(true);
         tile->renderer()->discardTileOcclusionQuery();
         tile->renderer()->setOccluded(false);
       }
 
-      tile->renderer()->setFrustumCulled(false);
+      if (!render_settings.secondary_view) tile->renderer()->setFrustumCulled(false);
 
       tile_counter++;
     }
     else
     {
-      tile->renderer()->setFrustumCulled(true);
+      if (!render_settings.secondary_view) tile->renderer()->setFrustumCulled(true);
       tile->renderer()->setObjectsFrustumCullTest(0);
     }
 
@@ -308,12 +430,13 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
     bool hadSky = false;
 
-    if (render_settings.draw_skybox && (render_settings.draw_wmo || _world->mapIndex.hasAGlobalWMO()))
+    if (render_settings.draw_skybox && (render_settings.draw_wmo || (!render_settings.secondary_view && _world->mapIndex.hasAGlobalWMO())))
     {
       _world->_model_instance_storage.for_each_wmo_instance
           (
               [&] (WMOInstance& wmo)
               {
+                if (render_settings.object_filter && !render_settings.object_filter->visible(wmo.uid)) return;
                 if (wmo.wmo->finishedLoading() && wmo.wmo->skybox)
                 {
                   if (wmo.getGroupExtents().empty())
@@ -387,8 +510,6 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     {
       OpenGL::Scoped::use_program mcnk_shader{ *_mcnk_program.get() };
 
-      bool const retail_client = Noggit::Application::NoggitApplication::instance()->clientData()->version()
-          == BlizzardArchive::ClientVersion::RETAIL;
       mcnk_shader.uniform("enable_mists_heightmapping", modern_features);
       mcnk_shader.uniform("retail_terrain", retail_client);
       mcnk_shader.uniform("camera", glm::vec3(camera_pos.x, camera_pos.y, camera_pos.z));
@@ -425,7 +546,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
         if (render_settings.minimap_render)
           tile->renderer()->setOccluded(false);
 
-        if (tile->renderer()->isOccluded() && !tile->getChunkUpdateFlags() && !tile->renderer()->isOverridingOcclusionCulling())
+        if (!render_settings.secondary_view && tile->renderer()->isOccluded() && !tile->getChunkUpdateFlags() && !tile->renderer()->isOverridingOcclusionCulling())
           continue;
 
         // skipping unfinished adts really improves performance so we don't have to reuplaod them every frame
@@ -456,6 +577,8 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
         _world->_n_rendered_tiles++;
         tile->_was_rendered_last_frame = true;
+        if (render_settings.secondary_view)
+          render_settings.secondary_view->terrain.emplace_back(tile->index.x, tile->index.z);
 
       }
 
@@ -518,6 +641,8 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       ? _model_preview_clock.update(_world->animtime, animationMode, render_settings.draw_model_animations, quality.animationFps)
       : static_cast<int>(_world->animtime);
   _model_preview_time = modelAnimationTime;
+  if (render_settings.secondary_view)
+    render_settings.secondary_view->animate = retailPreview || render_settings.draw_model_animations;
   bool const advanceModelEffects = render_settings.draw_model_animations && (!retailPreview || animationMode == 0);
   bool const collect_fx = !render_settings.minimap_render && quality.particles
       && (retailPreview ? animationMode != 2 : render_settings.draw_model_animations);
@@ -652,6 +777,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
         for (auto& instance : pair.second)
         {
+          if (render_settings.object_filter && !render_settings.object_filter->visible(instance->uid)) continue;
           instance->_rendered_last_frame = false;
 
           // do not render twice the cross-referenced objects twice
@@ -700,6 +826,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
             continue;
 
           instances.emplace_back(m2_instance->transformMatrix());
+          if (render_settings.secondary_view) render_settings.secondary_view->objects.push_back(m2_instance->uid);
           m2_instance->_rendered_last_frame = true;
 
           if (collect_fx && m2_instance->model->finishedLoading() && m2_instance->model->has_emitters())
@@ -743,6 +870,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
         for (auto& instance : pair.second)
         {
+          if (render_settings.object_filter && !render_settings.object_filter->visible(instance->uid)) continue;
           instance->_rendered_last_frame = false;
 
           // do not render twice the cross-referenced objects twice
@@ -796,7 +924,8 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
   // ground effect detail doodads: client-matching placements per chunk, drawn
   // like the client (merged buffers, terrain normal, MCCV/MCSH colour, fade)
-  if (_draw_detail_doodads && render_settings.draw_models && !render_settings.minimap_render)
+  if (_draw_detail_doodads && render_settings.draw_models && !render_settings.minimap_render
+      && !(render_settings.object_filter && render_settings.object_filter->includeOnly))
   {
     ZoneScopedN("World::draw() : Detail doodads");
 
@@ -867,7 +996,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   _detail_doodads.endFrame(frame);
 
   // WMOs / map objects
-  if (render_settings.draw_wmo || _world->mapIndex.hasAGlobalWMO())
+  if (render_settings.draw_wmo || (!render_settings.secondary_view && _world->mapIndex.hasAGlobalWMO()))
   {
     ZoneScopedN("World::draw() : Draw WMOs");
     {
@@ -884,7 +1013,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       if (_world->mapIndex.hasAGlobalWMO() && wmos_to_draw.empty())
       {
           auto global_wmo = _world->_model_instance_storage.get_wmo_instance(_world->mWmoEntry.uniqueID);
-          if (global_wmo.has_value())
+          if (global_wmo.has_value() && (!render_settings.object_filter || render_settings.object_filter->visible(global_wmo.value()->uid)))
           {
             wmos_to_draw.push_back(global_wmo.value());
             disable_cull = true;
@@ -914,6 +1043,8 @@ void WorldRender::draw (glm::mat4x4 const& model_view
         for (int i = 0; i < _world->horizon.lWMOInstances.size(); ++i)
         {
           auto& instance = _world->horizon.lWMOInstances[i];
+
+          if (render_settings.object_filter && !render_settings.object_filter->visible(instance.uniqueID)) continue;
 
           auto model = _world->horizon.wmos[instance.nameID];
 
@@ -1028,7 +1159,8 @@ void WorldRender::draw (glm::mat4x4 const& model_view
             continue;
         }
 
-        bool const is_selected = _world->selected_uids.contains(instance->uid);
+        if (render_settings.secondary_view) render_settings.secondary_view->objects.push_back(instance->uid);
+        bool const is_selected = !render_settings.secondary_view && _world->selected_uids.contains(instance->uid);
 
         /*if (draw_hidden_models || !is_hidden)*/ // now checking when adding instances
         {
@@ -1063,8 +1195,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   // rendering a little extra is cheaper than querying.
   // occlusion latency has 1-2 frames delay.
 
-  constexpr bool occlusion_cull = true;
-  if (occlusion_cull)
+  if (!render_settings.secondary_view)
   {
     OpenGL::Scoped::use_program occluder_shader{ *_occluder_program.get() };
     gl.colorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -1328,7 +1459,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
     // render m2 selection boxes.
     // TODO can try to move to m2 box shader but it requires some refactor
-    if (!render_settings.minimap_render)
+    if (!render_settings.minimap_render && !render_settings.secondary_view)
     {
       for (auto const& selection : _world->current_selection())
       {
@@ -1357,7 +1488,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   }
 
   // render selection group boxes
-  if (!render_settings.minimap_render)
+  if (!render_settings.minimap_render && !render_settings.secondary_view)
   {
     for (auto const& selection_group : _world->_selection_groups)
     {
@@ -1392,7 +1523,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   {
     auto const fx_now = std::chrono::steady_clock::now();
     float const fx_dt = std::chrono::duration<float>(fx_now - _last_fx_update).count();
-    _last_fx_update = fx_now;
+    if (!render_settings.secondary_view) _last_fx_update = fx_now;
 
     if (collect_fx && !model_with_particles.empty())
     {
@@ -1401,7 +1532,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       {
         for (ModelInstance* instance : it.second)
         {
-          if (advanceModelEffects)
+          if (advanceModelEffects && !render_settings.secondary_view)
             instance->updateEmitters(fx_dt);
         }
       }
@@ -1518,7 +1649,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       if (!tile)
         break;
 
-      if (tile->renderer()->isOccluded() && !tile->Water.needsUpdate() && !tile->renderer()->isOverridingOcclusionCulling())
+      if (!render_settings.secondary_view && tile->renderer()->isOccluded() && !tile->Water.needsUpdate() && !tile->renderer()->isOverridingOcclusionCulling())
         continue;
 
       tile->Water.renderer()->draw(
@@ -1557,7 +1688,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   }
 
   // test map occluders
-  bool render_occluders = true;
+  bool render_occluders = render_settings.draw_occlusion_boxes;
   if (render_occluders)
   {
     // for (auto entry : occluderLocs)
@@ -1585,6 +1716,82 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
   if (render_settings.editing_mode == editing_mode::light && render_settings.alpha_light_sphere > 0.0f)
   {
+    glm::vec4 const selectionColor{0.12f, 1.f, 1.f, 1.f};
+    if (_map_light_editor_active)
+    {
+      if (!previewMapLights) return;
+      OpenGL::Scoped::depth_mask_setter<GL_FALSE> const depth_mask;
+      glCullFace(GL_BACK);
+      GLint viewport[4];
+      glGetIntegerv(GL_VIEWPORT, viewport);
+      float const verticalScale = glm::length(glm::vec3(mvp[0][1], mvp[1][1], mvp[2][1]));
+      auto drawVolume = [&](Formats::RetailMapLights::PointLight const& light)
+      {
+        bool const selected = _selected_map_light == light.id;
+        if ((render_settings.draw_only_inside_light_sphere && !selected)
+            || std::ranges::find(_map_light_handles, light.id, &Formats::RetailMapLights::PointLight::id)
+                 != _map_light_handles.end())
+          return;
+        _map_light_handles.push_back(light);
+        glm::vec4 const tint{glm::vec3(light.color[0], light.color[1], light.color[2]) / 255.f, 1.f};
+        float const alpha = render_settings.alpha_light_sphere;
+        if (light.attenuationEnd > 0.f && std::isfinite(light.attenuationEnd))
+        {
+          if (!render_settings.draw_wireframe_light_sphere)
+            _sphere_render.draw(mvp, light.position, tint, light.attenuationEnd, 32, 18,
+                                alpha * (selected ? .45f : .22f), false, false);
+          glm::vec4 const outline = selected ? selectionColor
+              : glm::vec4(glm::mix(glm::vec3(tint), glm::vec3(1.f), .25f), std::min(1.f, alpha * 2.f));
+          _sphere_render.drawRings(mvp, light.position, outline, light.attenuationEnd);
+          if (selected && light.attenuationStart > 0.f && light.attenuationStart < light.attenuationEnd)
+            _sphere_render.drawRings(mvp, light.position, selectionColor, light.attenuationStart);
+        }
+        auto const clip = mvp * glm::vec4(light.position, 1.f);
+        if (clip.w > 0.f && verticalScale > 0.f && viewport[3] > 0)
+        {
+          float const handleRadius = 10.f * clip.w / (static_cast<float>(viewport[3]) * verticalScale);
+          _sphere_render.draw(mvp, light.position, selected ? selectionColor : tint, handleRadius,
+                              32, 18, std::max(.6f, alpha), false, false);
+        }
+      };
+      for (auto const& range : _lighting_ubo_data.MapLightRanges)
+        for (int i = 0; i < range.y; ++i)
+          drawVolume(_map_light_preview[range.x + i]);
+      // A light can still be edited while its intensity or radius is zero.
+      if (_selected_map_light && _map_lights && _map_lights->lights)
+      {
+        auto const& lights = *_map_lights->lights;
+        auto const selected = std::ranges::find(lights, *_selected_map_light,
+          &Formats::RetailMapLights::PointLight::id);
+        if (selected != lights.end()) drawVolume(*selected);
+      }
+      return;
+    }
+
+    if (!showAtmosphereVolumes)
+    {
+      if (inspectedShadowPosition)
+      {
+        if (auto* chunk = _world->getChunkAt(*inspectedShadowPosition))
+        {
+          std::vector<glm::vec3> outline;
+          auto vertex = [&](int x, int z) { return chunk->mVertices[z * 17 + x] + glm::vec3(0.f, 0.1f, 0.f); };
+          for (int i = 0; i < 8; ++i) outline.push_back(vertex(i, 0));
+          for (int i = 0; i < 8; ++i) outline.push_back(vertex(8, i));
+          for (int i = 8; i > 0; --i) outline.push_back(vertex(i, 8));
+          for (int i = 8; i > 0; --i) outline.push_back(vertex(0, i));
+          outline.push_back(outline.front());
+          _line_render.draw(mvp, outline, glm::vec4{1.f, 0.85f, 0.2f, 1.f}, false);
+        }
+        // Outline the selected MCSH cell above the surface.
+        auto const extent = CHUNKSIZE / 128.f;
+        glm::vec3 const halfSize{extent, extent, extent};
+        _wirebox_render.draw(model_view, projection, glm::mat4{1.f}, glm::vec4{1.f, 0.85f, 0.2f, 1.f},
+                             *inspectedShadowPosition - halfSize, *inspectedShadowPosition + halfSize);
+      }
+      return;
+    }
+
     // Sky* CurrentSky = skies()->findClosestSkyByDistance(camera_pos);
     // Sky* CurrentSky = skies()->findClosestSkyByWeight();
     // if (!CurrentSky)
@@ -1597,54 +1804,43 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     const int MAX_TIME_VALUE_C = 2880;
     const int CurrenTime = static_cast<int>(_world->time) % MAX_TIME_VALUE_C;
 
+    std::optional<OpenGL::Scoped::depth_mask_setter<GL_FALSE>> overlayDepthMask;
+    if (_selected_atmosphere) overlayDepthMask.emplace();
+
+    GLint viewport[4];
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    float const verticalScale = glm::length(glm::vec3(mvp[0][1], mvp[1][1], mvp[2][1]));
+
     // draw Light Zones
     for (auto const& zoneLight : skies()->zoneLightsWotlk)
     {
       Sky* light = skies()->findSkyById(zoneLight.lightId);
 
-      assert(light != nullptr);
-
-      if (glm::distance(light->pos, camera_pos) > (_cull_distance + light->r2) ) // TODO: frustum cull here
+      if (!light) continue;
+      bool const selected = _selected_atmosphere == light->Id;
+      if (!selected && glm::distance(light->pos, camera_pos) > _cull_distance + light->r2)
         continue;
-
-      glm::vec4 diffuse = { light->colorFor(LIGHT_GLOBAL_DIFFUSE, CurrenTime), 1.f };
-      // glm::vec4 ambient = { light->colorFor(LIGHT_GLOBAL_AMBIENT, CurrenTime), 1.f };
-
-      // Render Points
-      auto const& zoneLightPoints = zoneLight.points; // skies()->zoneLightPoints[zoneLight.second.id];
-
-      // polygon must have at least 3 points
-      if (zoneLightPoints.size() < 3)
-        continue;
-
-      std::vector<glm::vec3> lineRenderPoints;
-
-      for (int point_id = 0; point_id < zoneLightPoints.size(); point_id++)
+      if (zoneLight.points.size() < 3) continue;
+      glm::vec4 const color = selected ? selectionColor
+          : glm::vec4(light->colorFor(LIGHT_GLOBAL_DIFFUSE, CurrenTime), 1.f);
+      std::vector<glm::vec3> outline;
+      for (std::size_t i = 0; i < zoneLight.points.size(); ++i)
       {
-        glm::vec2 const curr_point = zoneLightPoints[point_id];
-
-        // using light z/y pos to set the sphere position, those are supposed to be planes from point to point with infinite height.
-        glm::vec3 point_pos = glm::vec3(curr_point.x, light->pos.y, curr_point.y);
-        lineRenderPoints.push_back(point_pos);
-
-        // can render a sphere at each point
-        // float sphere_radius = 10.f;
-        // _sphere_render.draw(mvp, point_pos, diffuse, sphere_radius, 32, 18, alpha_light_sphere, false, false);
-
-        // Connect last point to the first
-        if (point_id == (zoneLightPoints.size() - 1))
+        auto const& point = zoneLight.points[i];
+        outline.emplace_back(point.x, light->pos.y, point.y);
+        if (selected && verticalScale > 0.f && viewport[3] > 0)
         {
-          lineRenderPoints.push_back(lineRenderPoints[0]);
+          auto const clip = mvp * glm::vec4(outline.back(), 1.f);
+          if (clip.w <= 0.f) continue;
+          bool const editing = selectedZoneLightVertex == ZoneLightVertex{zoneLight.id, zoneLight.pointIds[i]};
+          float const radius = (editing ? 20.f : 14.f) * clip.w / (viewport[3] * verticalScale);
+          glm::vec4 const fill = editing ? glm::vec4{1.f, .8f, .22f, 1.f} : selectionColor;
+          _sphere_render.draw(mvp, outline.back(), fill, radius, 32, 18, 1.f, false, false);
         }
       }
-      _line_render.draw(mvp, lineRenderPoints, diffuse, false); // glm::vec4(1.f, 0.f, 0.f, 1.f) red
-
-      // debug testing, only render first zone
-      // break;
-
-      // TODO render a vertical rectangle between each points to draw the polygon in 3D
+      outline.push_back(outline.front());
+      _line_render.draw(mvp, outline, color, false);
     }
-
 
     // Draw Sky/Light spheres
     glCullFace(GL_FRONT);
@@ -1653,7 +1849,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       for (Sky const& sky : skies()->skies)
       {
         // we draw skies we're inside of later with glCullFace(GL_BACK);
-        if (/*CurrentSkyID == sky.Id || */sky.weight > 0.0f || sky.global)
+        if (sky.weight > 0.0f || sky.global || _selected_atmosphere == sky.Id)
           continue;
 
         if (glm::distance(sky.pos, camera_pos) <= _cull_distance) // TODO: frustum cull here
@@ -1689,7 +1885,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     glCullFace(GL_BACK);
     for (Sky const& sky : skies()->skies)
     {
-      if (sky.global)
+      if (sky.global || _selected_atmosphere == sky.Id)
         continue;
       if (/*CurrentSky->getId() == sky.Id ||*/ sky.weight > 0.0f)
       {
@@ -1708,6 +1904,22 @@ void WorldRender::draw (glm::mat4x4 const& model_view
         // linePoints.push_back(glm::vec3(CurrentSky->pos.x, CurrentSky->pos.z, CurrentSky->pos.y - CurrentSky->r2));
         // linePoints.push_back(glm::vec3(CurrentSky->pos.x, CurrentSky->pos.z, CurrentSky->pos.y + CurrentSky->r2));
         // _line_render.draw(mvp, linePoints, glm::vec4(1.f, 0.f, 0.f, 1.f), false);
+      }
+    }
+
+    if (_selected_atmosphere)
+    {
+      auto const* sky = skies()->findSkyById(*_selected_atmosphere);
+      if (sky && !sky->global)
+      {
+        _sphere_render.draw(mvp, sky->pos, selectionColor, sky->r2, 32, 18,
+                            render_settings.alpha_light_sphere * .5f, false, false);
+        _sphere_render.drawRings(mvp, sky->pos, selectionColor, sky->r2);
+        if (sky->r1 > 0.f && sky->r1 != sky->r2)
+          _sphere_render.drawRings(mvp, sky->pos, selectionColor, sky->r1);
+        if (sky->zone_light)
+          _wirebox_render.draw(model_view, projection, glm::mat4{1.f}, selectionColor,
+                               sky->pos - sky->r2, sky->pos + sky->r2);
       }
     }
   }
@@ -1742,7 +1954,7 @@ void WorldRender::upload()
   _m2_instanced_program.reset
       ( new OpenGL::program
             { { GL_VERTEX_SHADER,   OpenGL::shader::src_from_qrc("m2_vs", {"instanced"}) }
-                , { GL_FRAGMENT_SHADER, OpenGL::shader::src_from_qrc("m2_fs") }
+                , { GL_FRAGMENT_SHADER, OpenGL::shader::src_from_qrc("m2_fs", {"instanced"}) }
             }
       );
 
@@ -1934,6 +2146,7 @@ void WorldRender::unload()
   _m2_box_program.reset();
   _wmo_program.reset();
   _liquid_program.reset();
+  _occluder_program.reset();
   _detail_doodads_program.reset();
 
   _detail_doodads.unload();
@@ -2296,6 +2509,7 @@ void WorldRender::setupOccluderBuffers()
 }
 
 void WorldRender::drawMinimap ( MapTile *tile
+    , MapTile* north_tile
     , glm::mat4x4 const& model_view
     , glm::mat4x4 const& projection
     , glm::vec3 const& camera_pos
@@ -2304,28 +2518,21 @@ void WorldRender::drawMinimap ( MapTile *tile
 {
   ZoneScoped;
 
-  // Also load a tile above the current one to correct the lookat approximation
-  TileIndex m_tile = TileIndex(camera_pos);
-  m_tile.z -= 1;
-
   bool const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version()
       == BlizzardArchive::ClientVersion::RETAIL;
-  bool unload = !_world->mapIndex.has_unsaved_changes(m_tile)
-      && (!retail || (!_world->mapIndex.tileLoaded(m_tile) && !_world->mapIndex.tileAwaitingLoading(m_tile)));
-
   bool const terrainOnly = retail && isMapTexture(*settings);
-  MapTile* mTile = _world->mapIndex.loadTile(m_tile, false, !terrainOnly);
-  auto releaseNeighbour = [&, unload](MapTile*) { if (unload) _world->mapIndex.unloadTile(m_tile); };
-  std::unique_ptr<MapTile, decltype(releaseNeighbour)> neighbourCleanup(retail ? mTile : nullptr, releaseNeighbour);
-
-  if (mTile)
+  // The tilted projection samples the north tile. Retail callers keep it
+  // resident for the entire render and readback, including a possible retry.
+  auto const target = TileIndex(camera_pos);
+  const TileIndex north(target.x, target.z > 0 ? target.z - 1 : 64);
+  if (!retail && north.is_valid())
   {
-    mTile->wait_until_loaded();
-    if (terrainOnly)
-      requireTerrainTextures(mTile);
-    else
-      mTile->waitForChildrenLoaded();
-
+    north_tile = _world->mapIndex.loadTile(north);
+    if (north_tile)
+    {
+      north_tile->wait_until_loaded();
+      north_tile->waitForChildrenLoaded();
+    }
   }
 
   WorldRenderParams renderParams{};
@@ -2364,7 +2571,7 @@ void WorldRender::drawMinimap ( MapTile *tile
   renderParams.minimap_render = true;
   renderParams.draw_wmo_exterior = true;
 
-  std::array<MapTile*, 2> const export_tiles{tile, mTile};
+  std::array<MapTile*, 2> const export_tiles{tile, north_tile};
   auto const terrain_tiles = terrainOnly ? std::span<MapTile* const>(export_tiles)
                                        : std::span<MapTile* const>{};
   draw(model_view, projection, glm::vec3(), glm::vec4(),
@@ -2395,22 +2602,39 @@ void WorldRender::drawMinimap ( MapTile *tile
     }
   }
 
-  if (unload && !retail)
+  if (!retail && north_tile && !_world->mapIndex.has_unsaved_changes(north))
   {
-    _world->mapIndex.unloadTile(m_tile);
+    _world->mapIndex.unloadTile(north);
   }
 }
 
 bool WorldRender::saveMinimap(TileIndex const& tile_idx, MinimapRenderSettings* settings,
-    std::optional<QImage>& combined_image, QString const& outputPath)
+    std::optional<QImage>& combined_image, QByteArray* encodedBlp)
 {
   bool const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version()
       == BlizzardArchive::ClientVersion::RETAIL;
-  if (!outputPath.isEmpty() && (!retail || !isMapTexture(*settings)))
-    throw std::invalid_argument("A staged output path is only supported for Retail map textures.");
+  bool const isBlp = settings->file_format == ".blp (DXT1)" || settings->file_format == ".blp (DXT5)";
+  if (encodedBlp)
+  {
+    encodedBlp->clear();
+    if (!retail || !isMapTexture(*settings) || !isBlp)
+      throw std::invalid_argument("In-memory BLP output is only supported for Retail map textures.");
+  }
   if (!retail)
     return saveMinimapLegacy(tile_idx, settings, combined_image);
   ZoneScoped;
+
+  QElapsedTimer textureTimer;
+  if (encodedBlp) textureTimer.start();
+  // The render timer covers this BLP only. Pair publication has its own timer.
+  auto const traceTexture = [&](char const* phase, char const* result = "begin")
+  {
+    if (!encodedBlp) return;
+    Log << "Map texture pair: map=" << _world->basename << " tile=" << tile_idx.x << '_' << tile_idx.z
+        << " kind=" << (settings->export_mode == LOD_MAPTEXTURES_N ? "normal" : "diffuse")
+        << " phase=" << phase << " result=" << result << " render_elapsed_ms=" << textureTimer.elapsed() << std::endl;
+  };
+  traceTexture("prepare-render");
   QOpenGLFramebufferObjectFormat fmt;
   fmt.setSamples(0);
   fmt.setInternalTextureFormat(GL_RGBA8);
@@ -2435,6 +2659,23 @@ bool WorldRender::saveMinimap(TileIndex const& tile_idx, MinimapRenderSettings* 
   mTile->wait_until_loaded();
   if (mTile->loading_failed())
     return false;
+  const TileIndex north(tile_idx.x, tile_idx.z > 0 ? tile_idx.z - 1 : 64);
+  auto& map_index = _world->mapIndex;
+  const bool unload_north = north.is_valid() && !map_index.has_unsaved_changes(north)
+      && !map_index.tileLoaded(north) && !map_index.tileAwaitingLoading(north);
+  auto const north_cleanup = qScopeGuard([&] {
+    if (unload_north && map_index.getTile(north) && !map_index.has_unsaved_changes(north))
+      map_index.unloadTile(north);
+  });
+  auto* north_tile = north.is_valid() ? map_index.loadTile(north, false, !isMapTexture(*settings)) : nullptr;
+  if (north_tile)
+  {
+    north_tile->wait_until_loaded();
+    if (isMapTexture(*settings))
+      requireTerrainTextures(north_tile);
+    else
+      north_tile->waitForChildrenLoaded();
+  }
   if (!isMapTexture(*settings))
   {
     _world->wait_for_all_tile_updates();
@@ -2480,17 +2721,25 @@ bool WorldRender::saveMinimap(TileIndex const& tile_idx, MinimapRenderSettings* 
 
     auto const render_image = [&]
     {
+      traceTexture("render");
       gl.viewport(0, 0, settings->resolution, settings->resolution);
       gl.clearColor(.0f, .0f, .0f, 1.f);
       gl.clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
       glFinish();
-
-      drawMinimap(mTile
+      drawMinimap(mTile, north_tile
           , look_at
           , projection
           , glm::vec3(TILESIZE * tile_idx.x + TILESIZE / 2.0f
               , max_height + 15.0f, TILESIZE * tile_idx.z + TILESIZE / 2.0f)
           , settings);
+
+      // Draw helpers may bind their own framebuffers. Read from the export FBO
+      // with a CPU destination and a tightly packed row layout.
+      if (!pixel_buffer.bind())
+        throw std::runtime_error("Could not bind the minimap framebuffer after drawing.");
+      auto* functions = QOpenGLContext::currentContext()->functions();
+      if (functions->glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        throw std::runtime_error("Minimap read framebuffer is incomplete.");
 
       // Clearing alpha from image
       gl.colorMask(false, false, false, true);
@@ -2498,9 +2747,29 @@ bool WorldRender::saveMinimap(TileIndex const& tile_idx, MinimapRenderSettings* 
       gl.clear(GL_COLOR_BUFFER_BIT);
       gl.colorMask(true, true, true, true);
 
-      assert(pixel_buffer.isValid() && pixel_buffer.isBound());
-
-      return pixel_buffer.toImage().convertToFormat(QImage::Format_RGBA8888);
+      OpenGL::Scoped::buffer_binder<GL_PIXEL_PACK_BUFFER> const cpu_destination(0);
+      constexpr std::array<GLenum, 4> pack_fields{
+        GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS};
+      std::array<GLint, pack_fields.size()> old_pack{};
+      for (std::size_t i = 0; i < pack_fields.size(); ++i)
+      {
+        functions->glGetIntegerv(pack_fields[i], &old_pack[i]);
+        functions->glPixelStorei(pack_fields[i], i == 0 ? 4 : 0);
+      }
+      auto const restore_pack = qScopeGuard([&] {
+        for (std::size_t i = 0; i < pack_fields.size(); ++i)
+          functions->glPixelStorei(pack_fields[i], old_pack[i]);
+      });
+      traceTexture("readback");
+      const auto readback = QString("Minimap readback: map=%1 tile=%2_%3 resolution=%4")
+          .arg(QString::fromStdString(_world->basename))
+          .arg(tile_idx.x).arg(tile_idx.z).arg(settings->resolution);
+      if (!isMapTexture(*settings)) LogTerrainExport(readback + " result=begin");
+      auto image = pixel_buffer.toImage().convertToFormat(QImage::Format_RGBA8888);
+      if (!isMapTexture(*settings)) LogTerrainExport(readback + (image.isNull() ? " result=failed" : " result=completed"));
+      if (image.isNull())
+        throw std::runtime_error("Could not read the minimap framebuffer.");
+      return image;
     };
 
     QImage image = render_image();
@@ -2541,7 +2810,7 @@ bool WorldRender::saveMinimap(TileIndex const& tile_idx, MinimapRenderSettings* 
 	}
 
     QDir dir(str + target_dir);
-    if (!dir.exists() && !dir.mkpath("."))
+    if (!encodedBlp && !dir.exists() && !dir.mkpath("."))
       return false;
 
     std::string tex_name = std::string(map_name + "_" + std::to_string(tile_idx.x) + "_" + std::to_string(tile_idx.z) + ".blp");
@@ -2552,15 +2821,14 @@ bool WorldRender::saveMinimap(TileIndex const& tile_idx, MinimapRenderSettings* 
 
     if (settings->file_format == ".png")
     {
-      QSaveFile file(outputPath.isEmpty()
-        ? dir.filePath(std::string(map_name + "_" + std::to_string(tile_idx.x) + "_" + std::to_string(tile_idx.z) + ".png").c_str())
-        : outputPath);
+      QSaveFile file(dir.filePath(std::string(map_name + "_" + std::to_string(tile_idx.x) + "_" + std::to_string(tile_idx.z) + ".png").c_str()));
       file.setDirectWriteFallback(false);
       if (!file.open(QIODevice::WriteOnly) || !image.save(&file, "PNG") || !file.commit())
         return false;
     }
-    else if (settings->file_format == ".blp (DXT1)" || settings->file_format == ".blp (DXT5)")
+    else if (isBlp)
     {
+      traceTexture("encode-blp");
       auto blp = Png2Blp();
       blp.loadRgba(image.constBits(), image.sizeInBytes(), image.width(), image.height(), image.bytesPerLine());
 
@@ -2573,7 +2841,16 @@ bool WorldRender::saveMinimap(TileIndex const& tile_idx, MinimapRenderSettings* 
       if (isMapTexture(*settings))
         Noggit::Formats::finalizeRetailMapTexture(blp_image, file_size);
 
-      QSaveFile file(outputPath.isEmpty() ? dir.filePath(tex_name.c_str()) : outputPath);
+      if (encodedBlp)
+      {
+        if (file_size > static_cast<uint32_t>(std::numeric_limits<int>::max()))
+          return false;
+        *encodedBlp = QByteArray(reinterpret_cast<char const*>(blp_image), static_cast<int>(file_size));
+        traceTexture("encode-blp", "ok");
+        return true;
+      }
+
+      QSaveFile file(dir.filePath(tex_name.c_str()));
       file.setDirectWriteFallback(false);
       if (!file.open(QIODevice::WriteOnly)
           || file.write(reinterpret_cast<const char*>(blp_image), file_size) != file_size
@@ -2684,7 +2961,7 @@ bool WorldRender::saveMinimapLegacy(TileIndex const& tile_idx, MinimapRenderSett
 
     glFinish();
 
-    drawMinimap(mTile
+    drawMinimap(mTile, nullptr
         , look_at
         , projection
         , glm::vec3(TILESIZE * tile_idx.x + TILESIZE / 2.0f

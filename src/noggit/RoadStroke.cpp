@@ -1,0 +1,327 @@
+// This file is part of Noggit3, licensed under GNU General Public License (version 3).
+#include "RoadStroke.hpp"
+
+#include <noggit/ActionManager.hpp>
+#include <noggit/MapChunk.h>
+#include <noggit/MapTile.h>
+#include <noggit/MapView.h>
+#include <noggit/World.h>
+#include <noggit/application/NoggitApplication.hpp>
+#include <ClientData.hpp>
+#include <glm/geometric.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <set>
+
+namespace Noggit::Road
+{
+  namespace
+  {
+    constexpr std::size_t maxVertices = 1024;
+    constexpr std::size_t maxChunks = 512;
+
+    struct ChunkEdit
+    {
+      TileIndex tile;
+      MapChunk* chunk;
+      std::vector<std::pair<int, Coverage>> texels;
+      std::vector<std::pair<int, float>> vertices;
+    };
+
+    bool valid(float value, float low, float high)
+    {
+      return std::isfinite(value) && value >= low && value <= high;
+    }
+  }
+
+  void simplify(Branch& branch, float tolerance)
+  {
+    auto& vertices = branch.vertices;
+    if (vertices.size() < 3 || tolerance <= 0.f)
+      return;
+    std::vector<bool> keep(vertices.size(), false);
+    keep.front() = keep.back() = true;
+    std::vector<std::pair<std::size_t, std::size_t>> pending{{0, vertices.size() - 1}};
+    while (!pending.empty())
+    {
+      auto const [first, last] = pending.back();
+      pending.pop_back();
+      auto const a = horizontal(vertices[first].position), b = horizontal(vertices[last].position);
+      float maxError = tolerance;
+      std::size_t split = first;
+      for (std::size_t i = first + 1; i < last; ++i)
+      {
+        auto const p = horizontal(vertices[i].position);
+        float const error = glm::length(p - glm::mix(a, b, project(p, a, b)));
+        if (error > maxError)
+        {
+          maxError = error;
+          split = i;
+        }
+      }
+      if (split != first)
+      {
+        keep[split] = true;
+        pending.emplace_back(first, split);
+        pending.emplace_back(split, last);
+      }
+    }
+    std::size_t dest = 0;
+    for (std::size_t i = 0; i < vertices.size(); ++i)
+      if (keep[i])
+        vertices[dest++] = vertices[i];
+    vertices.resize(dest);
+  }
+
+  void smoothCorner(Branch& branch, std::size_t corner, float reach, float defaultWidth)
+  {
+    auto& vertices = branch.vertices;
+    if (corner == 0 || corner + 1 >= vertices.size() || reach <= 0.f)
+      return;
+    Vertex middle = vertices[corner], first = vertices[corner - 1], last = vertices[corner + 1];
+    if (middle.width || first.width || last.width)
+      for (auto* point : {&middle, &first, &last})
+        if (point->width == 0.f)
+          point->width = defaultWidth;
+    auto tangentPoint = [&](Vertex end) {
+      float const length = glm::length(horizontal(end.position - middle.position));
+      float const fraction = length > 0.f ? std::min(.45f, reach / length) : 0.f;
+      return Vertex{glm::mix(middle.position, end.position, fraction), std::lerp(middle.width, end.width, fraction)};
+    };
+    auto const before = tangentPoint(first), after = tangentPoint(last);
+    std::array<Vertex, 5> curve;
+    for (std::size_t i = 0; i < curve.size(); ++i)
+    {
+      float const t = static_cast<float>(i) / (curve.size() - 1);
+      curve[i] = {glm::mix(glm::mix(before.position, middle.position, t),
+                          glm::mix(middle.position, after.position, t), t),
+                  std::lerp(std::lerp(before.width, middle.width, t), std::lerp(middle.width, after.width, t), t)};
+    }
+    vertices.erase(vertices.begin() + corner);
+    vertices.insert(vertices.begin() + corner, curve.begin(), curve.end());
+  }
+
+  bool available()
+  {
+    auto* app = Application::NoggitApplication::instance();
+    return app && app->hasClientData() && app->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL;
+  }
+
+  Result edit(MapView& view, Stroke const& stroke, scoped_blp_texture_reference const* surface,
+              scoped_blp_texture_reference const* shoulder, bool apply)
+  {
+    auto fail = [](std::string error) {
+      Result result;
+      result.error = std::move(error);
+      return result;
+    };
+    if (apply && NOGGIT_CUR_ACTION)
+      return fail("Finish the current editor action before applying the road.");
+    if (!available())
+      return fail("The road tool is available for Retail maps.");
+    if (!surface && !stroke.grade)
+      return fail("Choose a surface material or a height profile.");
+    if (!valid(stroke.width, .25f, 160.f) || !valid(stroke.leftShoulder, 0.f, 80.f)
+        || !valid(stroke.rightShoulder, 0.f, 80.f) || !valid(stroke.opacity, .01f, 1.f))
+      return fail("The road width, shoulders, or opacity are outside the supported ranges.");
+
+    std::map<std::pair<int, int>, std::vector<Segment>> candidates;
+    std::size_t vertexCount = 0;
+    for (auto const& branch : stroke.branches)
+    {
+      vertexCount += branch.vertices.size();
+      if (branch.vertices.size() < 2 || vertexCount > maxVertices)
+        return fail("Each branch must contain at least two points. A stroke supports up to 1024 points.");
+      for (auto const& vertex : branch.vertices)
+        if (!valid(vertex.position.x, 0.f, TILESIZE * 64.f) || !valid(vertex.position.z, 0.f, TILESIZE * 64.f)
+            || !valid(vertex.position.y, -10000.f, 10000.f)
+            || (vertex.width != 0.f && !valid(vertex.width, .25f, 160.f)))
+          return fail("A road point or its width is outside the supported ranges.");
+      for (std::size_t i = 1; i < branch.vertices.size(); ++i)
+      {
+        Segment segment{branch.vertices[i - 1], branch.vertices[i]};
+        auto const a = horizontal(segment.start.position), b = horizontal(segment.end.position);
+        if (glm::length(b - a) < .01f)
+          continue;
+        if (segment.start.width == 0.f) segment.start.width = stroke.width;
+        if (segment.end.width == 0.f) segment.end.width = stroke.width;
+        float const pad = .5f * std::max(segment.start.width, segment.end.width)
+                        + std::max({stroke.leftShoulder, stroke.rightShoulder, TEXDETAILSIZE});
+        int const startX = static_cast<int>(std::floor((std::min(a.x, b.x) - pad) / CHUNKSIZE));
+        int const startZ = static_cast<int>(std::floor((std::min(a.y, b.y) - pad) / CHUNKSIZE));
+        int const endX = static_cast<int>(std::floor((std::max(a.x, b.x) + pad) / CHUNKSIZE));
+        int const endZ = static_cast<int>(std::floor((std::max(a.y, b.y) + pad) / CHUNKSIZE));
+        // Reject chunks whose centre cannot reach the padded segment.
+        for (int z = startZ; z <= endZ; ++z)
+          for (int x = startX; x <= endX; ++x)
+          {
+            glm::vec2 centre((x + .5f) * CHUNKSIZE, (z + .5f) * CHUNKSIZE);
+            if (glm::distance(centre, glm::mix(a, b, project(centre, a, b))) > pad + CHUNKSIZE * .708f)
+              continue;
+            candidates[{x, z}].push_back(segment);
+            if (candidates.size() > maxChunks)
+              return fail("The road covers too many chunks. Apply it in smaller sections.");
+          }
+      }
+    }
+    if (candidates.empty())
+      return fail("Draw a line containing at least two distinct terrain points.");
+
+    auto& world = *view.getWorld();
+    Result result;
+    std::vector<ChunkEdit> edits;
+    std::set<TileIndex> touched, conflicts;
+    bool const separateShoulder = surface && shoulder && *surface != *shoulder
+                                  && (stroke.leftShoulder > 0.f || stroke.rightShoulder > 0.f);
+    auto materialReady = [apply](scoped_blp_texture_reference const* material) {
+      if (!material)
+        return true;
+      if (apply)
+        material->get()->wait_until_loaded();
+      return !material->get()->loading_failed();
+    };
+    if (!materialReady(surface) || (separateShoulder && !materialReady(shoulder)))
+      return fail("A road material could not be loaded.");
+    std::map<TileIndex, std::map<std::uint32_t, texture_heightmapping_data>> tileSettings;
+    for (auto const& [coordinate, segments] : candidates)
+    {
+      auto const [cx, cz] = coordinate;
+      if (cx < 0 || cz < 0 || cx >= 1024 || cz >= 1024)
+        return fail("The footprint would extend outside the map.");
+      TileIndex const index(cx / 16, cz / 16);
+      auto* tile = world.mapIndex.getTile(index);
+      if (!tile || !tile->finishedLoading() || tile->loading_failed())
+        return fail("Load tile [" + std::to_string(index.x) + ',' + std::to_string(index.z) + "] before editing the road.");
+      auto* chunk = tile->getChunk(cx % 16, cz % 16);
+      if (!chunk)
+        return fail("A chunk under the road is unavailable.");
+      ChunkEdit item{index, chunk, {}, {}};
+      if (surface)
+      {
+        auto const holes = chunk->getHighResHoleMask();
+        for (int z = 0; z < 64; ++z)
+          for (int x = 0; x < 64; ++x)
+          {
+            if ((holes >> ((z / 8) * 8 + x / 8)) & 1)
+              continue;
+            auto mask = coverage({chunk->xbase + (x + .5f) * TEXDETAILSIZE,
+                                  chunk->zbase + (z + .5f) * TEXDETAILSIZE}, segments, stroke.leftShoulder, stroke.rightShoulder);
+            if (mask.footprint > 0.f)
+              item.texels.emplace_back(z * 64 + x, mask);
+          }
+        if (!item.texels.empty())
+        {
+          auto& textures = *chunk->texture_set;
+          int const surfaceLayer = textures.texture_id(*surface);
+          int const shoulderLayer = separateShoulder ? textures.texture_id(*shoulder) : 0;
+          auto const needed = static_cast<std::size_t>(surfaceLayer < 0) + (shoulderLayer < 0);
+          if (textures.num() + needed > MAX_TEXTURE_LAYERS)
+            return fail("Tile [" + std::to_string(index.x) + ',' + std::to_string(index.z)
+                      + "] contains a chunk without room for the selected road materials.");
+          auto differs = [&](scoped_blp_texture_reference const& texture, int layer,
+                             std::optional<texture_heightmapping_data> const& setting) {
+            if (!setting)
+              return false;
+            if (layer >= 0)
+              return textures.effectiveHeightMappingData(layer).uvScale != setting->uvScale;
+            auto const& key = texture->file_key();
+            if (!key.hasFileDataID())
+              return false;
+            auto it = tileSettings.find(index);
+            if (it == tileSettings.end())
+              it = tileSettings.emplace(index, tile->textureMaterialSettings()).first;
+            auto const material = it->second.find(key.fileDataID());
+            return material != it->second.end() && material->second.uvScale != setting->uvScale;
+          };
+          if (differs(*surface, surfaceLayer, stroke.surfaceSettings)
+              || (separateShoulder && differs(*shoulder, shoulderLayer, stroke.shoulderSettings)))
+            conflicts.insert(index);
+          if (textures.num() + needed == 1 && !needed)
+            item.texels.clear();
+        }
+      }
+      if (stroke.grade)
+      {
+        auto const* vertices = chunk->getHeightmap();
+        for (int i = 0; i < mapbufsize; ++i)
+        {
+          auto const& vertex = vertices[i];
+          auto const mask = coverage(horizontal(vertex), segments, stroke.leftShoulder, stroke.rightShoulder);
+          if (mask.grade <= 0.f)
+            continue;
+          float const next = std::lerp(vertex.y, mask.height, mask.grade * stroke.opacity);
+          float const delta = next - vertex.y;
+          if (std::abs(delta) <= 1e-4f)
+            continue;
+          result.maxRaise = std::max(result.maxRaise, delta);
+          result.maxCut = std::max(result.maxCut, -delta);
+          item.vertices.emplace_back(i, next);
+        }
+      }
+      if (!item.texels.empty() || !item.vertices.empty())
+      {
+        touched.insert(index);
+        edits.push_back(std::move(item));
+      }
+    }
+    for (auto const& index : touched)
+      result.tiles.push_back({static_cast<int>(index.x), static_cast<int>(index.z)});
+    for (auto const& index : conflicts)
+      result.scaleConflicts.push_back({static_cast<int>(index.x), static_cast<int>(index.z)});
+    result.ok = true;
+    result.changedChunks = edits.size();
+    if (!apply || edits.empty())
+      return result;
+
+    view.makeCurrent();
+    OpenGL::context::scoped_setter const glContext(::gl, view.context());
+    NOGGIT_ACTION_MGR->beginAction(&view, (surface ? eCHUNKS_TEXTURE : 0) | (stroke.grade ? eCHUNKS_TERRAIN : 0));
+    std::vector<MapChunk*> graded;
+    for (auto const& item : edits)
+    {
+      auto* chunk = item.chunk;
+      if (!item.texels.empty())
+      {
+        NOGGIT_CUR_ACTION->registerChunkTextureChange(chunk);
+        auto& textures = *chunk->texture_set;
+        int body = textures.texture_id(*surface);
+        if (body < 0) body = textures.addTexture(*surface, stroke.surfaceSettings);
+        int edge = body;
+        if (separateShoulder)
+        {
+          edge = textures.texture_id(*shoulder);
+          if (edge < 0) edge = textures.addTexture(*shoulder, stroke.shoulderSettings);
+        }
+        textures.create_temporary_alphamaps_if_needed();
+        if (auto& alpha = textures.getTempAlphamaps())
+          for (auto const& [index, mask] : item.texels)
+          {
+            float const weight = mask.footprint * stroke.opacity;
+            float const centre = std::min(mask.surface, mask.footprint) * stroke.opacity;
+            for (std::size_t i = 0; i < textures.num(); ++i)
+              (*alpha)[i][index] *= 1.f - weight;
+            (*alpha)[body][index] += centre * 255.f;
+            (*alpha)[edge][index] += (weight - centre) * 255.f;
+          }
+        textures.markDirty();
+      }
+      if (!item.vertices.empty())
+      {
+        NOGGIT_CUR_ACTION->registerChunkTerrainChange(chunk);
+        auto* vertices = chunk->getHeightmap();
+        for (auto const [index, height] : item.vertices)
+          vertices[index].y = height;
+        chunk->registerChunkUpdate(ChunkUpdateFlags::VERTEX);
+        graded.push_back(chunk);
+      }
+    }
+    for (auto* chunk : graded)
+      chunk->recalcNorms();
+    NOGGIT_ACTION_MGR->endAction();
+    result.changed = true;
+    return result;
+  }
+}

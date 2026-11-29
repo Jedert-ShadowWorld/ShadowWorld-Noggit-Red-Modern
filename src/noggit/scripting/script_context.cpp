@@ -7,6 +7,7 @@
 
 #include <noggit/MapView.h>
 #include <noggit/World.h>
+#include <QScopeGuard>
 
 #include <vector>
 namespace Noggit
@@ -75,7 +76,7 @@ namespace Noggit
         {
           execute_file(dir->path().string());
         }
-        catch (std::exception e)
+        catch (std::exception const& e)
         {
           ++error_count;
           std::string what = e.what();
@@ -173,11 +174,16 @@ namespace Noggit
     {
       auto mod = file_to_module(file);
       _file_stack.push_back(mod);
+      auto pop = qScopeGuard([this] { _file_stack.pop_back(); });
       sol::protected_function_result res = script_file(file);
+      if (!res.valid())
+      {
+        sol::error error = res;
+        throw error;
+      }
       _modules[mod] = res.get_type() == sol::type::table 
         ? res.get<sol::table>()
         : create_table();
-      _file_stack.pop_back();
     }
   } // namespace Scripting
 } // namespace Noggit

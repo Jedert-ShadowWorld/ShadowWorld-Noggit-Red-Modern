@@ -35,7 +35,7 @@ public:
   
   void ensure_deletable (AsyncObject*);
 
-  bool is_loading();
+  bool is_loading(bool include_queued = false);
 
   AsyncLoader(int numThreads);
   ~AsyncLoader();

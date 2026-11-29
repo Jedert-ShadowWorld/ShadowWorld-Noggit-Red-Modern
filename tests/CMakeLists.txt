@@ -16,15 +16,50 @@ foreach(name IN ITEMS
     load_failures uid_repair retail_liquid_lod retail_asset_loading blp_bgra
     retail_skin wmo_group_ids map_preview_quality retail_m2_animation
     retail_world_tables retail_map_texture retail_root_layout
-    retail_object_tables retail_object_transfer terrain_holes)
+    retail_object_tables retail_object_transfer terrain_holes modern_texture_metadata terrain_mask_weights
+    road_stroke_geometry retail_terrain_patch mapping_masks mapping_batch_edit
+    mapping_mask_painter mapping_height_audit)
   noggit_test(${name} ${name}.cpp)
 endforeach()
 noggit_test(uid_geometry uid_geometry.cpp "${NOGGIT_SOURCE}/noggit/formats/adt/UidRepairGeometry.cpp")
 noggit_test(terrain_lod_updater terrain_lod_updater.cpp
   "${NOGGIT_SOURCE}/noggit/formats/adt/TerrainLodUpdater.cpp")
+noggit_test(retail_map_lights retail_map_lights.cpp
+  "${NOGGIT_SOURCE}/noggit/formats/wdt/RetailMapLights.cpp")
 
 find_package(Qt5 QUIET COMPONENTS Core Widgets)
 if(Qt5_FOUND)
+  find_package(Lua 5.4 QUIET)
+  if(LUA_FOUND)
+    noggit_test(mapping_brush_script mapping_brush_script.cpp
+      "${NOGGIT_SOURCE}/noggit/mapping/MappingBrushScript.cpp")
+    target_include_directories(mapping_brush_script PRIVATE "${LUA_INCLUDE_DIR}")
+    target_link_libraries(mapping_brush_script PRIVATE Qt5::Core ${LUA_LIBRARIES})
+    set_tests_properties(mapping_brush_script PROPERTIES TIMEOUT 5)
+  endif()
+  find_package(Qt5Network QUIET CONFIG)
+  find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+  if(TARGET Qt5::Network AND Python3_Interpreter_FOUND)
+    qt5_add_resources(mapping_resources "${CMAKE_CURRENT_LIST_DIR}/../resources/mapping-browser.qrc")
+    add_executable(mapping_endpoint_fixture mapping_endpoint_fixture.cpp ${mapping_resources}
+      "${NOGGIT_SOURCE}/noggit/mapping/MappingBrowser.cpp"
+      "${NOGGIT_SOURCE}/noggit/mapping/MappingEndpoint.cpp")
+    target_include_directories(mapping_endpoint_fixture PRIVATE "${NOGGIT_SOURCE}")
+    target_link_libraries(mapping_endpoint_fixture PRIVATE Qt5::Core Qt5::Gui Qt5::Network)
+    add_test(NAME mapping_endpoint COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_LIST_DIR}/mapping_endpoint.py" "$<TARGET_FILE:mapping_endpoint_fixture>")
+    add_test(NAME mapping_protocol COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover
+      -s "${CMAKE_CURRENT_LIST_DIR}/../tools/mapping-mcp" -p test_server.py)
+    set_tests_properties(mapping_endpoint mapping_protocol PROPERTIES TIMEOUT 30)
+  endif()
+  noggit_test(listfile_update listfile_update.cpp)
+  target_compile_definitions(listfile_update PRIVATE NOMINMAX)
+  target_link_libraries(listfile_update PRIVATE Qt5::Core)
+  noggit_test(retail_map_light_file retail_map_light_file.cpp
+    "${NOGGIT_SOURCE}/noggit/client_data/RetailMapLightFile.cpp"
+    "${NOGGIT_SOURCE}/noggit/formats/wdt/RetailMapLights.cpp")
+  target_include_directories(retail_map_light_file BEFORE PRIVATE "${CMAKE_CURRENT_LIST_DIR}/stubs/map_lighting")
+  target_link_libraries(retail_map_light_file PRIVATE Qt5::Core)
   function(noggit_gl_test name)
     noggit_test(${name} ${name}.cpp ${ARGN})
     target_link_libraries(${name} PRIVATE Qt5::Widgets)
@@ -60,8 +95,13 @@ if(Qt5_FOUND)
   target_link_libraries(uid_repair_review PRIVATE Qt5::Widgets)
   set_tests_properties(uid_repair_review PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   noggit_test(derived_map_state derived_map_state.cpp
-    "${NOGGIT_SOURCE}/noggit/DerivedMapState.cpp" "${NOGGIT_SOURCE}/noggit/TileIndex.cpp")
+    "${NOGGIT_SOURCE}/noggit/DerivedMapState.cpp" "${NOGGIT_SOURCE}/noggit/TileIndex.cpp"
+    "${NOGGIT_SOURCE}/noggit/Log.cpp")
   target_link_libraries(derived_map_state PRIVATE Qt5::Core)
+  noggit_test(split_adt_save split_adt_save.cpp
+    "${NOGGIT_SOURCE}/noggit/formats/adt/SplitAdtSaveTransaction.cpp")
+  target_link_libraries(split_adt_save PRIVATE Qt5::Core)
+  target_compile_definitions(split_adt_save PRIVATE NOMINMAX)
 else()
   message(STATUS "Qt5 Core/Widgets SDK not found: Qt and OpenGL regressions are unavailable.")
 endif()
@@ -97,6 +137,65 @@ if(WIN32)
   noggit_method_test(tile_removal tile-removal
     "${NOGGIT_SOURCE}/noggit/world_tile_update_queue.cpp" "${NOGGIT_SOURCE}/noggit/world_model_instances_storage.cpp")
   if(Qt5_FOUND)
+    noggit_method_test(startup_project_selection startup-project
+      "${NOGGIT_SOURCE}/noggit/ui/windows/projectSelection/NoggitProjectSelectionWindow.cpp")
+    target_link_libraries(startup_project_selection PRIVATE Qt5::Core)
+    set(casc_preload_fixture "${CMAKE_CURRENT_BINARY_DIR}/casc-preload-regression.cpp")
+    add_custom_command(OUTPUT "${casc_preload_fixture}"
+      COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass -File
+        "${CMAKE_CURRENT_LIST_DIR}/../tools/prepare-casc-preload-regression.ps1"
+        -OutputPath "${casc_preload_fixture}"
+      DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../tools/prepare-casc-preload-regression.ps1"
+        "${CMAKE_CURRENT_LIST_DIR}/casc-preload-regression.inc"
+        "${NOGGIT_SOURCE}/external/blizzard-archive-library/src/CASCArchive.cpp"
+      VERBATIM)
+    target_sources(startup_project_selection PRIVATE "${casc_preload_fixture}")
+    noggit_method_test(viewport_repaint viewport-repaint
+      "${NOGGIT_SOURCE}/noggit/MapView.cpp")
+    target_link_libraries(viewport_repaint PRIVATE Qt5::Widgets)
+    set_tests_properties(viewport_repaint PROPERTIES SKIP_RETURN_CODE 77)
+    noggit_method_test(retail_lighting_ui lighting-ui
+      "${NOGGIT_SOURCE}/noggit/mapping/MappingLights.cpp"
+      "${NOGGIT_SOURCE}/noggit/ui/tools/LightEditor/LightEditor.cpp"
+      "${NOGGIT_SOURCE}/noggit/ui/tools/LightEditor/LightingSources.cpp"
+      "${NOGGIT_SOURCE}/noggit/ui/tools/LightEditor/MapLightEditor.cpp"
+      "${NOGGIT_SOURCE}/noggit/ui/tools/LightEditor/LightPlacement.cpp"
+      "${NOGGIT_SOURCE}/noggit/ui/tools/LightEditor/TerrainLightInspector.cpp")
+    target_sources(retail_lighting_ui PRIVATE
+      "${NOGGIT_SOURCE}/noggit/BoolToggleProperty.hpp" "${NOGGIT_SOURCE}/noggit/TileIndex.cpp")
+    set_target_properties(retail_lighting_ui PROPERTIES AUTOMOC ON)
+    target_link_libraries(retail_lighting_ui PRIVATE Qt5::Widgets)
+    set_tests_properties(retail_lighting_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    noggit_method_test(texture_identity texture-identity
+      "${NOGGIT_SOURCE}/noggit/MapTile.cpp"
+      "${NOGGIT_SOURCE}/noggit/scoped_blp_texture_reference.cpp"
+      "${NOGGIT_SOURCE}/noggit/AsyncObjectMultimap.hpp")
+    target_sources(texture_identity PRIVATE "${NOGGIT_SOURCE}/external/blizzard-archive-library/src/Listfile.cpp")
+    target_include_directories(texture_identity BEFORE PRIVATE
+      "${CMAKE_CURRENT_LIST_DIR}/stubs/texture_identity"
+      "${NOGGIT_SOURCE}/external/blizzard-archive-library/include")
+    target_link_libraries(texture_identity PRIVATE Qt5::Core)
+    add_subdirectory("${NOGGIT_SOURCE}/external/barebones-dbc-core" barebones-dbc-core)
+    noggit_method_test(retail_light_hotfix light-hotfix
+      "${NOGGIT_SOURCE}/noggit/client_data/ModernMapDB2Writer.cpp")
+    target_link_libraries(retail_light_hotfix PRIVATE Qt5::Core barebones-dbc-core)
+    noggit_test(retail_light_sql retail_light_sql.cpp
+      "${NOGGIT_SOURCE}/noggit/client_data/RetailLightingHotfixSql.cpp")
+    target_link_libraries(retail_light_sql PRIVATE Qt5::Core barebones-dbc-core)
+    noggit_method_test(retail_sky_bridge retail-sky
+      "${NOGGIT_SOURCE}/noggit/client_data/ShadowlandsSkyDB2Bridge.cpp")
+    target_include_directories(retail_sky_bridge PRIVATE "${NOGGIT_SOURCE}/external/blizzard-database-library/include")
+    target_link_libraries(retail_sky_bridge PRIVATE Qt5::Core)
+    noggit_method_test(sky_render sky-render
+      "${NOGGIT_SOURCE}/noggit/Sky.cpp" "${NOGGIT_SOURCE}/noggit/rendering/ModelRender.cpp")
+    target_sources(sky_render PRIVATE
+      "${NOGGIT_SOURCE}/math/ray.cpp"
+      "${NOGGIT_SOURCE}/math/trig.cpp"
+      "${NOGGIT_SOURCE}/opengl/shader.cpp" "${NOGGIT_SOURCE}/opengl/context.cpp"
+      "${NOGGIT_SOURCE}/opengl/texture.cpp" "${NOGGIT_SOURCE}/noggit/Log.cpp"
+      "${NOGGIT_SOURCE}/noggit/Misc.cpp" "${NOGGIT_SOURCE}/math/bounding_box.cpp")
+    target_link_libraries(sky_render PRIVATE Qt5::Widgets opengl32)
+    set_tests_properties(sky_render PROPERTIES SKIP_RETURN_CODE 77)
     noggit_method_test(terrain_export_lifecycle terrain-export
       "${NOGGIT_SOURCE}/noggit/tools/MinimapTool.cpp" "${NOGGIT_SOURCE}/noggit/MapView.cpp")
     target_link_libraries(terrain_export_lifecycle PRIVATE Qt5::Widgets)
@@ -118,5 +217,5 @@ if(WIN32)
       "${NOGGIT_SOURCE}/noggit/formats/adt/ShadowlandsADTCodec.cpp"
       "${CMAKE_CURRENT_LIST_DIR}/obj1-regression-main.inc"
     VERBATIM)
-  noggit_test(retail_obj1_writer "${output}")
+  noggit_test(retail_obj1_writer "${output}" "${NOGGIT_SOURCE}/noggit/formats/adt/UidRepairGeometry.cpp")
 endif()

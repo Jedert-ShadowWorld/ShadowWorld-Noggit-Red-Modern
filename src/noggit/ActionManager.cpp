@@ -46,6 +46,16 @@ unsigned ActionManager::limit() const
   return _limit;
 }
 
+std::size_t ActionManager::undoDepth() const
+{
+  return _action_stack.size() - _undo_index;
+}
+
+std::size_t ActionManager::redoDepth() const
+{
+  return _undo_index;
+}
+
 void ActionManager::purge()
 {
   for (auto& action : _action_stack)
@@ -55,6 +65,38 @@ void ActionManager::purge()
   _action_stack.clear();
   _undo_index = 0;
   emit purged();
+}
+
+void ActionManager::forgetReloadedTerrain(std::unordered_set<MapChunk*> const& chunks,
+                                          std::unordered_set<MapTile*> const& tiles)
+{
+  auto remainingApplied = _action_stack.size() - _undo_index;
+  auto remainingUndone = _undo_index;
+  bool removed = false;
+  for (auto it = _action_stack.begin(); it != _action_stack.end();)
+  {
+    bool const wasUndone = remainingApplied == 0;
+    if (!wasUndone)
+      --remainingApplied;
+    auto* action = *it;
+    if (action->referencesReloadedTerrain(chunks, tiles))
+    {
+      if (wasUndone)
+        --remainingUndone;
+      delete action;
+      it = _action_stack.erase(it);
+      removed = true;
+    }
+    else
+      ++it;
+  }
+  if (!removed)
+    return;
+  _undo_index = remainingUndone;
+  emit purged();
+  for (auto* action : _action_stack)
+    emit addedAction(action);
+  emit currentActionChanged(_undo_index);
 }
 
 Action* ActionManager::beginAction(MapView* map_view

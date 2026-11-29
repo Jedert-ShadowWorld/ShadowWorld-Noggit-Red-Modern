@@ -345,34 +345,7 @@ LightViewEditor::LightViewEditor(MapView* Map, SkyParam* Sky, SkyColorNames eSky
 
 	connect(Preview, SIGNAL(CreateValue(int)), this, SLOT(CreateValue(int)));
 
-	connect(Arrow, &LightViewArrow::ChangeTime, this, [=](int Index, int Time)
-		{
-			if (Index > 0 && Index <= _Sky->colorRows[_eSkyColorIndex].size() - 1)
-			{
-				if (Time < _Sky->colorRows[_eSkyColorIndex][Index - 1].time)
-				{
-					Arrow->CurrentHover--;
-					Arrow->CurrentSelected--;
-				}
-			}
-
-			if (Index >= 0 && Index < _Sky->colorRows[_eSkyColorIndex].size() - 1)
-			{
-				if (Time > _Sky->colorRows[_eSkyColorIndex][Index + 1].time)
-				{
-					Arrow->CurrentHover++;
-					Arrow->CurrentSelected++;
-				}
-			}
-
-			_Sky->colorRows[_eSkyColorIndex][Index].time = Time;
-
-			LightViewWidget::SortSkyColorVector(_Sky->colorRows[_eSkyColorIndex]);
-			UpdateSkyColorRowsValue();
-		});
-
-	connect(Arrow, &LightViewArrow::ReleaseArrow, this, [=]()
-		{ LightViewWidget::SortSkyColorVector(_Sky->colorRows[_eSkyColorIndex]); });
+	connect(Arrow, &LightViewArrow::ChangeTime, this, &LightViewEditor::ChangeKeyTime);
 
 	connect(Arrow, SIGNAL(SelectValue(int)), this, SLOT(UpdateWidgetEdition(int)));
 	connect(Arrow, SIGNAL(DeleteValue(int)), this, SLOT(DeleteValue(int)));
@@ -409,25 +382,13 @@ LightViewEditor::LightViewEditor(MapView* Map, SkyParam* Sky, SkyColorNames eSky
 		TimeSelectorMin->setMinimum(0);
 		TimeSelectorMin->setMaximum(59);
 
-		connect(TimeSelectorHour, &QSpinBox::textChanged, [=](QString)
-			{
-				if (!ValidCurrentIndex())
-					return;
-
-				int Time = ((TimeSelectorHour->value() * 60) + TimeSelectorMin->value()) * MAX_TIME_VALUE / (23 * 60 + 59);
-				_Sky->colorRows[_eSkyColorIndex][CurrentIndex].time = Time;
-				UpdateSkyColorRowsValue();
-			});
-
-		connect(TimeSelectorMin, &QSpinBox::textChanged, [=](QString)
-			{
-				if (!ValidCurrentIndex())
-					return;
-
-				int Time = ((TimeSelectorHour->value() * 60) + TimeSelectorMin->value()) * MAX_TIME_VALUE / (23 * 60 + 59);
-				_Sky->colorRows[_eSkyColorIndex][CurrentIndex].time = Time;
-				UpdateSkyColorRowsValue();
-			});
+		auto changeTime = [this] {
+			int minute = TimeSelectorHour->value() * 60 + TimeSelectorMin->value();
+			if (ValidCurrentIndex() && _Sky->colorRows[_eSkyColorIndex][CurrentIndex].time / 2 != minute)
+				ChangeKeyTime(CurrentIndex, minute * 2);
+		};
+		connect(TimeSelectorHour, &QSpinBox::editingFinished, this, changeTime);
+		connect(TimeSelectorMin, &QSpinBox::editingFinished, this, changeTime);
 
 		TimeSelectorHour->setEnabled(false);
 		TimeSelectorMin->setEnabled(false);
@@ -579,91 +540,49 @@ void LightViewEditor::UpdateWidgetEdition(int Index)
 	ColorBlocker.unblock();
 }
 
-void LightViewEditor::CreateValue(int Time)
+void LightViewEditor::ChangeKeyTime(int index, int time)
 {
-	if (_Sky->colorRows[_eSkyColorIndex].size() == 16)
-		return;
-
-	SkyColor NewValue(Time, 0);
-	_Sky->colorRows[_eSkyColorIndex].push_back(NewValue);
-	LightViewWidget::SortSkyColorVector(_Sky->colorRows[_eSkyColorIndex]);
-
-	for (int i = 0; i < _Sky->colorRows[_eSkyColorIndex].size(); ++i)
+	auto& keys = _Sky->colorRows[_eSkyColorIndex];
+	if (index < 0 || static_cast<std::size_t>(index) >= keys.size()) return;
+	time = std::clamp(time, 0, DAY_DURATION - 1);
+	auto findTime = [time](SkyColor const& key) { return key.time == time; };
+	if (std::any_of(keys.begin(), keys.end(), findTime))
 	{
-		if (_Sky->colorRows[_eSkyColorIndex][i].time == Time)
-		{
-			auto Vec = _Sky->colorRows[_eSkyColorIndex];
-
-			if (Vec.size() == 1)
-			{
-				Vec[i].color = glm::vec3(.2f, .2f, .2f);
-				UpdateSkyColorRowsValue();
-				return;
-			}
-
-			if (Vec.size() == 2)
-			{
-				glm::vec3 Color = Vec[0].color * 255.f;
-
-				if (i == 0)
-					Color = Vec[i + 1].color * 255.f;
-
-				Vec[i].color = Color;
-				UpdateSkyColorRowsValue();
-				return;
-			}
-
-			QColor Color;
-			if (i == 0)
-			{
-				glm::vec3 Vec3A = Vec[Vec.size() - 1].color * 255.f;
-				glm::vec3 Vec3B = Vec[i + 1].color * 255.f;
-
-				QColor ColorA(Vec3A.r, Vec3A.g, Vec3A.b);
-				QColor ColorB(Vec3B.r, Vec3B.g, Vec3B.b);
-
-				int OffsetTime = abs(Vec[Vec.size() - 1].time - MAX_TIME_VALUE);
-				int TimeRef = Vec[i + 1].time + OffsetTime;
-
-				float t = float(Time + OffsetTime) / float(TimeRef);
-				Color = LightViewWidget::InterpolateColor(ColorA, ColorB, t);
-			}
-			else if (i == _Sky->colorRows[_eSkyColorIndex].size() - 1)
-			{
-				glm::vec3 Vec3A = Vec[i - 1].color * 255.f;
-				glm::vec3 Vec3B = Vec[0].color * 255.f;
-
-				QColor ColorA(Vec3A.r, Vec3A.g, Vec3A.b);
-				QColor ColorB(Vec3B.r, Vec3B.g, Vec3B.b);
-
-				int OffsetTime = abs(Vec[i - 1].time - MAX_TIME_VALUE);
-				int TimeRef = Vec[0].time + OffsetTime;
-
-				float t = float(Time - Vec[i - 1].time) / float(TimeRef);
-				Color = LightViewWidget::InterpolateColor(ColorA, ColorB, t);
-			}
-			else
-			{
-				glm::vec3 Vec3A = Vec[i - 1].color * 255.f;
-				glm::vec3 Vec3B = Vec[i + 1].color * 255.f;
-
-				QColor ColorA(Vec3A.r, Vec3A.g, Vec3A.b);
-				QColor ColorB(Vec3B.r, Vec3B.g, Vec3B.b);
-
-				int OffsetTime = Vec[i - 1].time;
-				int TimeRef = Vec[i + 1].time - OffsetTime;
-
-				float t = float(Time - OffsetTime) / float(TimeRef);
-				Color = LightViewWidget::InterpolateColor(ColorA, ColorB, t);
-			}
-
-			_Sky->colorRows[_eSkyColorIndex][i].color = glm::vec3(Color.redF(), Color.greenF(), Color.blueF());
-			Arrow->CurrentSelected = i;
-			CurrentIndex = i;
-			UpdateSkyColorRowsValue();
-			return;
-		}
+		UpdateWidgetEdition(index);
+		return;
 	}
+	keys[index].time = time;
+	LightViewWidget::SortSkyColorVector(keys);
+	CurrentIndex = static_cast<int>(std::find_if(keys.begin(), keys.end(), findTime) - keys.begin());
+	Arrow->CurrentHover = CurrentIndex;
+	Arrow->CurrentSelected = CurrentIndex;
+	UpdateSkyColorRowsValue();
+}
+
+void LightViewEditor::CreateValue(int time)
+{
+	auto& keys = _Sky->colorRows[_eSkyColorIndex];
+	if (keys.size() >= 16) return;
+	time = std::clamp(time, 0, DAY_DURATION - 1);
+	auto next = std::lower_bound(keys.begin(), keys.end(), time,
+		[](SkyColor const& key, int target) { return key.time < target; });
+	if (next != keys.end() && next->time == time) return;
+
+	SkyColor key(time, 0);
+	key.color = glm::vec3(.2f);
+	if (keys.size() == 1) key.color = keys.front().color;
+	else if (!keys.empty())
+	{
+		auto const& left = next == keys.begin() ? keys.back() : *std::prev(next);
+		auto const& right = next == keys.end() ? keys.front() : *next;
+		int end = right.time > left.time ? right.time : right.time + DAY_DURATION;
+		int at = time >= left.time ? time : time + DAY_DURATION;
+		key.color = glm::mix(left.color, right.color, float(at - left.time) / float(end - left.time));
+	}
+	CurrentIndex = static_cast<int>(next - keys.begin());
+	keys.insert(next, key);
+	Arrow->CurrentSelected = CurrentIndex;
+	UpdateSkyColorRowsValue();
 }
 
 void LightViewEditor::DeleteValue(int Index)

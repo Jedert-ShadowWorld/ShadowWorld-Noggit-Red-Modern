@@ -36,8 +36,8 @@ namespace Noggit
         std::vector<MapTile*> tiles(references.begin(), references.end());
         for (auto* tile : tiles)
         {
-          tile->remove_model(instance);
-          tile->changed = true;
+          if (tile->remove_model(instance))
+            world->mapIndex.markObjectTileChanged(*tile, instance->uid);
         }
         return;
       }

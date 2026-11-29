@@ -29,17 +29,31 @@ namespace Noggit::Formats::ADT::RetailObjectTransfer
     std::optional<Bytes> definition; // one opaque 32-byte MDLD record
     std::vector<std::uint16_t> sets; // doodad set values, not MWDR indices
     std::uint8_t levels = 1;
+
+    bool operator==(Instance const&) const = default;
   };
 
   // Source OBJ0/OBJ1 metadata of a WMO placement. MWDR/MWDS selectors are
   // rebuilt for each destination file from the stored set values.
-  struct WmoSource
+  struct PlacementSource
   {
     Instance primary;
     std::optional<Instance> lod;
     bool lodKnown = false;
+
+    bool operator==(PlacementSource const&) const = default;
   };
-  using WmoSources = std::map<std::uint32_t, WmoSource>;
+  using WmoSource = PlacementSource;
+  using WmoSources = std::map<std::uint32_t, PlacementSource>;
+  using ModelSources = std::map<std::uint32_t, PlacementSource>;
+
+  struct SaveResult
+  {
+    WmoSources wmos;
+    ModelSources models;
+    std::vector<std::string> warnings;
+    std::vector<std::string> texture_warnings;
+  };
 
   struct WmoState
   {
@@ -109,24 +123,29 @@ namespace Noggit::Formats::ADT::RetailObjectTransfer
     return result;
   }
 
-  inline WmoSources readWmoSources(Bytes const& primary, std::optional<Bytes> const& lod, bool lodKnown = true)
+  inline WmoSources readWmoSources(Bytes const& primary, std::optional<Bytes> const& lod,
+                                   bool lodKnown = true, ModelSources* models = nullptr)
   {
     WmoSources result;
     for (auto const& [offset, data] : read(primary, false))
-      if (data.wmo)
+      if (data.wmo || models)
       {
-        auto [it, added] = result.emplace(word(data.record, 4), WmoSource{data, {}, lodKnown});
-        if (!added) throw std::runtime_error("Ambiguous Retail WMO UID in primary metadata");
+        auto& target = data.wmo ? result : *models;
+        if (!target.emplace(word(data.record, 4), PlacementSource{data, {}, lodKnown}).second)
+          throw std::runtime_error("Ambiguous Retail placement UID in primary metadata");
       }
     if (lod)
       for (auto const& [offset, data] : read(*lod, true))
-        if (data.wmo)
-          if (auto it = result.find(word(data.record, 4)); it != result.end())
+        if (data.wmo || models)
+        {
+          auto& target = data.wmo ? result : *models;
+          if (auto it = target.find(word(data.record, 4)); it != target.end())
           {
             if (word(it->second.primary.record, 0) != word(data.record, 0) || it->second.lod)
-              throw std::runtime_error("Ambiguous Retail WMO LOD metadata");
+              throw std::runtime_error("Ambiguous Retail placement LOD metadata");
             it->second.lod = data;
           }
+        }
     return result;
   }
 
@@ -185,7 +204,8 @@ namespace Noggit::Formats::ADT::RetailObjectTransfer
     });
   }
 
-  inline Bytes write(Bytes const& original, std::vector<Row> rows, bool lod)
+  inline Bytes write(Bytes const& original, std::vector<Row> rows, bool lod, bool preserveLodModels = false,
+                     bool preserveLodWmos = false)
   {
     auto const table = chunks(original);
     std::vector<Row> models, wmos;
@@ -196,13 +216,26 @@ namespace Noggit::Formats::ADT::RetailObjectTransfer
         throw std::runtime_error("Invalid Retail transfer record");
       (row.data.wmo ? wmos : models).push_back(std::move(row));
     }
-    if (lod) { order(models); order(wmos); }
+    if (lod)
+    {
+      if (!preserveLodModels) order(models);
+      order(wmos);
+    }
     std::map<std::string, Bytes> replacements;
     std::map<std::vector<std::uint16_t>, std::uint16_t> selectors;
     std::map<Bytes, std::uint32_t> definitions;
     Bytes ranges, sets, definitionBytes, groupBytes(48);
     for (bool wmo : {false, true})
     {
+      if (lod && (wmo ? preserveLodWmos : preserveLodModels))
+      {
+        auto const base = wmo ? 24u : 0u;
+        if (auto const groups = table.find("DFLM"); groups != table.end())
+          std::copy_n(original.begin() + groups->second.offset + base, 24, groupBytes.begin() + base);
+        else
+          store(groupBytes, base + 12, static_cast<std::uint32_t>(wmo ? count(table, "DMLM", 40) : count(table, "DDLM", 36)));
+        continue;
+      }
       auto& entries = wmo ? wmos : models;
       bool hasByte = table.count(wmo ? "BMLM" : "BDLM") != 0;
       bool hasLod = !wmo && lod && table.count("LDLM");
@@ -276,7 +309,7 @@ namespace Noggit::Formats::ADT::RetailObjectTransfer
       }
     }
     if (lod) replacements["DFLM"] = std::move(groupBytes);
-    if (!ranges.empty() || table.count("RDWM") || table.count("SDWM"))
+    if (!preserveLodWmos && (!ranges.empty() || table.count("RDWM") || table.count("SDWM")))
     { replacements["RDWM"] = std::move(ranges); replacements["SDWM"] = std::move(sets); }
     Bytes result;
     auto append = [&](std::string const& tag, Bytes const& data)
@@ -316,7 +349,7 @@ namespace Noggit::Formats::ADT::RetailObjectTransfer
   }
 
   inline Bytes writePrimary(Bytes const& original, Bytes const& updated, WmoSources const& sources,
-                            bool destinationHasLod = true)
+                            bool destinationHasLod = true, ModelSources const* models = nullptr)
   {
     auto const prior = read(original, false);
     auto const next = chunks(updated);
@@ -339,22 +372,24 @@ namespace Noggit::Formats::ADT::RetailObjectTransfer
         auto const local = identities.find({wmo, (std::uint64_t(id) << 32) | uid});
         Instance data;
         if (local != identities.end()) data = local->second;
-        auto const source = wmo ? sources.find(uid) : sources.end();
-        if (source != sources.end())
+        auto const* provenance = wmo ? &sources : models;
+        auto const source = provenance ? provenance->find(uid) : WmoSources::const_iterator{};
+        bool const hasSource = provenance && source != provenance->end();
+        if (hasSource)
         {
-          if (source->second.primary.record.size() != 64 || !source->second.primary.wmo
+          if (source->second.primary.record.size() != stride || source->second.primary.wmo != wmo
               || word(source->second.primary.record, 0) != id)
-            throw std::runtime_error("Retail WMO source metadata belongs to a different asset");
+            throw std::runtime_error("Retail placement source metadata belongs to a different asset");
           if (local == identities.end()) data = source->second.primary;
           if (local == identities.end() && !source->second.lodKnown)
-            throw std::runtime_error("Retail WMO source LOD could not be read; reload its source tile before copying or moving it");
+            throw std::runtime_error("Retail placement source LOD could not be read; reload its source tile before copying or moving it");
           if (local == identities.end() && source->second.lod && !destinationHasLod)
-            throw std::runtime_error("Retail WMO transfer requires a destination OBJ1 template to preserve its source LOD metadata");
+            throw std::runtime_error("Retail placement transfer requires a destination OBJ1 to preserve its source LOD metadata");
           data.sets = source->second.primary.sets;
         }
         data.wmo = wmo;
         data.record.assign(updated.begin() + at, updated.begin() + at + stride);
-        if (wmo && (word(data.record, 56) & 0x80) && source == sources.end())
+        if (wmo && (word(data.record, 56) & 0x80) && !hasSource)
           throw std::runtime_error("Retail WMO multiset placement has no semantic source metadata");
         if (wmo && !(word(data.record, 56) & 0x80)) data.sets.clear();
         rows.push_back({std::move(data), {}});

@@ -4,6 +4,8 @@
 #include <noggit/Log.h>
 #include <noggit/MapChunk.h>
 #include <noggit/MapTile.h>
+#include <noggit/formats/adt/TextureAlpha.hpp>
+#include <noggit/formats/adt/ShadowlandsADTCodec.hpp>
 #include <noggit/MapHeaders.h>
 #include <noggit/TextureManager.h>
 #include <noggit/texture_set.hpp>
@@ -30,14 +32,6 @@ namespace
          | (static_cast<std::uint32_t>(b) << 16)
          | (static_cast<std::uint32_t>(c) << 8)
          | static_cast<std::uint32_t>(d);
-  }
-
-  std::string split_adt_path(std::string const& root_path, std::string const& suffix)
-  {
-    auto const extension = root_path.rfind(".adt");
-    if (extension == std::string::npos)
-      return root_path + suffix;
-    return root_path.substr(0, extension) + suffix + ".adt";
   }
 
   struct ModernHeightDiagnostic
@@ -268,8 +262,10 @@ namespace
 
   struct ModernTexChunk
   {
+    std::size_t source_layer_count = 0;
     std::vector<ModernTextureLayer> layers;
     std::vector<std::uint8_t> mcal;
+    std::vector<std::uint8_t> shadow;
   };
 
   struct ModernTextureParameters
@@ -293,96 +289,36 @@ namespace
                            std::size_t layer_index,
                            std::vector<std::uint8_t>& output)
   {
-    output.clear();
-    output.reserve(64 * 64);
-
-    if (!(layer.flags & FLAG_USE_ALPHA))
-      return false;
-    if (layer.alpha_offset >= tex_chunk.mcal.size())
+    if (!(layer.flags & FLAG_USE_ALPHA) || layer.alpha_offset >= tex_chunk.mcal.size())
       return false;
 
-    auto const* input = tex_chunk.mcal.data() + layer.alpha_offset;
-    auto const* end = tex_chunk.mcal.data() + tex_chunk.mcal.size();
-
-    if (layer.flags & FLAG_ALPHA_COMPRESSED)
-    {
-      while (output.size() < 4096 && input < end)
-      {
-        std::uint8_t const control = *input++;
-        std::size_t const count = control & 0x7F;
-        bool const fill = (control & 0x80) != 0;
-        if (!count)
-          continue;
-
-        auto const remaining = 4096 - output.size();
-        auto const copy_count = std::min<std::size_t>(count, remaining);
-
-        if (fill)
-        {
-          if (input >= end)
-            return false;
-          std::uint8_t const value = *input++;
-          output.insert(output.end(), copy_count, value);
-        }
-        else
-        {
-          if (static_cast<std::size_t>(end - input) < count)
-            return false;
-          output.insert(output.end(), input, input + copy_count);
-          input += count;
-        }
-      }
-      return output.size() == 4096;
-    }
-
-    std::size_t stored_size = static_cast<std::size_t>(end - input);
+    std::size_t stored_size = tex_chunk.mcal.size() - layer.alpha_offset;
     for (std::size_t next_index = layer_index + 1;
          next_index < tex_chunk.layers.size(); ++next_index)
     {
       auto const& next_layer = tex_chunk.layers[next_index];
       if (!(next_layer.flags & FLAG_USE_ALPHA))
         continue;
-      if (next_layer.alpha_offset > layer.alpha_offset
-          && next_layer.alpha_offset <= tex_chunk.mcal.size())
-      {
-        stored_size = next_layer.alpha_offset - layer.alpha_offset;
-        break;
-      }
+      if (next_layer.alpha_offset <= layer.alpha_offset || next_layer.alpha_offset > tex_chunk.mcal.size())
+        return false;
+      stored_size = next_layer.alpha_offset - layer.alpha_offset;
+      break;
     }
 
-    if (stored_size >= 4096)
-    {
-      output.assign(input, input + 4096);
-      return true;
-    }
-
-    if (stored_size >= 2048)
-    {
-      output.resize(4096);
-      for (std::size_t byte_index = 0; byte_index < 2048; ++byte_index)
-      {
-        std::uint8_t const packed = input[byte_index];
-        std::uint8_t const low = packed & 0x0F;
-        std::uint8_t const high = packed >> 4;
-        output[byte_index * 2] = low | (low << 4);
-        output[byte_index * 2 + 1] = high | (high << 4);
-      }
-      return true;
-    }
-
-    return false;
+    using namespace Noggit::Formats::ADT;
+    TextureAlpha decoded;
+    if (!decodeTextureAlpha(std::span(tex_chunk.mcal).subspan(layer.alpha_offset, stored_size),
+                            (layer.flags & FLAG_ALPHA_COMPRESSED) != 0, decoded))
+      return false;
+    output.assign(decoded.begin(), decoded.end());
+    return true;
   }
 
-  ModernTex0Data inspect_modern_tex0(std::string const& root_path, int tile_x, int tile_z)
+  ModernTex0Data inspect_modern_tex0(std::vector<std::uint8_t> const& bytes, int tile_x, int tile_z, bool retail)
   {
     ModernTex0Data result;
-    auto const tex_path = split_adt_path(root_path, "_tex0");
-    BlizzardArchive::Listfile::FileKey key(tex_path);
-    BlizzardArchive::ClientFile tex_file(
-      key, Noggit::Application::NoggitApplication::instance()->clientData());
-
-    auto const* data = tex_file.getBuffer();
-    auto const file_size = tex_file.getSize();
+    auto const* data = reinterpret_cast<char const*>(bytes.data());
+    auto const file_size = bytes.size();
     std::size_t pos = 0;
     result.chunks.reserve(256);
 
@@ -443,6 +379,7 @@ namespace
               throw std::runtime_error("Shadowlands TEX0 MCLY has an invalid size.");
 
             auto const entry_count = sub_size / 16;
+            tex_chunk.source_layer_count = entry_count;
             auto const load_count = std::min<std::size_t>(entry_count, MAX_TEXTURE_LAYERS);
             tex_chunk.layers.reserve(load_count);
 
@@ -456,6 +393,13 @@ namespace
               std::memcpy(&layer.effect_id, data + entry + 12, 4);
               tex_chunk.layers.push_back(layer);
             }
+          }
+          else if (retail && sub_magic == on_disk_fourcc('M','C','S','H'))
+          {
+            if (sub_size != 512 || !tex_chunk.shadow.empty())
+              throw std::runtime_error("Retail TEX0 MCNK has an invalid or duplicate MCSH.");
+            auto const* mask = reinterpret_cast<std::uint8_t const*>(data + sub_data);
+            tex_chunk.shadow.assign(mask, mask + sub_size);
           }
           else if (sub_magic == on_disk_fourcc('M','C','A','L'))
           {
@@ -535,10 +479,19 @@ namespace
                                          ModernTexChunk const& tex_chunk,
                                          Noggit::NoggitRenderContext context,
                                          bool emit_diag,
-                                         std::size_t chunk_index)
+                                         std::size_t chunk_index, std::string& incompleteReason)
   {
     auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
     std::size_t bound = 0;
+    auto incomplete = [&](std::string const& reason) {
+      if (incompleteReason.empty())
+        incompleteReason = "TEX0 chunk (" + std::to_string(chunk->px) + "," + std::to_string(chunk->py)
+          + ") cannot round-trip: " + reason;
+      LogError << "[ModernADT] TEX0 chunk " << chunk_index << ": " << reason << std::endl;
+    };
+    if (tex_chunk.source_layer_count > MAX_TEXTURE_LAYERS)
+      incomplete("found " + std::to_string(tex_chunk.source_layer_count) + " terrain layers; editor capacity is "
+        + std::to_string(MAX_TEXTURE_LAYERS));
 
     for (std::size_t layer_index = 0; layer_index < tex_chunk.layers.size(); ++layer_index)
     {
@@ -546,8 +499,7 @@ namespace
       auto const texture_path = client_data->listfile()->getPath(source_layer.file_data_id);
       if (texture_path.empty())
       {
-        LogError << "[ModernADT] Unable to resolve terrain texture FileDataID "
-                 << source_layer.file_data_id << " through the project listfile." << std::endl;
+        incomplete("unresolved diffuse FileDataID " + std::to_string(source_layer.file_data_id));
         break;
       }
 
@@ -556,8 +508,7 @@ namespace
       int const added_layer = chunk->addTexture(scoped_blp_texture_reference(texture_key, context));
       if (added_layer != static_cast<int>(layer_index))
       {
-        LogError << "[ModernADT] Modern terrain texture layer order mismatch: expected "
-                 << layer_index << ", got " << added_layer << "." << std::endl;
+        incomplete("cannot bind terrain layer " + std::to_string(layer_index));
         break;
       }
 
@@ -568,7 +519,13 @@ namespace
       if (layer_index < MAX_TEXTURE_LAYERS)
       {
         if (source_layer.has_mtxp)
+        {
           chunk->texture_set->setHeightMappingData(layer_index, source_layer.height_mapping);
+          // MTXP belongs to the tile texture palette. Keep it available when
+          // painting this texture into a chunk that has no layer for it yet.
+          chunk->mt->retailTextureParameters[(*chunk->texture_set->getTextures())[layer_index]->file_key().filepath()]
+            = source_layer.height_mapping;
+        }
 
         if (source_layer.has_height_id_table || source_layer.disable_height_texture)
         {
@@ -602,10 +559,8 @@ namespace
         std::vector<std::uint8_t> alpha;
         if (!decode_modern_alpha(tex_chunk, source_layer, layer_index, alpha))
         {
-          LogError << "[ModernADT] Failed to decode MCAL for chunk " << chunk_index
-                   << " layer " << layer_index
-                   << " offset " << source_layer.alpha_offset
-                   << " flags=0x" << std::hex << source_layer.flags << std::dec << std::endl;
+          incomplete("invalid MCAL for layer " + std::to_string(layer_index)
+            + " at offset " + std::to_string(source_layer.alpha_offset));
           continue;
         }
 
@@ -634,14 +589,17 @@ namespace
   }
 }
 
-void MapTile::finishLoadingShadowlandsTerrainOnly()
+void MapTile::finishLoadingShadowlandsTerrainOnly(Noggit::Formats::ADT::ShadowlandsADTBackingStore const& backing)
 {
   if (finished)
     return;
 
-  BlizzardArchive::ClientFile root_file(
-    _file_key,
-    Noggit::Application::NoggitApplication::instance()->clientData());
+  using Part = Noggit::Formats::ADT::ShadowlandsADTPart;
+  auto const& bytes = backing.part(Part::Root).bytes;
+  BlizzardArchive::ClientFile root_file(_file_key, Noggit::Application::NoggitApplication::instance()->clientData(),
+                                         BlizzardArchive::ClientFile::NEW_FILE);
+  root_file.setBuffer({bytes.begin(), bytes.end()});
+  root_file.seek(0);
 
   auto const* data = root_file.getBuffer();
   auto const file_size = root_file.getSize();
@@ -678,14 +636,14 @@ void MapTile::finishLoadingShadowlandsTerrainOnly()
     throw std::runtime_error("Shadowlands terrain loader requires exactly 256 ROOT MCNK chunks.");
   }
 
-  ModernTex0Data tex0_data;
-  if (_file_key.hasFilepath())
-    tex0_data = inspect_modern_tex0(_file_key.filepath(), index.x, index.z);
+  bool const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL;
+  auto const tex0_data = inspect_modern_tex0(backing.part(Part::Tex0).bytes, index.x, index.z, retail);
 
   LogDebug << "[ModernADT] Building fully textured MapTile " << index.x << ',' << index.z
            << " from 256 ROOT MCNK chunks. TEX0 MCLY layers and MCAL blending enabled."
            << std::endl;
 
+  _incomplete_texture_reason.clear();
   std::size_t textured_chunks = 0;
   std::size_t texture_layers_bound = 0;
   for (std::size_t next_chunk = 0; next_chunk < mcnk_offsets.size(); ++next_chunk)
@@ -697,7 +655,7 @@ void MapTile::finishLoadingShadowlandsTerrainOnly()
     unsigned const z = static_cast<unsigned>(next_chunk % 16);
 
     mChunks[x][z] = std::make_unique<MapChunk>(
-      this, &root_file, mBigAlpha, _mode, _context, false, 0, false, true);
+      this, &root_file, mBigAlpha, _mode, _context, false, 0, false, true, retail);
 
     auto* chunk = mChunks[x][z].get();
     rebuild_modern_chunk_geometry(chunk, this, raw_height);
@@ -708,8 +666,10 @@ void MapTile::finishLoadingShadowlandsTerrainOnly()
 
     if (next_chunk < tex0_data.chunks.size())
     {
+      auto const& shadow = tex0_data.chunks[next_chunk].shadow;
+      if (!shadow.empty()) chunk->loadShadowMask(shadow.data(), false);
       auto const bound = bind_modern_texture_layers(
-        chunk, tex0_data.chunks[next_chunk], _context, emit_diag, next_chunk);
+        chunk, tex0_data.chunks[next_chunk], _context, emit_diag, next_chunk, _incomplete_texture_reason);
       texture_layers_bound += bound;
       if (bound)
         ++textured_chunks;

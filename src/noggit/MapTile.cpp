@@ -1,6 +1,7 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include <noggit/Alphamap.hpp>
+#include <noggit/ActionManager.hpp>
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/Log.h>
 #include <noggit/MapChunk.h>
@@ -27,11 +28,15 @@
 
 #include <QtCore/QSettings>
 
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -573,7 +578,8 @@ void MapTile::getVertexInternal(float x, float z, glm::vec3* v)
 
 /// --- Only saving related below this line. --------------------------
 
-bool MapTile::saveTile(World* world, derived_save_policy derived)
+bool MapTile::saveTile(World* world, derived_save_policy derived,
+                       Noggit::Formats::ADT::SplitAdtSave::TileParts* staged)
 {
   // if we want to save a duplicate with mclq in a separate folder
   /*
@@ -588,23 +594,180 @@ bool MapTile::saveTile(World* world, derived_save_policy derived)
   QSettings settings;
   bool use_mclq = settings.value("use_mclq_liquids_export", false).toBool();
 
-  return save(world, use_mclq, derived);
+  return save(world, use_mclq, derived, staged);
 }
 
-bool MapTile::save(World* world, bool save_using_mclq_liquids, derived_save_policy derived)
+void MapTile::commitRetailObjectSources(World* world, std::vector<TileIndex> const& indices)
+{
+  std::vector<MapTile*> tiles;
+  tiles.reserve(indices.size());
+  for (auto const& index : indices)
+    tiles.push_back(world->mapIndex.getTile(index));
+  applyCommittedObjectSources(world, tiles);
+}
+
+void MapTile::applyCommittedObjectSources(World* world, std::vector<MapTile*> const& tiles)
+{
+  using namespace Noggit::Formats::ADT::RetailObjectTransfer;
+  struct Candidate
+  {
+    PlacementSource* source;
+    TileIndex tile;
+  };
+  std::map<SceneObject*, Candidate> selected;
+  for (auto* tile : tiles)
+  {
+    if (!tile->_staged_object_sources) continue;
+    auto collect = [&](auto& sources, SceneObjectTypes type) {
+      for (auto& [uid, source] : sources)
+      {
+        auto* object = world->getObjectInstance(uid);
+        if (!object || object->which() != type) continue;
+        Candidate const candidate{&source, tile->index};
+        auto [it, added] = selected.emplace(object, candidate);
+        if (!added)
+        {
+          // A boundary placement may have native LOD on just one of its tiles.
+          // Prefer that row, then the tile containing the pivot, independent of save order.
+          auto rank = [&](Candidate const& row) {
+            return std::tuple{!row.source->lod.has_value(), !(row.tile == TileIndex(object->pos)), row.tile.index()};
+          };
+          if (rank(candidate) < rank(it->second)) it->second = candidate;
+        }
+      }
+    };
+    collect(tile->_staged_object_sources->models, eMODEL);
+    collect(tile->_staged_object_sources->wmos, eWMO);
+  }
+  for (auto const& [object, candidate] : selected)
+  {
+    auto& source = *candidate.source;
+    if (object->which() == eMODEL)
+    {
+      auto* model = static_cast<ModelInstance*>(object);
+      if (!model->retailSource || *model->retailSource != source)
+        model->retailSource = std::make_shared<PlacementSource>(std::move(source));
+    }
+    else
+    {
+      auto* wmo = static_cast<WMOInstance*>(object);
+      if (!wmo->retail_source() || *wmo->retail_source() != source)
+        wmo->set_retail_source(std::move(source));
+    }
+  }
+  for (auto* tile : tiles)
+  {
+    tile->_object_save_warnings.clear();
+    tile->_terrain_material_warnings.clear();
+    if (!tile->_staged_object_sources) continue;
+    tile->_object_save_warnings = std::move(tile->_staged_object_sources->warnings);
+    tile->_terrain_material_warnings = std::move(tile->_staged_object_sources->texture_warnings);
+    tile->_staged_object_sources.reset();
+    for (auto const& warning : tile->_object_save_warnings)
+      Log << "[Retail object save] " << warning << std::endl;
+    for (auto const& warning : tile->_terrain_material_warnings)
+      Log << "[Retail terrain save] " << warning << std::endl;
+  }
+}
+
+void MapTile::finishRetailSave(World* world, bool lod_updated)
+{
+  for (auto& row : mChunks)
+    for (auto& chunk : row)
+    {
+      chunk->commitSavedHoleMask();
+      chunk->commitSavedShadows();
+    }
+  try
+  {
+    Noggit::DerivedMapState::clear(
+      Noggit::Project::CurrentProject::get()->ProjectPath, world->basename, index,
+      Noggit::DerivedMapState::ObjectDependency | (lod_updated ? Noggit::DerivedMapState::Lod : 0u));
+  }
+  catch (std::exception const& error)
+  {
+    LogError << "[Terrain LOD] Saved, but could not clear stale state: " << error.what() << std::endl;
+  }
+}
+
+void MapTile::validateRetailObjectReferences(World* world) const
+{
+  for (auto const uid : uids)
+  {
+    auto* object = world->getObjectInstance(uid);
+    auto* asset = object ? object->instance_model() : nullptr;
+    if (asset)
+      asset->wait_until_loaded();
+    if (!asset || asset->loading_failed())
+      throw std::runtime_error("Cannot save tile " + std::to_string(index.x) + "_"
+        + std::to_string(index.z) + " with unresolved object UID " + std::to_string(uid) + ".");
+  }
+}
+
+std::vector<std::string> MapTile::textureLayerWarnings() const
+{
+  int chunks_over_limit = 0;
+  int max_layers = 0;
+  int excess_layers = 0;
+
+  for (int z = 0; z < 16; ++z)
+  {
+    for (int x = 0; x < 16; ++x)
+    {
+      MapChunk* chunk = mChunks[z][x].get();
+      if (!chunk || !chunk->texture_set)
+        continue;
+
+      int const layers = static_cast<int>(chunk->texture_set->num());
+      if (layers <= RETAIL_CLIENT_TEXTURE_LAYERS)
+        continue;
+
+      ++chunks_over_limit;
+      max_layers = std::max(max_layers, layers);
+      excess_layers += layers - RETAIL_CLIENT_TEXTURE_LAYERS;
+    }
+  }
+
+  std::vector<std::string> warnings;
+  if (chunks_over_limit == 0)
+    return warnings;
+
+  std::ostringstream message;
+  message << chunks_over_limit << " of 256 chunks use more than "
+          << RETAIL_CLIENT_TEXTURE_LAYERS << " texture layers (up to " << max_layers
+          << ", " << excess_layers << " excess layer(s)); layers are saved unchanged, "
+             "but layers above slot " << (RETAIL_CLIENT_TEXTURE_LAYERS - 1)
+          << " will not appear in the Retail client.";
+  warnings.push_back(message.str());
+  return warnings;
+}
+
+bool MapTile::save(World* world, bool save_using_mclq_liquids, derived_save_policy derived,
+                   Noggit::Formats::ADT::SplitAdtSave::TileParts* staged)
 {
   Log << "Saving ADT \"" << _file_key.stringRepr() << "\"." << std::endl;
 
+  for (auto const& warning : textureLayerWarnings())
+    Log << "[Terrain texture layers] " << warning << std::endl;
+
   auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
+  if (staged && client_data->version() != BlizzardArchive::ClientVersion::RETAIL)
+    return false;
   std::optional<Noggit::Formats::ADT::ShadowlandsADTBackingStore> modern_backing;
+  std::optional<Noggit::DerivedMapState::Writer> terrainWriter;
   if (client_data->version() != BlizzardArchive::ClientVersion::WOTLK)
   {
     try
     {
+      if (!_incomplete_texture_reason.empty())
+        throw std::runtime_error(_file_key.stringRepr() + ": " + _incomplete_texture_reason);
       // Marked here because saveTile can be called without MapIndex.
-      if (client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
-        Noggit::DerivedMapState::mark(
-          Noggit::Project::CurrentProject::get()->ProjectPath, world->basename, index);
+      if (!staged && client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
+      {
+        validateRetailObjectReferences(world);
+        terrainWriter.emplace(Noggit::Project::CurrentProject::get()->ProjectPath, world->basename);
+        terrainWriter->mark({index});
+      }
       if (!_new_split_tile)
         modern_backing = Noggit::Formats::ADT::ShadowlandsADTCodec::loadBackingStore(
           _file_key.filepath());
@@ -617,7 +780,7 @@ bool MapTile::save(World* world, bool save_using_mclq_liquids, derived_save_poli
     }
     catch (std::exception const& error)
     {
-      LogError << "[ModernADT][Save] Could not load the original split tile before saving: "
+      LogError << "[ModernADT][Save] Cannot prepare tile for saving: "
                << error.what() << std::endl;
       return false;
     }
@@ -639,8 +802,9 @@ bool MapTile::save(World* world, bool save_using_mclq_liquids, derived_save_poli
 
     if (!model)
     {
-      // todo: save elsewhere if this happens ? it shouldn't but still
       LogError << "Could not find model with uid=" << uid << " when saving " << _file_key.stringRepr() << std::endl;
+      if (client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
+        return false;
     }
     else
     {
@@ -1007,33 +1171,46 @@ bool MapTile::save(World* world, bool save_using_mclq_liquids, derived_save_poli
         modern_backing = Noggit::Formats::ADT::ShadowlandsADTCodec::createBackingStore(
           _file_key.filepath(), serialized);
       Noggit::Formats::ADT::RetailObjectTransfer::WmoSources wmo_sources;
-      if (client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
-        for (auto const* object : lObjectInstances)
-          if (object->retail_source()) wmo_sources.emplace(object->uid, *object->retail_source());
-      bool const lod_updated = Noggit::Formats::ADT::ShadowlandsADTCodec::saveFromLegacy(*modern_backing, serialized,
-        client_data->version() == BlizzardArchive::ClientVersion::RETAIL ? &wmo_sources : nullptr, derived);
+      Noggit::Formats::ADT::RetailObjectTransfer::ModelSources model_sources;
       if (client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
       {
-        // Advance only after the complete split ADT was saved successfully;
-        // a deferred/failed LOD rebuild does not mean the ROOT write failed.
-        for (auto& row : mChunks)
-          for (auto& chunk : row)
-            chunk->commitSavedHoleMask();
-        try
+        for (auto const* object : lObjectInstances)
+          if (object->retail_source()) wmo_sources.emplace(object->uid, *object->retail_source());
+        for (auto const* model : lModelInstances)
+          if (model->retailSource) model_sources.emplace(model->uid, *model->retailSource);
+      }
+      using Noggit::Formats::ADT::ShadowEdit;
+      Noggit::Formats::ADT::RetailShadowEdits shadowEdits{};
+      Noggit::Formats::ADT::TextureParameterEdits textureParameters;
+      for (std::size_t i = 0; i < shadowEdits.size(); ++i)
+      {
+        auto const& chunk = mChunks[i / 16][i % 16];
+        if (chunk->shadowsChanged())
+          shadowEdits[i] = chunk->shadowsInRoot() ? ShadowEdit::Root : ShadowEdit::Tex0;
+        if (client_data->version() != BlizzardArchive::ClientVersion::RETAIL || !chunk->texture_set)
+          continue;
+        auto& set = *chunk->texture_set;
+        for (std::size_t layer = 0; layer < set.num(); ++layer)
         {
-          // An editor save makes the tile an edited tile, including tiles that
-          // previously held only UID-repair neighbour OBJ files.
-          Noggit::DerivedMapState::clear(
-            Noggit::Project::CurrentProject::get()->ProjectPath, world->basename, index,
-            Noggit::DerivedMapState::ObjectDependency
-              | (lod_updated ? Noggit::DerivedMapState::Lod : 0u));
+          auto const& key = (*set.getTextures())[layer]->file_key();
+          if (key.hasFileDataID() && set.hasHeightMappingData(layer))
+          {
+            auto const data = set.getHeightMappingData(layer);
+            textureParameters.try_emplace(key.fileDataID(),
+              Noggit::Formats::ADT::TextureParameterEdit{data.uvScale, data.heightScale, data.heightOffset});
+          }
         }
-        catch (std::exception const& error)
-        {
-          // ADT parts are already written; the stale flags remain set.
-          LogError << "[Terrain LOD] Saved, but could not clear stale state: "
-                   << error.what() << std::endl;
-        }
+      }
+      auto object_result = client_data->version() == BlizzardArchive::ClientVersion::RETAIL
+        ? std::make_unique<Noggit::Formats::ADT::RetailObjectTransfer::SaveResult>() : nullptr;
+      bool const lod_updated = Noggit::Formats::ADT::ShadowlandsADTCodec::saveFromLegacy(*modern_backing, serialized,
+        client_data->version() == BlizzardArchive::ClientVersion::RETAIL ? &wmo_sources : nullptr, derived, shadowEdits,
+        textureParameters, staged, &model_sources, object_result.get());
+      _staged_object_sources = std::move(object_result);
+      if (!staged && client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
+      {
+        applyCommittedObjectSources(world, {this});
+        finishRetailSave(world, lod_updated);
       }
     }
     catch (std::exception const& error)
@@ -1117,7 +1294,7 @@ void MapTile::remove_model(uint32_t uid)
   }
 }
 
-void MapTile::remove_model(SceneObject* instance)
+bool MapTile::remove_model(SceneObject* instance)
 {
   std::lock_guard<std::mutex> const lock (_mutex);
 
@@ -1142,7 +1319,9 @@ void MapTile::remove_model(SceneObject* instance)
     }
 
     _requires_object_extents_recalc = true;
+    return true;
   }
+  return false;
 }
 
 void MapTile::add_model(uint32_t uid)
@@ -1183,7 +1362,7 @@ void MapTile::add_model(uint32_t uid)
   }
 }
 
-void MapTile::add_model(SceneObject* instance)
+bool MapTile::add_model(SceneObject* instance)
 {
   std::lock_guard<std::mutex> const lock(_mutex);
 
@@ -1213,7 +1392,9 @@ void MapTile::add_model(SceneObject* instance)
     }
 
     instance->refTile(this);
+    return true;
   }
+  return false;
 }
 
 bool MapTile::tile_is_being_reloaded() const
@@ -2015,7 +2196,70 @@ Noggit::Rendering::FlightBoundsRender* MapTile::flightBoundsRenderer()
 
 texture_heightmapping_data MapTile::GetTextureHeightMappingData(const std::string& name) const
 {
+    if (auto const found = retailTextureParameters.find(name); found != retailTextureParameters.end())
+        return found->second;
     return Noggit::Project::CurrentProject::get()->ExtraMapData.GetTextureHeightDataForADT(_world->mapIndex._map_id, index,name);
+}
+
+std::map<std::uint32_t, texture_heightmapping_data> MapTile::textureMaterialSettings() const
+{
+  std::map<std::uint32_t, texture_heightmapping_data> settings;
+  if (!finishedLoading())
+    return settings;
+  for (auto const& row : mChunks)
+    for (auto const& chunk : row)
+    {
+      if (!chunk || !chunk->texture_set)
+        continue;
+      auto& set = *chunk->texture_set;
+      for (std::size_t layer = 0; layer < set.num(); ++layer)
+      {
+        auto const& key = (*set.getTextures())[layer]->file_key();
+        if (key.hasFileDataID() && !settings.contains(key.fileDataID()))
+          settings.emplace(key.fileDataID(), set.effectiveHeightMappingData(layer));
+      }
+    }
+  return settings;
+}
+
+bool MapTile::setTextureMaterialSettings(std::uint32_t file_data_id, texture_heightmapping_data const& data,
+                                         bool uv_scale, bool height_scale, bool height_offset)
+{
+  if (!NOGGIT_CUR_ACTION || !finishedLoading()
+      || Noggit::Application::NoggitApplication::instance()->clientData()->version() != BlizzardArchive::ClientVersion::RETAIL
+      || (uv_scale && data.uvScale > 15) || (height_scale && !std::isfinite(data.heightScale))
+      || (height_offset && !std::isfinite(data.heightOffset)))
+    return false;
+
+  bool modified = false;
+  for (auto const& row : mChunks)
+    for (auto const& chunk : row)
+    {
+      if (!chunk || !chunk->texture_set)
+        continue;
+      auto& set = *chunk->texture_set;
+      for (std::size_t layer = 0; layer < set.num(); ++layer)
+      {
+        auto const& key = (*set.getTextures())[layer]->file_key();
+        if (!key.hasFileDataID() || key.fileDataID() != file_data_id)
+          continue;
+        auto updated = set.effectiveHeightMappingData(layer);
+        auto const previous = updated;
+        if (uv_scale) updated.uvScale = data.uvScale;
+        if (height_scale) updated.heightScale = data.heightScale;
+        if (height_offset) updated.heightOffset = data.heightOffset;
+        if (updated.uvScale == previous.uvScale && updated.heightScale == previous.heightScale
+            && updated.heightOffset == previous.heightOffset)
+          continue;
+        NOGGIT_CUR_ACTION->registerChunkTextureChange(chunk.get(), true);
+        set.setHeightMappingData(layer, updated);
+        chunk->requeueChunkUpdate(ChunkUpdateFlags::ALPHAMAP);
+        modified = true;
+      }
+    }
+  if (modified)
+    changed = true;
+  return modified;
 }
 
 void MapTile::forceAlphaUpdate()

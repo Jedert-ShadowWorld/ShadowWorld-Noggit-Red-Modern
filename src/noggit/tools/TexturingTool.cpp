@@ -3,10 +3,15 @@
 #include "FlattenBlurTool.hpp"
 
 #include "TexturingTool.hpp"
+#include "RoadEditor.hpp"
 #include <noggit/ActionManager.hpp>
 #include <noggit/Input.hpp>
+#include <noggit/Log.h>
+#include <noggit/MapChunk.h>
+#include <noggit/MapTile.h>
 #include <noggit/MapView.h>
 #include <noggit/Selection.h>
+#include <noggit/texture_set.hpp>
 #include <noggit/ui/CurrentTexture.h>
 #include <noggit/ui/GroundEffectsTool.hpp>
 #include <noggit/ui/texture_palette_small.hpp>
@@ -111,6 +116,8 @@ namespace Noggit
 
     void TexturingTool::unload()
     {
+        if (_roadEditor)
+            _roadEditor->unload();
         if (_texturingTool)
         {
             _texturingTool->unload();
@@ -139,6 +146,7 @@ namespace Noggit
         auto mv = mapView();
         /* Tool */
         _texturingTool = new Ui::texturing_tool(&mv->getCamera()->position, mv, &_show_texture_palette_window, mv);
+        _roadEditor = std::make_unique<RoadEditor>(*mv, *_texturingTool);
         toolPanel->registerTool(this, _texturingTool);
 
         // Connects
@@ -349,6 +357,66 @@ namespace Noggit
           _texturePicker->shiftSelectedTextureRight();
         }
       );
+
+      QObject::connect(_texturePicker, &Noggit::Ui::texture_picker::remove_unused_hidden_layers
+        , [=]
+        {
+          auto* chunk = _texturePicker->chunk();
+          if (!chunk || !chunk->texture_set)
+            return;
+
+          mv->makeCurrent();
+          OpenGL::context::scoped_setter const _(::gl, mv->context());
+
+          auto* action = NOGGIT_ACTION_MGR->beginAction(mv, Noggit::ActionFlags::eCHUNKS_TEXTURE);
+          // Capture the pre-edit state before the layer count changes.
+          action->registerChunkTextureChange(chunk);
+          int const removed = chunk->texture_set->trimLayersAbove(
+            static_cast<std::size_t>(RETAIL_CLIENT_TEXTURE_LAYERS), true);
+          if (removed > 0)
+          {
+            chunk->texture_set->markDirty();
+            chunk->mt->changed = true;
+          }
+          NOGGIT_ACTION_MGR->endAction();
+
+          _texturePicker->refreshIfTexturesChanged();
+          mv->update();
+        }
+      );
+
+      QObject::connect(_texturePicker, &Noggit::Ui::texture_picker::compact_hidden_layers
+        , [=]
+        {
+          auto* chunk = _texturePicker->chunk();
+          if (!chunk || !chunk->texture_set)
+            return;
+
+          mv->makeCurrent();
+          OpenGL::context::scoped_setter const _(::gl, mv->context());
+
+          auto* action = NOGGIT_ACTION_MGR->beginAction(mv, Noggit::ActionFlags::eCHUNKS_TEXTURE);
+          // Capture the pre-edit state before the layer count changes.
+          action->registerChunkTextureChange(chunk);
+          int const removed = chunk->texture_set->compactLayersBelow(
+            static_cast<std::size_t>(RETAIL_CLIENT_TEXTURE_LAYERS));
+          if (removed < 0)
+          {
+            Log << "[Texture layers] Tile " << chunk->mt->index.x << "_" << chunk->mt->index.z
+                << ": cannot compact into " << RETAIL_CLIENT_TEXTURE_LAYERS
+                << " slots because more layers carry painted weight." << std::endl;
+          }
+          else if (removed > 0)
+          {
+            chunk->texture_set->markDirty();
+            chunk->mt->changed = true;
+          }
+          NOGGIT_ACTION_MGR->endAction();
+
+          _texturePicker->refreshIfTexturesChanged();
+          mv->update();
+        }
+      );
     }
 
     void TexturingTool::registerMenuItems(QMenu* menu)
@@ -360,6 +428,8 @@ namespace Noggit
 
     ToolDrawParameters TexturingTool::drawParameters() const
     {
+        if (_roadEditor && _roadEditor->enabled())
+            return {};
         auto cursorType = CursorType::CIRCLE;
         if (_texturingTool->getTexturingMode() == Noggit::Ui::texturing_mode::paint && _texturingTool->getImageMaskSelector()->isEnabled())
             cursorType = CursorType::STAMP;
@@ -375,6 +445,8 @@ namespace Noggit
 
     void TexturingTool::onSelected()
     {
+        if (_roadEditor)
+            _roadEditor->setActive(true);
         auto mv = mapView();
         if (_texturingTool->getTexturingMode() == Noggit::Ui::texturing_mode::paint && _texturingTool->getImageMaskSelector()->isEnabled())
         {
@@ -409,6 +481,8 @@ namespace Noggit
 
     void TexturingTool::onDeselected()
     {
+        if (_roadEditor)
+            _roadEditor->setActive(false);
         _texturingTool->getGroundEffectsTool()->hide();
 
         QSignalBlocker const blocker1(_show_texture_palette_window);
@@ -422,6 +496,8 @@ namespace Noggit
 
     void TexturingTool::onTick(float deltaTime, TickParameters const& params)
     {
+        if (_roadEditor && _roadEditor->enabled())
+            return;
         if (!params.left_mouse)
         {
             return;
@@ -577,6 +653,11 @@ namespace Noggit
 
     void TexturingTool::onMousePress(MousePressParameters const& params)
     {
+        if (_roadEditor && _roadEditor->enabled())
+        {
+            _roadEditor->press(params);
+            return;
+        }
         if (params.button != Qt::MouseButton::LeftButton || !params.mod_ctrl_down)
         {
             return;
@@ -587,6 +668,11 @@ namespace Noggit
 
     void TexturingTool::onMouseRelease(MouseReleaseParameters const& params)
     {
+        if (_roadEditor && _roadEditor->enabled())
+        {
+            _roadEditor->release(params);
+            return;
+        }
         if (params.button == Qt::MouseButton::LeftButton)
         {
             _ge_brush_warning_shown = false;
@@ -595,6 +681,11 @@ namespace Noggit
 
     void TexturingTool::onMouseMove(MouseMoveParameters const& params)
     {
+        if (_roadEditor && _roadEditor->enabled())
+        {
+            _roadEditor->move(params);
+            return;
+        }
         if (params.right_mouse)
         {
             if (params.mod_alt_down && !params.mod_shift_down && !params.mod_ctrl_down)
@@ -627,6 +718,12 @@ namespace Noggit
                 _texturingTool->change_pressure(params.relative_movement.dx() / 300.0f);
             }
         }
+    }
+
+    void TexturingTool::postRender()
+    {
+        if (_roadEditor)
+            _roadEditor->render();
     }
 
     void TexturingTool::onMouseWheel(MouseWheelParameters const& params)

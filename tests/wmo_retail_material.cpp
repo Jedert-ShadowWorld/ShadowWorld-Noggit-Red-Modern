@@ -14,6 +14,7 @@
 #include <noggit/rendering/WMOGroupRender.hpp>
 #include <noggit/formats/WmoVertexColors.hpp>
 #include <noggit/formats/WmoMaterial.hpp>
+#include <opengl/types.hpp>
 
 namespace
 {
@@ -174,10 +175,13 @@ int main(int argc, char** argv)
     f->glBindVertexArray(vao);
     f->glGenBuffers(1, &lightingBuffer);
     f->glBindBuffer(GL_UNIFORM_BUFFER, lightingBuffer);
-    std::array<float, 32> lighting{};
-    f->glBufferData(GL_UNIFORM_BUFFER, sizeof(lighting), lighting.data(), GL_STATIC_DRAW);
+    OpenGL::LightingUniformBlock lighting{};
+    f->glBufferData(GL_UNIFORM_BUFFER, sizeof(lighting), &lighting, GL_STATIC_DRAW);
     auto const block = f->glGetUniformBlockIndex(program, "lighting");
     require(block != GL_INVALID_INDEX, "Production lighting block is missing");
+    GLint lightingBytes = 0;
+    f->glGetActiveUniformBlockiv(program, block, GL_UNIFORM_BLOCK_DATA_SIZE, &lightingBytes);
+    require(lightingBytes == sizeof(lighting), "GPU and CPU map-light grid layout differ");
     f->glUniformBlockBinding(program, block, 0);
     f->glBindBufferBase(GL_UNIFORM_BUFFER, 0, lightingBuffer);
     f->glUniform1f(f->glGetUniformLocation(program, "preview_texture_lod_bias"), 0.f);
@@ -286,11 +290,12 @@ int main(int argc, char** argv)
 
     auto setLighting = [&](float ambient, float direct)
     {
-      lighting.fill(0.f);
-      for(unsigned channel=0;channel<3;++channel) {lighting[channel]=direct;lighting[4+channel]=ambient;}
-      lighting[12]=1.f; // MCNR-space +X points toward model-world +Z after conversion.
+      lighting = {};
+      lighting.DiffuseColor_FogStart = {direct, direct, direct, 0.f};
+      lighting.AmbientColor_FogEnd = {ambient, ambient, ambient, 0.f};
+      lighting.LightDir_FogRate.x = 1.f; // MCNR-space +X points toward model-world +Z after conversion.
       f->glBindBuffer(GL_UNIFORM_BUFFER,lightingBuffer);
-      f->glBufferSubData(GL_UNIFORM_BUFFER,0,sizeof(lighting),lighting.data());
+      f->glBufferSubData(GL_UNIFORM_BUFFER,0,sizeof(lighting),&lighting);
     };
     constexpr unsigned exteriorUnfogged = 0x1u | 0x8u;
     setLighting(.5f,0.f);
@@ -330,6 +335,32 @@ int main(int argc, char** argv)
     draw(0,retail|unlitUnfogged,diffuse);
     normal(0.f,0.f,1.f);
     indoorAmbient({0.f,0.f,0.f}, {0.f,0.f,0.f}, {0.f,0.f,0.f});
+
+    auto setPointLight = [&](float z)
+    {
+      // draw() samples pixel (1,1) of a 4x4 viewport, which is cell (2,1).
+      // An equally strong red emitter assigned to cell zero must not affect it.
+      constexpr int cell = 1 * 7 + 2;
+      lighting.MapLightViewport = {0.f, 0.f, .25f, .25f};
+      lighting.MapLightRanges[0] = {0, 1, 0, 0};
+      lighting.MapLightPosition_Outer[0] = {0.f, 0.f, 1.f, 6.f};
+      lighting.MapLightColor_Inner[0] = {1.f, 0.f, 0.f, 2.f};
+      lighting.MapLightRanges[cell] = {37, 1, 0, 0};
+      lighting.MapLightPosition_Outer[37] = {0.f, 0.f, z, 6.f};
+      lighting.MapLightColor_Inner[37] = {0.f, 1.f, 0.f, 2.f};
+      f->glBindBuffer(GL_UNIFORM_BUFFER, lightingBuffer);
+      f->glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lighting), &lighting);
+    };
+    setPointLight(1.f);
+    draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{0, 128, 0, 255});
+    setPointLight(4.f);
+    draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{0, 64, 0, 255});
+    draw(0, retail | unlitUnfogged, diffuse);
+    setPointLight(6.f);
+    draw(0, retail | exteriorUnfogged, darkLightmap);
+    setPointLight(-1.f);
+    draw(0, retail | exteriorUnfogged, darkLightmap);
+
     // MCNR stores world normals in the basis (-z,y,-x). Match its lighting dot
     // product for the editor's no-directional-light vector and an oblique one.
     for (std::array<float,3> direction : {std::array<float,3>{0,-1,0}, {-2,-3,1}})
@@ -341,10 +372,12 @@ int main(int argc, char** argv)
         float const normalLength=std::sqrt(faceNormal[0]*faceNormal[0]+faceNormal[1]*faceNormal[1]+faceNormal[2]*faceNormal[2]);
         for (auto& component : faceNormal) component/=normalLength;
         normal(faceNormal[0],faceNormal[1],faceNormal[2]);
-        lighting.fill(0.f);
-        for (unsigned channel=0;channel<3;++channel) {lighting[channel]=.6f;lighting[4+channel]=.1f;lighting[12+channel]=direction[channel];}
+        lighting = {};
+        lighting.DiffuseColor_FogStart = {.6f, .6f, .6f, 0.f};
+        lighting.AmbientColor_FogEnd = {.1f, .1f, .1f, 0.f};
+        lighting.LightDir_FogRate = {direction[0], direction[1], direction[2], 0.f};
         f->glBindBuffer(GL_UNIFORM_BUFFER,lightingBuffer);
-        f->glBufferSubData(GL_UNIFORM_BUFFER,0,sizeof(lighting),lighting.data());
+        f->glBufferSubData(GL_UNIFORM_BUFFER,0,sizeof(lighting),&lighting);
         for (bool modern : {true,false})
         {
           auto const light=modern ? direction : std::array<float,3>{-direction[0],direction[2],-direction[1]};

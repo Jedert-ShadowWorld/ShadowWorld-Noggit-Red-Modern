@@ -32,6 +32,25 @@ int main(int argc, char** argv)
   auto malformedLegacy=legacyWdt; malformedLegacy.pop_back();
   rejects([&]{legacyMapWithoutTerrainLod(malformedLegacy);});
   auto unknown=add(wdt,"TEST",4); put(wdt,unknown,333);
+  check(!tileFileTable(legacyWdt));
+  auto noMaid = legacyWdt; put(noMaid,mphd,0x3ca);
+  rejects([&]{tileFileTable(noMaid);});
+  auto table = tileFileTable(wdt).value();
+  auto linked = wdt;
+  addTileFile(linked,table,31,32,TileFile::Tex0,4294967295u);
+  auto texSlot = maid + (32 * 64 + 31) * 32 + 12;
+  check(read(linked,texSlot)==4294967295u);
+  rejects([&]{addTileFile(linked,table,31,32,TileFile::Tex0,42);});
+  rejects([&]{addTileFile(linked,table,64,32,TileFile::Tex0,42);});
+  rejects([&]{addTileFile(linked,table,31,32,TileFile::Lod,0);});
+  put(linked,texSlot,0); check(linked==wdt);
+  // A new OBJ1 uses the third word in this tile's eight-file MAID row.
+  auto withObjects=wdt;
+  auto const obj1Slot=maid+(32*64+31)*32+8;
+  addTileFile(withObjects,table,31,32,TileFile::Obj1,3500000001u);
+  check(read(withObjects,obj1Slot)==3500000001u);
+  rejects([&]{addTileFile(withObjects,table,31,32,TileFile::Obj1,3500000002u);});
+  put(withObjects,obj1Slot,0); check(withObjects==wdt);
   std::vector<std::uint32_t> tiles(4096); tiles[1]=1;
   auto result=updateWdt(wdt,0xa,tiles);
   check(result.size()==wdt.size() && read(result,mphd)==0x3ca);
@@ -44,8 +63,8 @@ int main(int argc, char** argv)
   auto objects=add(wdl,"MSSO",16); put(wdl,objects,987);
   auto maof=add(wdl,"MAOF",16384);
   auto mare=add(wdl,"MARE",1090); put(wdl,maof,static_cast<std::uint32_t>(mare-8));
+  auto maoe=add(wdl,"MAOE",32); put(wdl,maoe,456);
   auto maho=add(wdl,"MAHO",32); put(wdl,maho,0xffff);
-  auto maoe=add(wdl,"MAOE",8); put(wdl,maoe,456);
   auto otherMare=add(wdl,"MARE",1090); put(wdl,maof+7*4,static_cast<std::uint32_t>(otherMare-8));
   auto otherMaho=add(wdl,"MAHO",32); put(wdl,otherMaho,0x12345678);
   auto offsets=wdlOffsets(wdl); auto patched=wdl;
@@ -191,6 +210,8 @@ int main(int argc, char** argv)
     check(updateWdt(realWdt,read(realWdt,realMphd.payload),tiles)==realWdt);
     auto realWdl=load(argv[2]); auto original=realWdl;
     auto realOffsets=wdlOffsets(realWdl);
+    auto const recognizedMasks = std::count_if(realOffsets.begin(), realOffsets.end(),
+      [](auto const& entry) { return entry.second.holes.has_value(); });
     for (auto const& [tile,p] : realOffsets)
     {
       std::memcpy(outer,original.data()+p.heights,578);
@@ -200,7 +221,8 @@ int main(int argc, char** argv)
       updateWdlTile(realWdl,realOffsets,tile,outer,inner,originalHoles);
     }
     check(realWdl==original);
-    std::cout << "Real WDT/WDL identity check passed; tiles=" << realOffsets.size() << '\n';
+    std::cout << "Real WDT/WDL identity check passed; tiles=" << realOffsets.size()
+              << ", hole masks=" << recognizedMasks << '\n';
   }
   std::cout << "Retail WDT metadata and scoped WDL heights/holes checks passed\n";
 }
