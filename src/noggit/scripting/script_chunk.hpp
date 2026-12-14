@@ -3,8 +3,10 @@
 
 #include <noggit/scripting/script_vert.hpp>
 #include <noggit/scripting/script_object.hpp>
-#include <noggit/MapChunk.h>
 #include <cstdint>
+
+class MapChunk;
+struct MH2O_Attributes;
 
 namespace Noggit
 {

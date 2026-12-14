@@ -14,6 +14,7 @@ namespace QtNodes
   class NodeData;
 }
 
+class MapIndex;
 class World;
 
 namespace Noggit
@@ -44,6 +45,7 @@ namespace Noggit
             void makeCurrent();
             Nodes::VariableMap* getVariableMap();
             World* getWorld();
+            MapIndex& getMapIndex() const;
             ViewportManager::Viewport* getViewport();
 
             void setWorld(World* world);

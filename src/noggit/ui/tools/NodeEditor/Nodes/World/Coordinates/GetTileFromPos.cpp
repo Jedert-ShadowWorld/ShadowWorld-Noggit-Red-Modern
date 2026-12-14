@@ -2,12 +2,13 @@
 
 #include "GetTileFromPos.hpp"
 
+#include <noggit/MapTile.h>
 #include <noggit/ui/tools/NodeEditor/Nodes/BaseNode.inl>
 #include <noggit/ui/tools/NodeEditor/Nodes/DataTypes/GenericData.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/Scene/NodesContext.hpp>
 #include <noggit/ActionManager.hpp>
 #include <noggit/Action.hpp>
-#include <noggit/World.h>
+#include <noggit/map_index.hpp>
 
 #include <external/NodeEditor/include/nodes/Node>
 
@@ -31,7 +32,7 @@ GetTileFromPosNode::GetTileFromPosNode()
 
 void GetTileFromPosNode::compute()
 {
-  World* world = gCurrentContext->getWorld();
+  auto& mapIndex = gCurrentContext->getMapIndex();
   gCurrentContext->getViewport()->makeCurrent();
   OpenGL::context::scoped_setter const _ (::gl, gCurrentContext->getViewport()->context());
 
@@ -40,8 +41,8 @@ void GetTileFromPosNode::compute()
 
   glm::vec3 n_pos(pos.x, pos.y, pos.z);
 
-  world->mapIndex.loadTile(n_pos);
-  MapTile* tile(world->mapIndex.getTile(n_pos));
+  mapIndex.loadTile(n_pos);
+  MapTile* tile(mapIndex.getTile(n_pos));
 
   if (!tile)
   {
@@ -55,7 +56,7 @@ void GetTileFromPosNode::compute()
     tile->wait_until_loaded();
   }
 
-  world->mapIndex.setChanged(tile);
+  mapIndex.setChanged(tile);
 
   for (int i = 0; i < 16; ++i)
   {

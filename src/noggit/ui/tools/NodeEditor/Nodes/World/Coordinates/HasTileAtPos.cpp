@@ -2,11 +2,12 @@
 
 #include "HasTileAtPos.hpp"
 
+#include <opengl/context.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/BaseNode.inl>
 #include <noggit/ui/tools/NodeEditor/Nodes/DataTypes/GenericData.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/Scene/NodesContext.hpp>
 #include <noggit/tool_enums.hpp>
-#include <noggit/World.h>
+#include <noggit/map_index.hpp>
 
 #include <external/NodeEditor/include/nodes/Node>
 
@@ -28,7 +29,7 @@ HasTileAtPosNode::HasTileAtPosNode()
 
 void HasTileAtPosNode::compute()
 {
-  World* world = gCurrentContext->getWorld();
+  auto& mapIndex = gCurrentContext->getMapIndex();
   gCurrentContext->getViewport()->makeCurrent();
   OpenGL::context::scoped_setter const _ (::gl, gCurrentContext->getViewport()->context());
 
@@ -38,7 +39,7 @@ void HasTileAtPosNode::compute()
   _out_ports[0].out_value = std::make_shared<LogicData>(true);
   _node->onDataUpdated(0);
 
-  _out_ports[1].out_value = std::make_shared<BooleanData>(world->mapIndex.hasTile(glm::vec3(pos.x, pos.y, pos.z)));
+  _out_ports[1].out_value = std::make_shared<BooleanData>(mapIndex.hasTile(glm::vec3(pos.x, pos.y, pos.z)));
   _node->onDataUpdated(1);
 
 }

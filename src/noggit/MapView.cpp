@@ -93,7 +93,7 @@
 
 #include <ui_MapViewOverlay.h>
 
-#include "revision.h"
+#include <noggit/application/BuildVersion.hpp>
 
 #include <QtCore/QTimer>
 #include <QtGui/QMouseEvent>
@@ -2729,7 +2729,7 @@ MapView::MapView( math::degrees camera_yaw0
   , _tablet_manager(Noggit::TabletManager::instance()),
     _project(Project)
 {
-  setWindowTitle ("Noggit Studio Red - " STRPRODUCTVER);
+  setWindowTitle (QStringLiteral("Noggit Studio Red - ") + QString::fromUtf8(Noggit::buildVersion()));
   setFocusPolicy (Qt::StrongFocus);
   setMouseTracking (true);
   setMinimumHeight(200);

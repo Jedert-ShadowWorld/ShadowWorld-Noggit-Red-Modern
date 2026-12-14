@@ -7,7 +7,6 @@
 #include <noggit/Camera.hpp>
 #include <noggit/Log.h>
 #include <noggit/tool_enums.hpp>
-#include <noggit/World.h>
 #include <noggit/MapView.h>
 
 #include <QtWidgets/QFormLayout>

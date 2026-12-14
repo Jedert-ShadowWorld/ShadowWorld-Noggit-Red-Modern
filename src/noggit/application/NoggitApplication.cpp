@@ -6,7 +6,7 @@
 #include <opengl/context.hpp>
 #include <opengl/context.inl>
 #include <noggit/Log.h>
-#include <revision.h>
+#include <noggit/application/BuildVersion.hpp>
 #include <util/exception_to_string.hpp>
 #include <ClientData.hpp>
 
@@ -78,8 +78,8 @@ namespace Noggit::Application
 	  Log << "Start time : " << dateTimeText.toStdString() << std::endl;
 
 	 //Locate application relative path
-	  Log << "Noggit Studio - " << STRPRODUCTVER << std::endl;
-	  Log << "Build Date : " << __DATE__ ", " __TIME__ << std::endl;
+	  Log << "Noggit Studio - " << Noggit::buildVersion() << std::endl;
+	  Log << "Build Date : " << Noggit::buildTimestamp() << std::endl;
 
 	  auto applicationLocation = std::filesystem::path(argv[0]);
 	  Log << "Noggit Application Path: " << applicationLocation << std::endl;

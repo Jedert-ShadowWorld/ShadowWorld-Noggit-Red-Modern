@@ -72,6 +72,11 @@ Noggit::Ui::Tools::NodeEditor::Nodes::VariableMap* Context::getVariableMap()
   return &_variable_map;
 }
 
+MapIndex& Context::getMapIndex() const
+{
+  return _world->mapIndex;
+}
+
 World* Context::getWorld()
 {
   return _world;

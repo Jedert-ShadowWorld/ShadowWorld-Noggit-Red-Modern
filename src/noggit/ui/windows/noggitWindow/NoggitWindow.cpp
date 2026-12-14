@@ -50,7 +50,7 @@
 #include <chrono>
 #include <sstream>
 
-#include "revision.h"
+#include <noggit/application/BuildVersion.hpp>
 
 #include "ui_TitleBar.h"
 #include <noggit/ui/tools/ViewportManager/ViewportManager.hpp>
@@ -66,7 +66,7 @@ namespace Noggit::Ui::Windows
   {
 
     std::stringstream title;
-    title << "Noggit - " << STRPRODUCTVER;
+    title << "Noggit - " << Noggit::buildVersion();
     setWindowTitle(QString::fromStdString(title.str()));
     setWindowIcon(QIcon(":/icon"));
 

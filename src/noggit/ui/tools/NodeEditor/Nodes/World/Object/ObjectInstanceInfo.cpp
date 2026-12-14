@@ -2,10 +2,11 @@
 
 #include "ObjectInstanceInfo.hpp"
 
+#include <noggit/AsyncObject.h>
+#include <opengl/context.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/BaseNode.inl>
 #include <noggit/ui/tools/NodeEditor/Nodes/DataTypes/GenericData.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/Scene/NodesContext.hpp>
-#include <noggit/World.h>
 
 #include <external/NodeEditor/include/nodes/Node>
 
@@ -32,7 +33,6 @@ ObjectInstanceInfoNode::ObjectInstanceInfoNode()
 
 void ObjectInstanceInfoNode::compute()
 {
-  World* world = gCurrentContext->getWorld();
   gCurrentContext->getViewport()->makeCurrent();
   OpenGL::context::scoped_setter const _ (::gl, gCurrentContext->getViewport()->context());
 
@@ -70,9 +70,7 @@ void ObjectInstanceInfoNode::compute()
 
   if (_out_ports[5].connected)
   {
-    _out_ports[5].out_value = std::make_shared<UnsignedIntegerData>(obj->which() == eMODEL ?
-        static_cast<ModelInstance*>(obj)->uid
-        : static_cast<WMOInstance*>(obj)->uid);
+    _out_ports[5].out_value = std::make_shared<UnsignedIntegerData>(obj->uid);
 
     _node->onDataUpdated(5);
   }

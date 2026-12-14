@@ -6,7 +6,7 @@
 #include <noggit/scripting/script_noise.hpp>
 #include <noggit/scripting/scripting_tool.hpp>
 #include <noggit/MapView.h>
-#include <noggit/World.h>
+#include <noggit/MapChunk.h>
 
 namespace Noggit
 {
