@@ -218,9 +218,11 @@ namespace Noggit::Road
           int const surfaceLayer = textures.texture_id(*surface);
           int const shoulderLayer = separateShoulder ? textures.texture_id(*shoulder) : 0;
           auto const needed = static_cast<std::size_t>(surfaceLayer < 0) + (shoulderLayer < 0);
-          if (textures.num() + needed > MAX_TEXTURE_LAYERS)
+          auto const limit = textures.paintLayerLimit();
+          if ((needed && textures.num() + needed > limit) ||
+              surfaceLayer >= static_cast<int>(limit) || shoulderLayer >= static_cast<int>(limit))
             return fail("Tile [" + std::to_string(index.x) + ',' + std::to_string(index.z)
-                      + "] contains a chunk without room for the selected road materials.");
+                      + "] has no visible slot for the road material. Compact or swap layers in Texture Picker.");
           auto differs = [&](scoped_blp_texture_reference const& texture, int layer,
                              std::optional<texture_heightmapping_data> const& setting) {
             if (!setting)

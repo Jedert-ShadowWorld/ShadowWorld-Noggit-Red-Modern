@@ -40,7 +40,7 @@ namespace Noggit::ClientData
     std::uint64_t records() const { return std::uint64_t{added} + updated + removed; }
   };
 
-  // Exports the saved project overlay, validating the selected core's layouts.
+  // Exports the project DB2 differences from CASC, validating the selected core's layouts.
   RetailLightingExportResult exportRetailLightingHotfix(RetailLightingExportOptions const& options);
   RetailLightingChangeSummary retailLightingChangeSummary();
 

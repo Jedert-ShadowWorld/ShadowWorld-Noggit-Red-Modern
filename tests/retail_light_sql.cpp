@@ -131,7 +131,7 @@ int main(int argc, char** argv)
   QCoreApplication app(argc, argv);
   try
   {
-    if (argc == 6 && QString::fromLocal8Bit(argv[1]) == "--native")
+    if ((argc == 6 || argc == 7) && QString::fromLocal8Bit(argv[1]) == "--native")
     {
       std::vector<LightingSqlTable> tables;
       for (std::string const name : {"Light", "LightData", "LightParams", "LightSkybox"})
@@ -156,7 +156,7 @@ int main(int argc, char** argv)
         table.data = std::move(*data);
         tables.push_back(std::move(table));
       }
-      auto const output = makeRetailLightingHotfixSql(tables, {QString::fromLocal8Bit(argv[2]), {}, 2000000000, 2000000000, 2000000003}, 70575);
+      auto const output = makeRetailLightingHotfixSql(tables, {QString::fromLocal8Bit(argv[2]), {}, 2000000000, 2000000000, 2000000003}, argc == 7 ? std::stoul(argv[6]) : 70575);
       QFile exported(QString::fromLocal8Bit(argv[5]));
       require(exported.open(QIODevice::WriteOnly), "Cannot emit native acceptance SQL");
       require(exported.write(output.sql) == output.sql.size(), "Cannot write native acceptance SQL");
@@ -318,6 +318,29 @@ INSERT INTO light VALUES (42,99,3,'previous',0),(44,88,4,'removed',0);
       "Commented stores must use the generic blob path");
     write(core, "src/server/game/DataStores/DB2Stores.cpp", "#if 0\n" + stores + "\n#endif\n");
     rejected([&] { makeRetailLightingHotfixSql({light()}, options, 70575); }, "Conditional store registration accepted");
+    write(core, "src/server/game/DataStores/DB2Stores.cpp", stores);
+    // Reduced LightData fixture for the 71423 inline ID wire format.
+    write(core, "src/server/game/DataStores/DB2Metadata.h", R"(
+struct LightDataMeta
+{
+  DB2MetaField Fields[3] = {
+    { .Type = FT_INT, .ArraySize = 1, .IsSigned = false },
+    { .Type = FT_FLOAT, .ArraySize = 1, .IsSigned = true },
+    { .Type = FT_SHORT, .ArraySize = 1, .IsSigned = false }
+  };
+  DB2Meta Instance = { .IndexField = 0, .LayoutHash = 0x360DA016 };
+};
+)");
+    auto modern = lightData();
+    modern.layoutHash = 0x360DA016;
+    rejected([&] { makeRetailLightingHotfixSql({modern, lightParams()}, options, 71423); },
+      "External ID accepted for inline LightData");
+    modern.data.columns[0].nonInline = false;
+    for (unsigned i = 0; i < modern.data.columns.size(); ++i)
+      modern.data.columns[i].physicalField = i;
+    auto const modernOutput = makeRetailLightingHotfixSql({modern, lightParams()}, options, 71423);
+    require(modernOutput.sql.contains("(0x87654321, 10, 'ruRU', 0x0a0000000000403f0101, 0)"),
+      "Inline LightData ID missing or duplicated");
     std::cout << "Retail lighting SQL export checks passed\n";
   }
   catch (std::exception const& error)

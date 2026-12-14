@@ -1,4 +1,6 @@
 #include <noggit/client_data/ModernDB2Delta.hpp>
+#include <noggit/client_data/NativeLightingSave.hpp>
+#include <noggit/client_data/RetailLightingHotfixSql.hpp>
 #include <noggit/client_data/ModernMapDB2Writer.hpp>
 #include <noggit/client_data/RetailLightCoordinates.hpp>
 #include <formats/BinaryTable.h>
@@ -87,7 +89,36 @@ struct NativeTable
 {
   std::string name;
   dbc::Table table;
-  NativeTable(std::string const& key, bool) : name(key), table(source.at(key)) {}
+  dbc::FileHeaderInfo header;
+  QString target;
+  std::optional<QByteArray> previous;
+  inline static std::vector<dbc::Table> synthetic;
+  NativeTable(std::string const& key, bool, bool stock = false) : name(key), table(source.at(key))
+  {
+    target = QDir(QString::fromStdString(Noggit::Project::CurrentProject::get()->ProjectPath))
+        .filePath("dbfilesclient/" + QString::fromStdString(key) + ".db2");
+    if (stock || !QFileInfo::exists(target)) return;
+    previous = Noggit::ClientData::readLightingFile(target);
+    if (!table.formatState) table = synthetic.at(previous->toInt());
+    else
+    {
+      std::string error;
+      auto decoded = dbc::BinaryTableCodec::DecodeWdc({previous->cbegin(), previous->cend()}, table.columns, error);
+      if (!decoded) throw std::runtime_error(error);
+      table = std::move(*decoded);
+    }
+  }
+  QByteArray encode() const
+  {
+    if (!table.formatState)
+    {
+      synthetic.push_back(table);
+      return QByteArray::number(int(synthetic.size()-1));
+    }
+    std::string bytes, error;
+    if (!dbc::BinaryTableCodec::EncodeWdc(table, bytes, error)) throw std::runtime_error(name + ": " + error);
+    return QByteArray::fromStdString(bytes);
+  }
   std::size_t idColumn() const
   {
     return std::find_if(table.columns.begin(), table.columns.end(), [](auto const& col) { return col.id; }) - table.columns.begin();
@@ -127,7 +158,7 @@ int main(int argc, char** argv)
     unsigned sourceId = 2688, sourceProfile = 981;
     if (argc == 3)
     {
-      for (std::string name : {"Light", "LightParams", "LightData", "LightSkybox", "ZoneLight"})
+      for (std::string name : {"Light", "LightParams", "LightData", "LightSkybox", "ZoneLight", "ZoneLightPoint"})
       {
         std::string error;
         auto input = std::filesystem::path(argv[1]) / (name + ".db2");
@@ -163,7 +194,7 @@ int main(int argc, char** argv)
     QTemporaryDir project;
     check(project.isValid(), "Temporary project unavailable");
     Noggit::Project::CurrentProject::get()->ProjectPath = project.path().toStdString();
-    check(Noggit::ClientData::retailLightingChangeSummary().records() == 0, "An empty saved overlay reported changes");
+    check(Noggit::ClientData::retailLightingChangeSummary().records() == 0, "Unmodified tables reported differences");
     NativeTable lights("Light", true), params("LightParams", true);
     auto raw = *lights.find(sourceId);
     auto originalProfile = *params.find(sourceProfile);
@@ -187,20 +218,34 @@ int main(int argc, char** argv)
     light.pos.y += 2.f;
     Noggit::ClientData::saveRetailLight(light, 0, profiles);
     NativeTable afterMove("Light", true);
-    LightingHotfix{}.apply(afterMove);
     check(afterMove.find(sourceId)->cells[innerColumn] == raw.cells[innerColumn] &&
           afterMove.find(sourceId)->cells[outerColumn] == raw.cells[outerColumn], "Untouched client falloff was changed");
-    if (argc != 3)
+    check(QDir(project.filePath("dbfilesclient")).entryList(QDir::Files).size() == 1,
+          "Moving a light materialized unrelated CASC tables");
+    if (argc == 3)
+    {
+      NativeTable before("ZoneLightPoint", true);
+      auto const& vertex = before.table.rows.front();
+      auto id = readUInt(vertex, before.idColumn());
+      auto x = columnIndex(before, "Pos[1]");
+      auto z = columnIndex(before, "Pos[0]");
+      float editorX = ZEROPOINT - static_cast<float>(std::get<double>(vertex.cells[x]));
+      float editorZ = ZEROPOINT - static_cast<float>(std::get<double>(vertex.cells[z]));
+      std::array const edits{Noggit::ClientData::RetailZoneLightPointEdit{id, editorX + 8.f, editorZ, editorX, editorZ}};
+      Noggit::ClientData::saveRetailLight(light, 0, profiles, edits);
+      NativeTable after("ZoneLightPoint", true);
+      auto expected = vertex.cells;
+      expected[x] = static_cast<double>(ZEROPOINT - (editorX + 8.f));
+      check(after.find(id) != after.table.rows.end() && after.find(id)->cells == expected,
+            "ZoneLightPoint axis or relationship lost");
+    }
+    else
     {
       using Noggit::ClientData::RetailZoneLightPointEdit;
       float const editorZ = ZEROPOINT - 355.12345f;
       std::array const edits{RetailZoneLightPointEdit{71, ZEROPOINT + 300.f, editorZ, ZEROPOINT + 270.25f, editorZ}};
       Noggit::ClientData::saveRetailLight(light, 0, profiles, edits);
-      LightingHotfix const overlay;
-      auto const& fields = overlay.tables.at("ZoneLightPoint").at(71).fields;
-      check(fields.size() == 1 && fields.contains("Pos[1]"), "A one-axis drag modified unrelated values");
       NativeTable points("ZoneLightPoint", true);
-      overlay.apply(points);
       auto const point = points.find(71);
       check(point != points.table.rows.end() && point->cells[1] == dbc::CellValue{355.12345}
         && point->cells[2] == dbc::CellValue{-300.} && point->cells[3] == dbc::CellValue{u(3)}
@@ -209,7 +254,7 @@ int main(int argc, char** argv)
       std::array const staleEdits{RetailZoneLightPointEdit{71, ZEROPOINT + 310.f, editorZ, ZEROPOINT + 270.25f, editorZ}};
       try { Noggit::ClientData::saveRetailLight(light, 0, profiles, staleEdits); }
       catch (std::runtime_error const&) { conflict = true; }
-      check(conflict && LightingHotfix{}.tables.at("ZoneLightPoint").at(71).fields.at("Pos[1]") == "-300",
+      check(conflict && NativeTable("ZoneLightPoint", true).previous == points.previous,
         "A concurrent edit overwrote a saved zone coordinate");
     }
     float const originalInner = light.r1;
@@ -230,19 +275,16 @@ int main(int argc, char** argv)
     light.edits[0].retailSkyboxEdited = true;
     check(Noggit::ClientData::saveRetailLight(light, 0, profiles) == sourceId, "Editing changed the light ID");
     check(profiles[0] != sourceProfile && profiles[2] == light.skyParams[2], "Shared state was overwritten");
-    LightingHotfix reopened;
-    reopened.apply(lights);
-    reopened.apply(params);
-    check(*params.find(sourceProfile) == originalProfile, "Source profile was modified");
+    lights = NativeTable("Light", true);
+    params = NativeTable("LightParams", true);
+    check(params.find(sourceProfile)->cells == originalProfile.cells, "Source profile was modified");
     auto edited = *lights.find(sourceId);
     check(readUInt(edited,columnIndex(lights,"LightParamsID[0]")) == profiles[0] &&
           std::get<double>(edited.cells[columnIndex(lights,"GameFalloffEnd")]) == 150., "Light edit was lost on reopen");
     NativeTable data("LightData", true), boxes("LightSkybox", true);
-    reopened.apply(data);
-    reopened.apply(boxes);
     auto linkedBox = readUInt(*params.find(profiles[0]),columnIndex(params,"LightSkyboxID"));
     check(dbc::CellToString(boxes.find(linkedBox)->cells[columnIndex(boxes,"Name")]) == AssetKey{}.filepath(),
-          "Skybox CSV quoting did not round trip");
+          "Skybox name did not round trip");
     bool foundColor = false;
     bool foundNewKey = false;
     for (auto const& row : data.table.rows)
@@ -261,31 +303,36 @@ int main(int argc, char** argv)
     light.edits[0].skybox.reset();
     Noggit::ClientData::saveRetailLight(light, 0, profiles);
     NativeTable afterClear("LightParams", true);
-    LightingHotfix{}.apply(afterClear);
     check(profiles[0] == privateProfile &&
           readUInt(*afterClear.find(privateProfile), columnIndex(afterClear,"LightSkyboxID")) == 0,
           "Removing a skybox did not update the existing private profile");
     light.Id = 0;
-    light.edits.clear();
+    // A copy can inherit the only reference to a private profile. Editing
+    // the copy before its first save must not overwrite the original.
+    light.saved = light.edits[0];
+    light.edits[0].skybox = SkyParam::Box{&model};
+    light.edits[0].retailSkyboxEdited = true;
     std::copy(profiles.begin(), profiles.end(), light.skyParams);
     auto added = Noggit::ClientData::saveRetailLight(light, 0, profiles);
+    NativeTable copiedParams("LightParams", true);
+    check(profiles[0] != privateProfile &&
+          copiedParams.find(privateProfile)->cells == afterClear.find(privateProfile)->cells,
+          "Copy changed the original light's private profile");
     Noggit::ClientData::removeRetailLight(sourceId, 0);
     NativeTable finalLights("Light", true);
-    LightingHotfix{}.apply(finalLights);
     check(finalLights.find(added) != finalLights.table.rows.end(), "New light disappeared on reopen");
     check(finalLights.find(sourceId) == finalLights.table.rows.end(), "Deleted client light reappeared");
     Noggit::ClientData::removeRetailLight(added, 0);
     NativeTable afterDelete("Light", true);
-    LightingHotfix{}.apply(afterDelete);
     check(afterDelete.find(added) == afterDelete.table.rows.end(), "Deleted custom light reappeared");
-    auto const tombstones = LightingHotfix{};
-    check(tombstones.tables.at("Light").at(added).operation == "delete", "An exported custom light lost its deletion tombstone");
-    check(tombstones.nextId(afterDelete) > added, "A deleted exported light ID could be reused");
     auto const summary = Noggit::ClientData::retailLightingChangeSummary();
-    std::size_t expectedRecords = 0;
-    for (auto const& [table, entries] : tombstones.tables) expectedRecords += entries.size();
-    check(summary.records() == expectedRecords && summary.removed == 2 && summary.added > 0,
-      "Saved lighting change summary does not match the overlay");
+    check(summary.removed == 1 && summary.added > 0, "Diff must exclude transient project-only lights");
+    check(!QFileInfo::exists(project.filePath("hotfix_Lighting.csv")), "Unexpected CSV write");
+    bool stale = false;
+    try {
+      Noggit::ClientData::publishLighting({{afterDelete.target, QByteArray("stale"), QByteArray("wrong")}});
+    } catch (std::runtime_error const&) { stale = true; }
+    check(stale && NativeTable("Light", true).previous == afterDelete.previous, "Concurrent write lost");
     bool protectedGlobal = false;
     try { Noggit::ClientData::removeRetailLight(1, 0); }
     catch (std::runtime_error const&) { protectedGlobal = true; }

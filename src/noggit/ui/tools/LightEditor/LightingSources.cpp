@@ -97,7 +97,7 @@ void LightEditor::setupRetailLightingSources(QVBoxLayout* layout)
     QDesktopServices::openUrl(QUrl::fromLocalFile(directory.absolutePath()));
   });
 
-  _retail_export = new QPushButton(tr("Export TrinityCore Hotfix SQL"), this);
+  _retail_export = new QPushButton(tr("Optional: export DB2 differences to SQL"), this);
   _retail_export->setObjectName("exportRetailLightingHotfix");
   fileLayout->addWidget(_retail_export);
   connect(_retail_export, &QPushButton::clicked, this, &LightEditor::exportRetailLighting);
@@ -255,8 +255,8 @@ void LightEditor::refreshRetailLightingSource()
 
   if (source == Db2)
   {
-    _retail_output_path = QDir(QString::fromStdString(project->ProjectPath)).filePath("hotfix_Lighting.csv");
-    _retail_source_path->setText(tr("Map %1 · DB2 project-wide overlay\n%2\nSave edited lights here, then export SQL for the server administrator.")
+    _retail_output_path = QDir(QString::fromStdString(project->ProjectPath)).filePath("dbfilesclient");
+    _retail_source_path->setText(tr("Map %1 · Native DB2 lighting\n%2\nProject files take priority over CASC. Save writes only changed tables.")
       .arg(map, QDir::toNativeSeparators(_retail_output_path)));
     _retail_export->setEnabled(QFileInfo::exists(_retail_output_path));
     return;
@@ -352,7 +352,7 @@ void LightEditor::exportRetailLighting()
   }
   if (!summary.records())
   {
-    QMessageBox::information(this, tr("No saved lighting changes"), tr("Save edited DB2 lights to the project overlay before exporting a hotfix."));
+    QMessageBox::information(this, tr("No saved lighting changes"), tr("No lighting differences between project DB2 files and CASC."));
     return;
   }
 
@@ -360,7 +360,7 @@ void LightEditor::exportRetailLighting()
   dialog.setWindowTitle(tr("Export TrinityCore Lighting Hotfix"));
   dialog.setMinimumWidth(620);
   auto* layout = new QVBoxLayout(&dialog);
-  auto* explanation = new QLabel(tr("Export all saved changes from the project's hotfix_Lighting.csv, across all maps. Save each edited DB2 light first.\n\nChoose the target TrinityCore source tree so the exporter can check its DB2 layouts and hotfix support. Ask the server administrator to reserve a Push ID and a range of Unique IDs for this patch."), &dialog);
+  auto* explanation = new QLabel(tr("Export all differences between project lighting DB2 files and CASC, across all maps. Save each edited DB2 light first.\n\nChoose the target TrinityCore source tree so the exporter can check its DB2 layouts and hotfix support. Ask the server administrator to reserve a Push ID and a range of Unique IDs for this patch."), &dialog);
   explanation->setWordWrap(true);
   layout->addWidget(explanation);
   auto* changes = new QLabel(tr("Saved records · %1 added, %2 updated, %3 deleted\nReserve at least %4 consecutive Unique IDs for this export.")

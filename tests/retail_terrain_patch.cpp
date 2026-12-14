@@ -9,6 +9,10 @@ void check(bool condition, char const* message)
   if (!condition) throw std::runtime_error(message);
 }
 
+static_assert(supportsPredominantRemap(70575));
+static_assert(supportsPredominantRemap(71423));
+static_assert(!supportsPredominantRemap(71424));
+
 int main()
 try
 {

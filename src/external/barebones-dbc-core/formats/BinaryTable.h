@@ -1,4 +1,5 @@
 #pragma once
+#include <iosfwd>
 
 #include "core/Table.h"
 
@@ -47,6 +48,7 @@ struct PtchVerification
     bool compressed = false;
 };
 
+FileHeaderInfo InspectStream(std::istream& stream, std::string& error);
 FileHeaderInfo InspectHeader(std::filesystem::path const& path, std::string& error);
 std::optional<Wdc5Verification> VerifyWdc5(std::filesystem::path const& path, std::string& error);
 std::optional<PtchVerification> VerifyPtch(std::filesystem::path const& path, std::string& error);
@@ -62,6 +64,9 @@ public:
     static bool SaveWdb(Table const& table, std::filesystem::path const& path, std::string& error);
     static std::optional<Table> LoadWdc(std::filesystem::path const& path,
         std::vector<Column> columns, std::string& error);
+    static std::optional<Table> DecodeWdc(std::vector<unsigned char> const& bytes,
+        std::vector<Column> columns, std::string& error);
+    static bool EncodeWdc(Table const& table, std::string& bytes, std::string& error);
     static bool SaveWdc(Table const& table, std::filesystem::path const& path, std::string& error);
     static std::optional<Table> LoadWdc5(std::filesystem::path const& path,
         std::vector<Column> columns, std::string& error);

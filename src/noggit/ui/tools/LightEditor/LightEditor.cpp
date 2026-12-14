@@ -923,7 +923,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 			load_light_param(param_combobox->currentIndex());
 			updateLightning();
 			refreshRetailLightingSource();
-			QMessageBox::information(this, "Lighting saved", "Saved to hotfix_Lighting.csv in the project folder.");
+			QMessageBox::information(this, "Lighting saved", "Saved to project DB2 files in dbfilesclient.");
 		}
 		catch (std::exception const& error)
 		{

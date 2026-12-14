@@ -317,6 +317,7 @@ vec4 mists_texture_blend()
   vec3 alpha = texture(alphamap, vec3(vary_texcoord / 8.0, instanceID)).rgb;
 
   int layer_count = instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b;
+  if (retail_terrain) layer_count = min(layer_count, RETAIL_CLIENT_TEXTURE_LAYERS);
 
   alpha.r = mix(alpha.r, 0.0, float(layer_count < 2));
   alpha.g = mix(alpha.g, 0.0, float(layer_count < 3));
@@ -387,10 +388,10 @@ vec4 mists_texture_blend()
 // Retail materials compete across all supported terrain layers.
 vec4 retail_texture_blend()
 {
-  int layer_count = clamp(instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b, 1, 16);
-  float weights[16];
-  float scores[16];
-  vec4 colors[16];
+  int layer_count = clamp(instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b, 1, RETAIL_CLIENT_TEXTURE_LAYERS);
+  float weights[RETAIL_CLIENT_TEXTURE_LAYERS];
+  float scores[RETAIL_CLIENT_TEXTURE_LAYERS];
+  vec4 colors[RETAIL_CLIENT_TEXTURE_LAYERS];
   vec3 alpha = texture(alphamap, vec3(vary_texcoord / 8.0, instanceID)).rgb;
   float alpha_sum = 0.0;
   for (int layer = 1; layer < layer_count; ++layer)
@@ -463,6 +464,7 @@ vec4 texture_blend()
   vec3 alpha = texture(alphamap, vec3(vary_texcoord / 8.0, instanceID)).rgb;
 
   int layer_count = instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b;
+  if (retail_terrain) layer_count = min(layer_count, RETAIL_CLIENT_TEXTURE_LAYERS);
 
   alpha.r = mix(alpha.r, 0.0, float(layer_count < 2));
   alpha.g = mix(alpha.g, 0.0, float(layer_count < 3));
@@ -750,7 +752,7 @@ void main()
   }
 
   // Chunks with more texture layers than the Retail client supports are saved
-  // unchanged but cannot be rendered by the client. Highlight them with a
+  // intact. Only the first eight are rendered. Highlight overflow with a
   // bright red chunk border and a faint red tint, independent of the grid.
   if (draw_layer_overflow_overlay != 0
       && instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b > RETAIL_CLIENT_TEXTURE_LAYERS)

@@ -309,7 +309,8 @@ void main() {
   alpha[0] = alpha[1] = alpha[2] = 1.0f / 16.0f;
   for (int i = 0; i < 12; ++i)
     alpha[(256 + i / 3) * 4 + i % 3] = 1.0f / 16.0f;
-  bool const sixteen_ok = check_pixel(0.125f, 0.125f, 0.875f);
+  // Hidden weights leave their unused share to the implicit base.
+  bool const sixteen_ok = check_pixel(0.625f, 0.125f, 0.375f);
 
   // A height-dominant material with equal alpha must give the same result
   // in slots four and five; the former split formula returned a 50/50 mix.
@@ -332,8 +333,8 @@ void main() {
     blend.setUniformValue("enable_mists_heightmapping", true);
   }
 
-  // Exercise all slices/channels and an implicit layer-zero weight. With 16
-  // equal weights, scores are 11/16 and 1/16; normalized high weight is 88/133.
+  // Fill the eight visible slots. Extra layers carry the same alpha and
+  // compete with maximum height, but must contribute no color or score.
   bool many_height_ok = true;
   for (int count : {8, 16})
     for (int dominant_layer = 0; dominant_layer < count; ++dominant_layer)
@@ -343,10 +344,10 @@ void main() {
       for (int i = 0; i < count; ++i)
       {
         set_layer(i, 0, 0, 0.0f, 1.0f);
-        set_weight(i, 1.0f / count);
+        set_weight(i, 1.0f / 8.0f);
       }
       set_layer(dominant_layer, 2, 15, 10.0f, 1.0f);
-      float const blue = count == 8 ? 1.0f : 88.0f / 133.0f;
+      float const blue = dominant_layer < 8 ? 1.0f : 0.0f;
       many_height_ok &= check_pixel(1.0f - blue, 0.0f, blue);
     }
 
@@ -379,13 +380,23 @@ void main() {
   // layer, including an extended-only material and inactive base materials.
   bool extended_zero_ok = true;
   for (int i = 0; i < 16; ++i) set_layer(i, 0, 0, 0.0f, 0.0f);
-  set_layer(15, 2, 0, 0.0f, 0.0f);
   instances[0][10] = 16;
-  std::fill(alpha.begin(), alpha.end(), 0.0f);
-  set_weight(15, 0.75f);
-  extended_zero_ok &= check_pixel(0.25f, 0.0f, 0.75f);
-  set_weight(15, 1.0f);
-  extended_zero_ok &= check_pixel(0.0f, 0.0f, 1.0f);
+  for (int layer : {7, 8, 15})
+  {
+    set_layer(layer, 2, 0, 0.0f, 0.0f);
+    std::fill(alpha.begin(), alpha.end(), 0.0f);
+    for (bool height : {true, false})
+    {
+      blend.setUniformValue("enable_mists_heightmapping", height);
+      for (float weight : {0.75f, 1.0f})
+      {
+        set_weight(layer, weight);
+        float blue = layer < 8 ? weight : 0.0f;
+        extended_zero_ok &= check_pixel(1.0f - blue, 0.0f, blue);
+      }
+    }
+  }
+  blend.setUniformValue("enable_mists_heightmapping", true);
 
   // Signed slice zero must stay non-specular after sharing an array page.
   bool signed_slice_ok = true;
@@ -706,7 +717,7 @@ void main() {
               << " vertex-animation=" << animation_ok << " holes=" << holes_ok << " gl=" << gl_ok << '\n';
     return 1;
   }
-  std::cout << "PASS: GPU pixels verify MHID, zero-height safety, 4/5/16-layer weights, "
+  std::cout << "PASS: GPU pixels verify MHID, zero-height safety, 4/5/8-layer weights and invisible slots 9-16, "
                "zero-base/extended-only blending, global height competition, real seam layer permutation, extended UV scale, "
                "Retail-only dispatch, original non-Retail height blending, 13 samplers, production vertex animation "
                "and exact Retail/legacy hole vertices.\n";

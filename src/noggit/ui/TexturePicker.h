@@ -11,6 +11,7 @@
 class MapChunk;
 class QGridLayout;
 class QLabel;
+class QComboBox;
 
 namespace Noggit
 {
@@ -32,14 +33,15 @@ namespace Noggit
       // enough to be called on every paint stroke
       void refreshIfTexturesChanged();
       void setTexture(size_t id, current_texture*);
-      void shiftSelectedTextureLeft();
-      void shiftSelectedTextureRight();
+      enum class Edit { Add, Remove, Replace, Left, Right, Swap };
+      void refreshLayers(int layer);
       MapChunk* chunk() const { return _chunk; }
 
     private:
       void update(bool set_changed = true);
 
       QGridLayout* layout;
+      QComboBox* _layer = nullptr;
       bool _display_alphamaps = true;
 
       std::vector<current_texture*> _labels;
@@ -54,8 +56,7 @@ namespace Noggit
 
     signals:
       void set_texture(scoped_blp_texture_reference texture);
-      void shift_left();
-      void shift_right();
+      void editLayer(Edit operation, int layer, int destination);
       void remove_unused_hidden_layers();
       void compact_hidden_layers();
     };

@@ -20,11 +20,21 @@ in their respective modern map formats. WotLK projects continue to save in the
 WotLK format. Cross-version conversion is planned for a later release; saving
 a project does not convert it to another client version.
 
-The editor enables loading, painting, rendering, and saving up to **16 terrain
-texture layers per chunk in all four project types**. Each project still saves
-in its selected client format: WotLK stays WotLK, while Shadowlands, Retail,
-and Forever use their respective modern formats. The editor's 16-layer limit
-does not by itself guarantee that every game client accepts every layer setup.
+The editor stores up to **16 terrain texture layers per chunk**. For Retail
+12.1.7, the game and editor display **slots 1–8**. Ordinary painting, stamps
+and roads use these eight slots. Existing layers 9–16 are kept when saving.
+Other project types keep their existing layer limits.
+
+In the texture picker, choose a target slot from the list. **Replace** applies
+the palette texture without losing that slot's painted weight. **Swap with...**
+exchanges layers and weights, including between visible and hidden slots.
+Use the arrows to reorder, **Remove** to delete or **+** to add the palette
+texture. Adding a hidden layer requires confirmation. Ctrl+Z undoes edits.
+
+For chunks with extra layers, **Remove zero-weight (>8)** clears unused
+hidden slots. **Compact to 8** reclaims unused slots across the chunk when
+the weighted layers fit. If more than eight layers have weight, decide which
+ones to move or remove explicitly.
 
 ## Preview
 

@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstring>
 #include <fstream>
+#include <sstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -139,8 +140,11 @@ CellValue NumericCell(std::uint64_t raw, Column const& column, std::uint32_t bit
 {
     if (column.type == ValueType::Float)
         return static_cast<double>(std::bit_cast<float>(static_cast<std::uint32_t>(raw)));
+    // Common and pallet entries occupy 32 bits even for uint8/uint16.
+    // Upper padding is not part of the DBD value (e.g. LightData.Time).
     if (column.type == ValueType::UnsignedInteger)
-        return raw;
+        return column.storageBits && column.storageBits < 64
+            ? raw & ((std::uint64_t{1} << column.storageBits) - 1) : raw;
     auto const signedBits = forceSigned ? bits : std::min(column.storageBits, bits == 0 ? column.storageBits : bits);
     return SignExtend(raw, signedBits);
 }
@@ -280,6 +284,16 @@ std::optional<Table> BinaryTableCodec::LoadWdc(std::filesystem::path const& path
     stream.read(reinterpret_cast<char*>(bytes.data()), length);
     if (!stream) return fail("Could not read " + path.string());
 
+    auto table = DecodeWdc(bytes, std::move(columns), error);
+    if (table) table->path = path;
+    return table;
+}
+
+std::optional<Table> BinaryTableCodec::DecodeWdc(std::vector<unsigned char> const& bytes,
+    std::vector<Column> columns, std::string& error)
+{
+    auto fail = [&](std::string message) -> std::optional<Table> { error = std::move(message); return std::nullopt; };
+    if (bytes.size() < WdcHeaderSize) return fail("The WDC file is truncated.");
     auto state = std::make_shared<WdcState>();
     if (std::memcmp(bytes.data(), "WDC1", 4) == 0) state->format = FileFormat::WDC1;
     else if (std::memcmp(bytes.data(), "WDC2", 4) == 0) state->format = FileFormat::WDC2;
@@ -385,7 +399,6 @@ std::optional<Table> BinaryTableCodec::LoadWdc(std::filesystem::path const& path
             state->fields[i].offset = static_cast<std::int16_t>(U16(bytes, fieldMetaOffset + i * 4 + 2));
         }
         Table table;
-        table.path = path;
         table.format = state->format;
         table.columns = std::move(columns);
         table.formatState = state;
@@ -573,7 +586,6 @@ std::optional<Table> BinaryTableCodec::LoadWdc(std::filesystem::path const& path
     }
 
     Table table;
-    table.path = path;
     table.format = state->format;
     table.columns = std::move(columns);
     table.formatState = state;
@@ -733,6 +745,24 @@ std::optional<Table> BinaryTableCodec::LoadWdc(std::filesystem::path const& path
 }
 
 bool BinaryTableCodec::SaveWdc(Table const& table, std::filesystem::path const& path, std::string& error)
+{
+    std::string encoded;
+    if (!EncodeWdc(table, encoded, error)) return false;
+    auto temporary = path; temporary += ".tmp";
+    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+    if (!file) { error = "Could not create temporary WDC."; return false; }
+    file.write(encoded.data(), encoded.size());
+    file.close();
+    if (!file)
+    {
+        error = "Failed writing WDC.";
+        std::error_code ignored; std::filesystem::remove(temporary, ignored);
+        return false;
+    }
+    return ReplaceWithBackup(temporary, path, error);
+}
+
+bool BinaryTableCodec::EncodeWdc(Table const& table, std::string& result, std::string& error)
 {
     auto state = std::dynamic_pointer_cast<WdcState>(table.formatState);
     if (!state || state->format != table.format) { error = "The WDC editing state is missing; reopen the source file before saving."; return false; }
@@ -934,10 +964,7 @@ bool BinaryTableCodec::SaveWdc(Table const& table, std::filesystem::path const& 
     std::int32_t minimum = 0, maximum = 0;
     if (!ids.empty()) { auto const bounds = std::minmax_element(ids.begin(), ids.end()); minimum = *bounds.first; maximum = *bounds.second; }
 
-    auto temporary = path; temporary += ".tmp";
-    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-    if (!output) { error = "Could not create a temporary WDC file beside the destination."; return false; }
-
+    std::ostringstream output(std::ios::binary);
     auto writeCommonHeader = [&]() {
         WriteU32(output, rowCount); WriteU32(output, static_cast<std::uint32_t>(state->fields.size()));
         WriteU32(output, state->recordSize); WriteU32(output, stringSize); WriteU32(output, state->tableHash);
@@ -1034,15 +1061,10 @@ bool BinaryTableCodec::SaveWdc(Table const& table, std::filesystem::path const& 
         if (state->format == FileFormat::WDC1) { writeRecords(); writeColumnMetadata(); writeRelationships(); }
         else { writeColumnMetadata(); writeRecords(); writeRelationships(); }
     }
-    output.close();
-    if (!output)
-    {
-        error = "Failed while writing the temporary WDC file.";
-        std::error_code ignored; std::filesystem::remove(temporary, ignored);
-        return false;
-    }
+    if (!output) { error = "Failed encoding WDC."; return false; }
+    auto encoded = output.str();
     std::string verifyError;
-    auto reloaded = LoadWdc(temporary, table.columns, verifyError);
+    auto reloaded = DecodeWdc({encoded.begin(), encoded.end()}, table.columns, verifyError);
     bool matches = reloaded && reloaded->rows.size() == table.rows.size();
     if (matches)
     {
@@ -1052,10 +1074,9 @@ bool BinaryTableCodec::SaveWdc(Table const& table, std::filesystem::path const& 
     if (!matches)
     {
         error = "The rebuilt WDC file failed validation: " + (verifyError.empty() ? "decoded values changed during the round trip." : verifyError);
-        std::error_code ignored; std::filesystem::remove(temporary, ignored);
         return false;
     }
-    if (!ReplaceWithBackup(temporary, path, error)) return false;
+    result = std::move(encoded);
     error.clear();
     return true;
 }

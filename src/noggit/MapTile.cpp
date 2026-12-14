@@ -736,7 +736,7 @@ std::vector<std::string> MapTile::textureLayerWarnings() const
   message << chunks_over_limit << " of 256 chunks use more than "
           << RETAIL_CLIENT_TEXTURE_LAYERS << " texture layers (up to " << max_layers
           << ", " << excess_layers << " excess layer(s)); layers are saved unchanged, "
-             "but layers above slot " << (RETAIL_CLIENT_TEXTURE_LAYERS - 1)
+             "but layers above slot " << RETAIL_CLIENT_TEXTURE_LAYERS
           << " will not appear in the Retail client.";
   warnings.push_back(message.str());
   return warnings;

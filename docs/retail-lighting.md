@@ -9,7 +9,7 @@ Expand **Files and patch export** for the output path and patch actions.
 
 | Source | Editor support | Patch output |
 |---|---|---|
-| Atmosphere and sky, DB2 | Local sources, radii, zone boundary vertices, state-specific profiles, color bands and skybox selection | Save the project overlay, then export TrinityCore SQL |
+| Atmosphere and sky, DB2 | Local sources, radii, zone boundary vertices, state-specific profiles, color bands and skybox selection | Save changed DB2 tables in the project’s `dbfilesclient` folder |
 | Map point lights, `_lgt.wdt` | Add, edit, delete, discard and reload `MPL3` sources | Include the saved map satellite in the client patch |
 | Terrain colors, ADT `MCCV` | Shader Painter and the vertex-color preview switch | Include the saved split ADT files in the client patch |
 | Baked terrain shadows, ADT `MCSH` | Inspect, set or erase an individual shadow cell with undo and redo | Save the map and include the edited ADT shown in the inspector |
@@ -113,27 +113,37 @@ Enable **Hold atmosphere preview** to keep its profile active while moving
 the camera. Return to the map-wide list to choose another profile, including
 the global light. Save edits with **Save Project Lighting**.
 
-The project-root `hotfix_Lighting.csv` stores operations and field values for
-`Light`, `LightParams`, `LightData`, `LightSkybox` and moved `ZoneLightPoint`
-records. The same project loads this overlay on top of its effective DB2
-tables. A boundary move changes the vertex position and retains its record ID,
-point order and zone reference. If another editor changes the same coordinate,
-reopen the map and review their edit before saving yours. Profile changes are private to the selected
-source and state. Shared original profiles remain available to other lights.
-Use Del or **Delete Selected Light** to remove an editable local DB2 source.
-Global sources and sources used by ZoneLight polygons are protected.
+Retail reads each table from the project's `dbfilesclient` directory first.
+If the file is absent, Noggit reads it from CASC. Opening a map does not
+create copies. An unreadable project file must be repaired or restored.
 
-Review and version the CSV alongside the map project. Include any intentional
-project-local DB2 files that supply its baseline. The export includes saved
-overlay changes across all maps in that project. Finish saving DB2 edits before
-exporting. Deletions remain recorded even when the deleted light was originally
-added through the editor, allowing a later package to remove an already
-deployed addition.
+**Save Project Lighting** writes only changed tables. Moving a light can
+create just `light.db2`. Profiles, time keys, skyboxes and polygon vertices
+use `lightparams.db2`, `lightdata.db2`, `lightskybox.db2` and
+`zonelightpoint.db2`. Noggit edits and validates rows in memory before
+staging one replacement per changed table. It checks for changes during
+the save and attempts rollback on a commit error. Keep backups because an
+interrupted multi-file save can leave the project partially updated.
+
+Shared and stock profiles are cloned for the edited light and state.
+Later edits can reuse a private project profile. A boundary move retains
+the vertex ID, order and zone reference. Reopen the map if another editor
+changes the same vertex. Use Del or **Delete Selected Light** to remove a
+local light. Global lights and those referenced by ZoneLight are protected.
+
+Version the changed DB2 files together. Old `hotfix_Lighting.csv` files
+are left on disk and no longer applied automatically. Check older projects
+for CSV-only changes and migrate them before continuing work.
+
+Optional SQL export compares saved project tables across all maps with the
+current CASC data. It has no deployment history. Removing a project-only
+light leaves no deletion record for SQL export, and its ID can be reused.
+Track such removals separately if earlier additions were already deployed.
 
 ## Export a TrinityCore hotfix
 
 1. On the DB2 source page, expand **Files and patch export** and choose
-   **Export TrinityCore Hotfix SQL**.
+   **Optional: export DB2 differences to SQL**.
 2. Select the target core source directory containing `src/server`. The
    exporter checks that core's DB2 metadata, loaded stores, field types and
    prepared-statement columns against the project's actual DB2 layouts.

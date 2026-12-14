@@ -374,9 +374,7 @@ int main(int argc, char** argv)
     auto* activeProject = Noggit::Project::CurrentProject::get();
     activeProject->ProjectPath = project.path().toStdString();
     activeProject->ClientData->root = activeProject->ProjectPath;
-    QFile overlay(project.filePath("hotfix_Lighting.csv"));
-    require(overlay.open(QIODevice::WriteOnly), "overlay fixture");
-    overlay.close();
+    require(QDir(project.path()).mkpath("dbfilesclient"), "native DB2 directory");
 
     World world;
     auto& file = world.render.file;

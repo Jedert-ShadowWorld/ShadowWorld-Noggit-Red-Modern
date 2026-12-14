@@ -462,7 +462,11 @@ add_custom_command(TARGET noggit POST_BUILD
 add_custom_command(TARGET noggit POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${PROJECT_SOURCE_DIR}/dist/native-db2-definitions"
-        "$<TARGET_FILE_DIR:noggit>/native-db2-definitions")
+        "$<TARGET_FILE_DIR:noggit>/native-db2-definitions"
+        # Runtime and native writer must select the same Retail layouts.
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${PROJECT_SOURCE_DIR}/dist/native-db2-definitions"
+        "$<TARGET_FILE_DIR:noggit>/definitions")
 
 # TODO : git repo
 add_custom_command(TARGET noggit POST_BUILD

@@ -217,12 +217,10 @@ Selecting a source in either list sets the target for the action buttons.
 When you change a radius, the editor adjusts the other radius if needed to
 keep the inner radius within the outer radius.
 
-Retail saves and rereads `hotfix_Lighting.csv` at the project root. The file
-contains `Table,Operation,ID,Field,Value` rows for Light, LightParams,
-LightData and LightSkybox. It records `add`, `update` and `delete` operations
-against the project's effective DB2 data. Profile changes are isolated to the
-selected light and state. The CSV can be shared with the project and is a
-Noggit overlay format. ZoneLight geometry and game deployment are separate.
+Retail reads lighting DB2 tables from the project first and falls back to
+CASC for missing files. Save changes directly to the project's `dbfilesclient`
+directory. See [Retail lighting](retail-lighting.md#save-db2-work-for-the-team)
+for shared profiles, zone boundaries and migration from earlier CSV projects.
 
 ### Map point lights
 

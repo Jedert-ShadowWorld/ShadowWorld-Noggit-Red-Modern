@@ -152,12 +152,14 @@ namespace Noggit::ClientData
       if (!ok || !table.tableHash || layout != table.layoutHash)
         throw std::runtime_error(table.name + " layout does not match the selected TrinityCore. Use matching client/core definitions.");
       auto const index = requireMatch(meta, "\\.IndexField\\s*=\\s*(-?\\d+)", name + " index field").toInt();
-      if (index != -1)
-        throw std::runtime_error("Lighting export expects the native external ID layout.");
+      // LightData 12.1.7 carries its ID as the first field in the wire record.
+      bool const inlineId = name == "LightData" && layout == 0x360DA016 && index == 0;
 
       std::vector<std::size_t> nativeColumns;
       auto const id = std::find_if(table.data.columns.begin(), table.data.columns.end(), [](auto const& column) { return column.id; });
       if (id == table.data.columns.end()) throw std::runtime_error(table.name + " has no native ID column.");
+      if (inlineId ? (id->nonInline || id->physicalField != 0) : (index != -1 || !id->nonInline))
+        throw std::runtime_error(table.name + " ID layout differs from TrinityCore.");
       nativeColumns.push_back(id - table.data.columns.begin());
       for (std::size_t i = 0; i < table.data.columns.size(); ++i)
       {
@@ -188,7 +190,7 @@ namespace Noggit::ClientData
       Target target;
       QRegularExpression fieldPattern("\\.Type\\s*=\\s*(FT_[A-Z_]+)\\s*,\\s*\\.ArraySize\\s*=\\s*(\\d+)\\s*,\\s*\\.IsSigned\\s*=\\s*(true|false)");
       auto fields = fieldPattern.globalMatch(meta);
-      std::size_t ordinal = 1;
+      std::size_t ordinal = inlineId ? 0 : 1;
       while (fields.hasNext())
       {
         auto const field = fields.next();

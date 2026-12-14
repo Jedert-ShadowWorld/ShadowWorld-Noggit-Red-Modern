@@ -59,6 +59,7 @@ public:
              , Noggit::NoggitRenderContext context, MapChunkHeader const& header);
 
   int addTexture(scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited = {});
+  void replaceLayer(std::size_t layer, scoped_blp_texture_reference replacement);
   void eraseTexture(size_t id);
   void eraseTextures();
   // return true if at least 1 texture has been erased
@@ -88,6 +89,7 @@ public:
                       , scoped_blp_texture_reference replacement_texture
                       , bool entire_chunk = false
                       );
+  std::size_t paintLayerLimit() const;
   bool canPaintTexture(scoped_blp_texture_reference const& texture);
 
   const std::string& filename(size_t id);

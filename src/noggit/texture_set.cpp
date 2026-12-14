@@ -326,6 +326,17 @@ int TextureSet::addTexture(scoped_blp_texture_reference texture, std::optional<t
   return texLevel;
 }
 
+// The picker targets a slot, including repeated diffuse IDs with distinct
+// metadata. Preserve its alpha and flags without merging any other slot.
+void TextureSet::replaceLayer(std::size_t layer, scoped_blp_texture_reference replacement)
+{
+  if (layer >= nTextures) return;
+  replacement->wait_until_loaded();
+  textures[layer] = std::move(replacement);
+  resetHeightMapping(layer);
+  markDirty();
+}
+
 bool TextureSet::replace_texture (scoped_blp_texture_reference const& texture_to_replace, scoped_blp_texture_reference replacement_texture)
 {
   if (texture_to_replace == replacement_texture)
@@ -513,6 +524,12 @@ void TextureSet::eraseTexture(size_t id)
   _need_lod_texture_map_update = true;
 }
 
+std::size_t TextureSet::paintLayerLimit() const
+{
+  return Noggit::Application::NoggitApplication::instance()->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL
+      ? RETAIL_CLIENT_TEXTURE_LAYERS : MAX_TEXTURE_LAYERS;
+}
+
 bool TextureSet::canPaintTexture(scoped_blp_texture_reference const& texture)
 {
   if (nTextures)
@@ -521,11 +538,11 @@ bool TextureSet::canPaintTexture(scoped_blp_texture_reference const& texture)
     {
       if (textures[k] == texture)
       {
-        return true;
+        return k < paintLayerLimit();
       }
     }
 
-    return nTextures < MAX_TEXTURE_LAYERS;
+    return nTextures < paintLayerLimit();
   }
 
   return true;
@@ -677,7 +694,19 @@ int TextureSet::compactLayersBelow(std::size_t limit)
   }
 
   if (needed_slots > limit)
-    return -1;
+  {
+    // A completely covered base can be reclaimed only if every texel
+    // sums to exactly 255. Otherwise promotion would change its weights.
+    if (needed_slots != limit + 1) return -1;
+    for (std::size_t pixel = 0; pixel < 4096; ++pixel)
+      if (sum_alpha(pixel) != 255) return -1;
+    for (std::size_t layer = 1; layer < nTextures; ++layer)
+      if (layer_has_visible_weight(alphamaps, layer))
+      {
+        swap_layers(0, static_cast<int>(layer));
+        break;
+      }
+  }
 
   // Erasing zero-weight layers from the top shifts every weighted layer down,
   // so the remaining layers end up in slots 0..needed_slots-1.
@@ -715,7 +744,7 @@ int TextureSet::get_texture_index_or_add(scoped_blp_texture_reference texture, f
   {
     if (textures[i] == texture)
     {
-      return i;
+      return target != 0 && i >= paintLayerLimit() ? -1 : i;
     }
   }
 
@@ -725,7 +754,8 @@ int TextureSet::get_texture_index_or_add(scoped_blp_texture_reference texture, f
     return -1;
   }
 
-  if (nTextures == MAX_TEXTURE_LAYERS && !eraseUnusedTextures())
+  auto const limit = paintLayerLimit();
+  if (nTextures >= limit && (limit != MAX_TEXTURE_LAYERS || !eraseUnusedTextures()))
   {
     return -1;
   }
@@ -910,8 +940,9 @@ bool TextureSet::stampTexture(float xbase, float zbase, float x, float z, Brush*
     return false;
   }
 
-  // cleanup
-  eraseUnusedTextures();
+  // Automatic cleanup could promote a hidden layer across the Retail limit.
+  if (nTextures <= paintLayerLimit())
+    eraseUnusedTextures();
 
   _chunk->registerChunkUpdate(ChunkUpdateFlags::ALPHAMAP); 
   _need_lod_texture_map_update = true;
@@ -991,8 +1022,9 @@ bool TextureSet::paintTexture(float xbase, float zbase, float x, float z, Brush*
     return false;
   }
 
-  // cleanup
-  eraseUnusedTextures();
+  // Automatic cleanup could promote a hidden layer across the Retail limit.
+  if (nTextures <= paintLayerLimit())
+    eraseUnusedTextures();
 
   _chunk->registerChunkUpdate(ChunkUpdateFlags::ALPHAMAP); 
   _need_lod_texture_map_update = true;
@@ -1047,6 +1079,10 @@ bool TextureSet::replace_texture( float xbase
       new_tex_level = i;
     }
   }
+
+  if (paintLayerLimit() == RETAIL_CLIENT_TEXTURE_LAYERS &&
+      (new_tex_level >= RETAIL_CLIENT_TEXTURE_LAYERS || (new_tex_level < 0 && nTextures >= RETAIL_CLIENT_TEXTURE_LAYERS)))
+    return false;
 
   if (old_tex_level == -1 || (new_tex_level == -1 && nTextures == MAX_TEXTURE_LAYERS && !eraseUnusedTextures()))
   {

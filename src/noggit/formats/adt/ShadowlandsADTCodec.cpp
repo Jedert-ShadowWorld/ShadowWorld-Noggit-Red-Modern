@@ -189,7 +189,7 @@ namespace Noggit::Formats::ADT
     {
       std::span<std::uint32_t const> old_ids;
       std::span<std::uint32_t const> new_ids;
-      bool build70575 = false;
+      bool verifiedPredominantLayout = false;
     };
 
     struct PredominantSlotChanges
@@ -270,7 +270,7 @@ namespace Noggit::Formats::ADT
       };
       auto const old = materials(source, before, palette.old_ids);
       auto const live = materials(edited, after, palette.new_ids);
-      PredominantSlotChanges result{old.size() > live.size(), palette.build70575 && old.size() <= 16 && live.size() <= 16, {}};
+      PredominantSlotChanges result{old.size() > live.size(), palette.verifiedPredominantLayout && old.size() <= 16 && live.size() <= 16, {}};
       for (std::size_t i = 0; i < old.size(); ++i)
       {
         auto const sameSlot = i < live.size();
@@ -2855,8 +2855,8 @@ namespace Noggit::Formats::ADT
         std::memcpy(old_texture_ids.data(), old_tex0.data() + mdid->payload, mdid->size);
     }
     auto* project = Noggit::Project::CurrentProject::get();
-    bool const build70575 = edits && project->ClientDatabase && project->buildId() == 70575;
-    TexturePaletteRemap const texture_remap{old_texture_ids, texture_ids, build70575};
+    bool const verifiedPredominantLayout = edits && project->ClientDatabase && RetailTerrainPatch::supportsPredominantRemap(project->buildId());
+    TexturePaletteRemap const texture_remap{old_texture_ids, texture_ids, verifiedPredominantLayout};
     std::array<bool, 256> texShadowMaps{};
     std::array<PredominantSlotChanges, 256> slot_changes{};
     auto tex0 = rewrite_mcnks(old_tex0, legacy_adt, false, edits, texShadowMaps, edits ? &texture_remap : nullptr, &slot_changes);

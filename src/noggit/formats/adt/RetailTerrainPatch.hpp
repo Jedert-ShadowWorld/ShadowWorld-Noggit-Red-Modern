@@ -36,7 +36,12 @@ namespace Noggit::Formats::ADT::RetailTerrainPatch
     return static_cast<unsigned>(missing.size());
   }
 
-  // In build 70575 the first MPTX plane contributes bit 2 of the slot.
+  constexpr bool supportsPredominantRemap(unsigned build)
+  {
+    return build == 70575 || build == 71423;
+  }
+
+  // In builds 70575 and 71423 the first MPTX plane contributes bit 2 of the slot.
   // Native evidence covers factors 0 and 1 and slots 0..7 only.
   template<class Fallback>
   inline std::array<std::uint8_t, 16> remapPredominant70575(std::span<std::uint8_t,16> base,

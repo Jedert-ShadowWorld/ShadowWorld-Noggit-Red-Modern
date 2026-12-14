@@ -587,15 +587,15 @@ namespace
       // Erase/subtract over a missing layer is naturally a no-op, so the layer
       // budget checks below only matter when the shape really writes weight.
       if (texels_changed <= 0) continue;
+      if (protect_over_8 && slot >= Noggit::Mapping::maskPainterClientLayerLimit)
+      {
+        auto item = chunkJson(*chunk);
+        item[QStringLiteral("layers")] = int(set.num());
+        skipped_over_8.append(item);
+        continue;
+      }
       if (add_layer)
       {
-        if (protect_over_8 && int(set.num()) >= Noggit::Mapping::maskPainterClientLayerLimit)
-        {
-          auto item = chunkJson(*chunk);
-          item[QStringLiteral("layers")] = int(set.num());
-          skipped_over_8.append(item);
-          continue;
-        }
         if (int(set.num()) >= Noggit::Mapping::maskPainterLayerLimit)
         {
           auto item = chunkJson(*chunk);
@@ -687,7 +687,7 @@ namespace
 
     if (!skipped_over_8.isEmpty())
       warnings.push_back(QString("%1 chunk(s) already have %2 or more layers and were not painted "
-                                 "(protect_over_8). Disable it to add layers up to %3.")
+                                 "(protect_over_8). Slots above %2 are storage only (maximum %3).")
                            .arg(skipped_over_8.size())
                            .arg(Noggit::Mapping::maskPainterClientLayerLimit)
                            .arg(Noggit::Mapping::maskPainterLayerLimit));

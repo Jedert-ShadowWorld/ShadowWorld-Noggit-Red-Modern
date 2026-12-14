@@ -675,7 +675,7 @@ namespace
         if (index < 0)
         {
           index = int(set.num() + patch.added.size());
-          if (index >= MAX_TEXTURE_LAYERS) throw std::runtime_error("The mask exceeds a chunk's material capacity.");
+          if (index >= int(set.paintLayerLimit())) throw std::runtime_error("The mask needs a new visible layer. Compact the chunk first.");
           std::optional<texture_heightmapping_data> settings;
           auto profile = record["settings"].toObject().value(it.key()).toArray();
           if (profile.size() == 3)
@@ -1086,9 +1086,12 @@ namespace
             if (!set) throw std::runtime_error("Chunk has no terrain texture set.");
             auto const& current = *set->getTextures();
             auto& planned = additions[chunk];
-            if (std::find(current.begin(), current.end(), *s.texture) != current.end()
+            auto const existing = std::find(current.begin(), current.end(), *s.texture);
+            if (existing != current.end() && std::size_t(existing - current.begin()) >= set->paintLayerLimit())
+              throw std::runtime_error("The selected layer is hidden. Swap it into a visible slot first.");
+            if (existing != current.end()
                 || std::find(planned.begin(), planned.end(), *s.texture) != planned.end()) continue;
-            if (set->num() + planned.size() >= MAX_TEXTURE_LAYERS)
+            if (set->num() + planned.size() >= set->paintLayerLimit())
               throw std::runtime_error("A touched chunk has no free texture layer. Sample its layers or reduce the footprint.");
             planned.push_back(*s.texture);
           }
