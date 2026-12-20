@@ -109,7 +109,28 @@ int main(int argc, char** argv)
       require(foundCopy,"Pasted WMO LOD placement was omitted");
       auto newM2=a;newM2.uniqueID=123456;
       auto mixedSaved=rewrite_obj1(mwdsOriginal,record_bytes(std::vector<ENTRY_MDDF>{a,b,newM2}),record_bytes(pasted),nullptr,{},&runtimeSources);
-      require(mixedSaved==pastedLod,"New primary-only M2 changed existing M2/WMO LOD metadata");
+      bool foundNewM2=false;
+      for (auto const& [offset,row] : RetailObjectTransfer::read(mixedSaved,true))
+        if (!row.wmo && RetailObjectTables::word(row.record,4)==123456) {
+          foundNewM2=true;
+          require(row.levels==1,"New M2 lacks near-range membership");
+        }
+      require(foundNewM2,"New M2 omitted while WMO metadata is present");
+      require(rewrite_obj1(mwdsOriginal,record_bytes(std::vector<ENTRY_MDDF>{a,b,newM2}),record_bytes(pasted),nullptr,{},&runtimeSources,
+        {placement_key(newM2.nameID,newM2.uniqueID)})==pastedLod,"Existing primary-only M2 changed LOD policy");
+      auto primaryM2Only=make_chunk(fourcc('M','D','D','F'),record_bytes(std::vector<ENTRY_MDDF>{a,b,newM2}));
+      auto primaryWmos=make_chunk(fourcc('M','O','D','F'),record_bytes(pasted));
+      primaryM2Only.insert(primaryM2Only.end(),primaryWmos.begin(),primaryWmos.end());
+      auto extraM2=newM2;extraM2.uniqueID=123457;
+      auto savedM2Policy=obj1_for_save(primaryM2Only,pastedLod,
+        record_bytes(std::vector<ENTRY_MDDF>{a,b,newM2,extraM2}),record_bytes(pasted),&runtimeSources);
+      bool foundExtra=false;
+      for(auto const&[offset,row]:RetailObjectTransfer::read(savedM2Policy,true)) {
+        auto uid=RetailObjectTables::word(row.record,4);
+        require(row.wmo || uid!=123456,"Save synthesized known primary-only M2 membership");
+        if(!row.wmo && uid==123457)foundExtra=true;
+      }
+      require(foundExtra,"Save omitted genuinely new M2 alongside primary-only M2");
       RetailObjectTables::validate(mixedSaved,true);
       require(rewrite_obj1(mixedSaved,record_bytes(std::vector<ENTRY_MDDF>{a,b,newM2}),record_bytes(pasted),nullptr,{},&runtimeSources)==mixedSaved,
         "Repeated save with new primary-only M2 changed OBJ1 bytes");
@@ -147,6 +168,25 @@ int main(int argc, char** argv)
         record_bytes(std::vector<ENTRY_MDDF>{moved,b}),record_bytes(withPrimaryOnly));
       require(RetailObjectTables::count(RetailObjectTables::chunks(retainedAbsence),"DMLM",40)==2,
         "Later save synthesized an intentionally absent LOD WMO");
+      auto fresh=only;fresh.uniqueID=1000;fresh.flags=0x0c;fresh.doodadSet=1;
+      auto withFresh=withPrimaryOnly;withFresh.push_back(fresh);
+      RetailObjectTransfer::WmoSources freshSources;
+      auto savedFresh=obj1_for_save(beforePrimary,mixed,
+        record_bytes(std::vector<ENTRY_MDDF>{a,b}),record_bytes(withFresh),&freshSources);
+      bool foundFresh=false;
+      for(auto const& [offset,row]:RetailObjectTransfer::read(savedFresh,true))
+      {
+        if (!row.wmo) continue;
+        auto const uid=RetailObjectTables::word(row.record,4);
+        require(uid!=999,"Existing primary-only WMO gained a LOD entry");
+        if (uid!=1000) continue;
+        LodMapObject entry{};
+        std::memcpy(&entry,row.record.data(),sizeof(entry));
+        require(row.levels==1 && entry.flags==fresh.flags && entry.doodadSet==fresh.doodadSet,
+          "Fresh WMO near LOD did not preserve placement settings");
+        foundFresh=true;
+      }
+      require(foundFresh,"Fresh WMO is missing from near LOD");
       bool rejected=false;
       auto bad=replace_top_level_chunk(original,fourcc('M','L','M','B'),make_chunk(fourcc('M','L','M','B'),{0x26}));
       auto obj0=make_chunk(fourcc('M','D','D','F'),record_bytes(std::vector<ENTRY_MDDF>{a,b}));

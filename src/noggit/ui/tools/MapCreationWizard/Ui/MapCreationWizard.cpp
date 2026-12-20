@@ -5,6 +5,7 @@
 #include <noggit/application/Utils.hpp>
 #include <noggit/DBC.h>
 #include <noggit/client_data/ModernMapDB2Writer.hpp>
+#include <noggit/project/MapCopies.hpp>
 #include <noggit/Log.h>
 #include <noggit/MapChunk.h>
 #include <noggit/project/CurrentProject.hpp>
@@ -246,6 +247,25 @@ MapCreationWizard::MapCreationWizard(std::shared_ptr<Project::NoggitProject> pro
   auto discard_btn = new QPushButton("Discard", this);
   btn_row_layout->addWidget(save_btn);
   btn_row_layout->addWidget(discard_btn);
+  if (Noggit::Project::MapCopies::supported())
+  {
+    auto copies = new QPushButton("Duplicate / sync map...", this);
+    copies->setAccessibleName("map_wizard_duplicate_button");
+    btn_row_layout->addWidget(copies);
+    connect(copies, &QPushButton::clicked, this, [this] {
+      try
+      {
+        Noggit::Project::MapCopies::open(this, _cur_map_id, [](void* context, int id) {
+          auto* wizard = static_cast<MapCreationWizard*>(context);
+          emit wizard->map_dbc_updated(id);
+        }, this);
+      }
+      catch (std::exception const& error)
+      {
+        QMessageBox::warning(this, "Map copy failed", QString::fromUtf8(error.what()));
+      }
+    });
+  }
   save_btn->setAccessibleName("map_wizard_save_button");
   discard_btn->setAccessibleName("map_wizard_discard_button");
 

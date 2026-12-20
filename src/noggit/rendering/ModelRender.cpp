@@ -138,6 +138,29 @@ void ModelRender::unload()
   _vao_setup = false;
 }
 
+bool ModelRender::canPrepareAnimation() const
+{
+  // Upload initializes pose state; emitters and billboards retain their serial path.
+  return _uploaded && _model->finishedLoading() && !_model->loading_failed()
+      && _model->animated && !_model->_per_instance_animation && !_model->has_emitters();
+}
+
+void ModelRender::prepareAnimation(glm::mat4x4 const& model_view, int animtime, bool preview_animation)
+{
+  if (_model->animated
+      && (preview_animation ? (_last_preview_animtime != animtime || _model->_global_animtime != animtime || _model->_per_instance_animation)
+                            : (!_model->anim_calculated || _model->_per_instance_animation)))
+  {
+    _model->animate(model_view, 0, animtime);
+    _model->anim_calculated = true;
+    _last_preview_animtime = preview_animation ? animtime : -1;
+  }
+  else if (_model->animated && preview_animation)
+  {
+    _model->anim_calculated = true;
+  }
+}
+
 void ModelRender::draw(glm::mat4x4 const& model_view
     , ModelInstance& instance
     , OpenGL::Scoped::use_program& m2_shader
@@ -253,19 +276,8 @@ void ModelRender::draw(glm::mat4x4 const& model_view
   {
     ZoneScopedN("Model::draw() : drawing")
 
-    if (_model->animated && animate
-        && (preview_animation ? (_last_preview_animtime != animtime || _model->_global_animtime != animtime || _model->_per_instance_animation)
-                              : (!_model->anim_calculated || _model->_per_instance_animation)))
-    {
-      _model->animate(model_view, 0, animtime);
-      _model->anim_calculated = true;
-      _last_preview_animtime = preview_animation ? animtime : -1;
-    }
-    else if (_model->animated && animate && preview_animation)
-    {
-      // ModelManager::resetAnim clears this for every renderer; a held preview pose stays valid.
-      _model->anim_calculated = true;
-    }
+    if (animate)
+      prepareAnimation(model_view, animtime, preview_animation);
 
     updateBoneMatrices();
 

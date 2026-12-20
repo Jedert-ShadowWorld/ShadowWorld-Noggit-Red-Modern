@@ -1,0 +1,76 @@
+diff --git a/include/ClientData.hpp b/include/ClientData.hpp
+index 8974f73..5090d49 100644
+--- a/include/ClientData.hpp
++++ b/include/ClientData.hpp
+@@ -149,6 +149,11 @@ namespace BlizzardArchive
+     std::string getDiskPath(Listfile::FileKey const& file_key);
+ 
+     const Listfile::Listfile* listfile() const { return &_listfile; }
++    void loadProjectListfile(std::string const& filename)
++    {
++      std::lock_guard const lock(_mutex);
++      _listfile.mergeProjectCSV(filename);
++    }
+ 
+     const std::vector<Archive::BaseArchive*>* loadedArchives() const { return &_archives; }
+ 
+diff --git a/include/Listfile.hpp b/include/Listfile.hpp
+index 96ccc99..fa8efca 100644
+--- a/include/Listfile.hpp
++++ b/include/Listfile.hpp
+@@ -7,6 +7,7 @@
+ #include <vector>
+ #include <unordered_map>
+ #include <compare>
++#include <mutex>
+ 
+ namespace BlizzardArchive::Listfile
+ {
+@@ -17,6 +18,11 @@ namespace BlizzardArchive::Listfile
+     ~Listfile() = default;
+ 
+     void initFromCSV(std::string const& listfile_path);
++    void mergeProjectCSV(std::string const& listfile_path)
++    {
++      std::lock_guard const lock(_maps_mutex);
++      initFromCSV(listfile_path);
++    }
+     void initFromFileList(std::vector<char> const& file_list_blob);
+     void addFile(std::string const& filepath);
+ 
+@@ -28,6 +34,7 @@ namespace BlizzardArchive::Listfile
+     std::string const& csvPath() const { return _csv_path; };
+ 
+   private:
++    mutable std::mutex _maps_mutex;
+     std::string _csv_path;
+     std::unordered_map<std::string, std::uint32_t> _path_to_fdid;
+     std::unordered_map<std::uint32_t, std::string> _fdid_to_path;
+diff --git a/src/Listfile.cpp b/src/Listfile.cpp
+index bd447ba..38caff5 100644
+--- a/src/Listfile.cpp
++++ b/src/Listfile.cpp
+@@ -127,12 +129,14 @@ void Listfile::initFromFileList(std::vector<char> const& file_list_blob)
+ 
+ void BlizzardArchive::Listfile::Listfile::addFile(std::string const& filepath)
+ {
++    std::lock_guard const lock(_maps_mutex);
+     _path_to_fdid[ClientData::normalizeFilenameInternal(filepath)] = 0;
+ }
+ 
+ std::uint32_t Listfile::getFileDataID(std::string const& filename) const
+ {
+   auto normalized_filename = ClientData::normalizeFilenameInternal(filename);
++  std::lock_guard const lock(_maps_mutex);
+   auto it = _path_to_fdid.find(normalized_filename);
+ 
+   if (it != _path_to_fdid.end())
+@@ -148,6 +152,7 @@ std::uint32_t Listfile::getFileDataID(std::string const& filename) const
+ 
+ std::string Listfile::getPath(std::uint32_t file_data_id) const
+ {
++  std::lock_guard const lock(_maps_mutex);
+   auto it = _fdid_to_path.find(file_data_id);
+ 
+   if (it != _fdid_to_path.end())
+

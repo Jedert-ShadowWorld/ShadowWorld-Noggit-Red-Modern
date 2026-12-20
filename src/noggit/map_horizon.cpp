@@ -424,13 +424,36 @@ void map_horizon::save_wdl(World* world, bool regenerate, std::vector<TileIndex>
     std::stringstream filename;
     filename << "World\\Maps\\" << world->basename << "\\" << world->basename << ".wdl";
     auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
-    if (client->version() == BlizzardArchive::ClientVersion::RETAIL)
+    auto const version = client->version();
+    bool const isForever = version == BlizzardArchive::ClientVersion::FOREVER;
+    namespace Tables = Noggit::Formats::RetailWorldTables;
+    std::vector<char> archiveWdt;
+    bool const archiveHasModernTiles = isForever
+      && client->readFile(BlizzardArchive::Listfile::FileKey(
+           "World\\Maps\\" + world->basename + "\\" + world->basename + ".wdt"), archiveWdt)
+      && !Tables::legacyMapWithoutTerrainLod(archiveWdt);
+    if (version == BlizzardArchive::ClientVersion::RETAIL || archiveHasModernTiles)
     {
       if (scope && scope->empty()) return;
       BlizzardArchive::ClientFile source(filename.str(), client);
       Noggit::Formats::RetailWorldTables::Bytes bytes(source.getBuffer(), source.getBuffer() + source.getSize());
-      auto offsets = Noggit::Formats::RetailWorldTables::wdlOffsets(bytes);
-      namespace Tables = Noggit::Formats::RetailWorldTables;
+      if (isForever)
+      {
+        auto hasObjectTables = [](Tables::Bytes const& data) {
+          auto const chunks = Tables::chunks(data);
+          return std::any_of(chunks.begin(), chunks.end(), [](auto const& c) {
+            return c.tag == "MLDD" || c.tag == "MLMD";
+          });
+        };
+        if (!hasObjectTables(bytes))
+        {
+          Tables::Bytes archived;
+          if (client->readFile(BlizzardArchive::Listfile::FileKey(filename.str()), archived)
+              && hasObjectTables(archived))
+            bytes = std::move(archived);
+        }
+      }
+      auto offsets = Tables::wdlOffsets(bytes);
       auto mapPath = "World\\Maps\\" + world->basename + "\\" + world->basename;
       BlizzardArchive::ClientFile wdt(mapPath + ".wdt", client);
       Tables::Bytes wdtBytes(wdt.getBuffer(), wdt.getBuffer() + wdt.getSize());

@@ -35,6 +35,11 @@ namespace Noggit
 			return ClientDatabaseTable(tableName);
 		}
 
+  void ClientDatabase::invalidateClientTable(const std::string& tableName)
+  {
+    Noggit::Project::CurrentProject::get()->ClientDatabase->UnloadTable(tableName);
+  }
+
 	bool ClientDatabaseTable::UploadDBCtoDB()
 	{
 

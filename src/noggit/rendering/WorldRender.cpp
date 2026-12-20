@@ -1,6 +1,8 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include "WorldRender.hpp"
+#include <noggit/FrameWorkers.hpp>
+#include <noggit/FrameTimings.hpp>
 #include <noggit/rendering/MapPreviewQuality.hpp>
 #include <noggit/rendering/SurfaceDecalPreview.hpp>
 #include <external/PNG2BLP/Png2Blp.h>
@@ -151,6 +153,14 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 {
 
   ZoneScoped;
+
+  bool const profileRetail = !render_settings.minimap_render
+      && Noggit::Application::NoggitApplication::instance()->clientData()->version()
+          == BlizzardArchive::ClientVersion::RETAIL;
+  static Noggit::FrameTimings::Counters frameCounters{
+      "setup_sky", "terrain", "objects", "wmo", "animations", "m2", "boxes",
+      "fx_update", "particles", "ribbons", "water_angles", "occluders", "light_overlays"};
+  Noggit::FrameTimings timings(frameCounters, "WorldRender", profileRetail);
 
   glm::mat4x4 const mvp(projection * model_view);
   math::frustum const frustum (mvp);
@@ -358,6 +368,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   _cull_distance= render_settings.draw_fog ? _skies->fog_distance_end() : _view_distance;
 
   // Draw verylowres heightmap
+  timings.mark(0);
   if (!_world->mapIndex.hasAGlobalWMO() && render_settings.draw_fog && render_settings.draw_terrain)
   {
     ZoneScopedN("World::draw() : Draw horizon");
@@ -501,6 +512,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   }
 
   // visible placements with emitters: their per-instance sims are ticked and
+  timings.mark(1);
   // drawn (one concatenated batch per emitter) after the m2 pass
   std::unordered_map<Model*, std::vector<ModelInstance*>> model_with_particles;
   bool const retailPreview = Noggit::Application::NoggitApplication::instance()->clientData()->version()
@@ -867,6 +879,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   _detail_doodads.endFrame(frame);
 
   // WMOs / map objects
+  timings.mark(2);
   if (render_settings.draw_wmo || _world->mapIndex.hasAGlobalWMO())
   {
     ZoneScopedN("World::draw() : Draw WMOs");
@@ -1120,6 +1133,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   }
 
   bool draw_doodads_wmo = render_settings.draw_wmo && render_settings.draw_wmo_doodads;
+  timings.mark(3);
   // M2s / models
   if (render_settings.draw_models || draw_doodads_wmo || (render_settings.minimap_render && minimap_render_settings->use_filters))
   {
@@ -1130,6 +1144,28 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     {
       ModelManager::resetAnim();
     }
+    if (retailPreview)
+    {
+      static Noggit::FrameWorkers workers(static_cast<unsigned>(std::clamp(
+          QSettings().value("retail/animation_workers", static_cast<int>(Noggit::FrameWorkers::defaultCount())).toInt(), 0, 16)));
+      static bool reportedWorkers = false;
+      if (!reportedWorkers)
+      {
+        Log << "[Performance] CPU animation workers=" << workers.size()
+            << "; OpenGL, emitters and per-instance billboards stay on the render thread.\n";
+        reportedWorkers = true;
+      }
+      std::vector<ModelRender*> jobs;
+      jobs.reserve(models_to_draw.size());
+      for (auto const& pair : models_to_draw)
+        if (!pair.second.empty() && pair.first->renderer()->canPrepareAnimation())
+          jobs.push_back(pair.first->renderer());
+      workers.run(jobs.size(), [&](std::size_t index)
+      {
+        jobs[index]->prepareAnimation(model_view, modelAnimationTime, true);
+      });
+    }
+    timings.mark(4);
     /*
     if (_world->need_model_updates)
     {
@@ -1280,6 +1316,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
 
     // unsigned int wmos_todraw_count = wmos_to_draw.size();
+    timings.mark(5);
     // unsigned int models_todraw_count = models_to_draw.size();
     _world->_n_rendered_objects += wmos_to_draw.size();
 
@@ -1389,6 +1426,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   }
   // per-instance FX clock: real elapsed time, advanced every frame so hidden
   // stretches don't accumulate into a catch-up burst (capped in updateEmitters)
+  timings.mark(6);
   {
     auto const fx_now = std::chrono::steady_clock::now();
     float const fx_dt = std::chrono::duration<float>(fx_now - _last_fx_update).count();
@@ -1406,6 +1444,10 @@ void WorldRender::draw (glm::mat4x4 const& model_view
         }
       }
 
+    }
+    timings.mark(7);
+    if (collect_fx && !model_with_particles.empty())
+    {
       OpenGL::Scoped::bool_setter<GL_CULL_FACE, GL_FALSE> const cull;
       OpenGL::Scoped::depth_mask_setter<GL_FALSE> const depth_mask;
 
@@ -1420,6 +1462,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
         }
       }
 
+      timings.mark(8);
       {
         OpenGL::Scoped::use_program ribbon_shader {*_m2_ribbons_program.get()};
 
@@ -1436,6 +1479,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     }
   }
 
+  timings.mark(9);
   gl.enable(GL_BLEND);
   gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
@@ -1557,6 +1601,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   }
 
   // test map occluders
+  timings.mark(10);
   bool render_occluders = true;
   if (render_occluders)
   {
@@ -1583,6 +1628,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       }
   }
 
+  timings.mark(11);
   if (render_settings.editing_mode == editing_mode::light && render_settings.alpha_light_sphere > 0.0f)
   {
     // Sky* CurrentSky = skies()->findClosestSkyByDistance(camera_pos);

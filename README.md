@@ -42,14 +42,13 @@ does not by itself guarantee that every game client accepts every layer setup.
 
 ## Workflow
 
-### Latest release: v1.4.6
+### Latest release: v1.4.7
 
-Retail terrain/model rendering, texture loading and deferred map generation
-have been improved, incorporating Allen K. McWood's PR #9. Ordinary saves
-retain pending derived data for a separate export; legacy split maps without
-a terrain LOD asset no longer wait indefinitely for a nonexistent asset.
+Create Retail terrain maps, duplicate maps and update linked copies on save.
+This release fixes the crash when selecting a new tile and adds CPU workers
+for eligible model animations.
 
-See the [v1.4.6 changes and download instructions](docs/releases/1.4.6.md)
+See the [v1.4.7 changes and download instructions](docs/releases/1.4.7.md)
 and [GitHub releases](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/releases/latest).
 
 ### Native DB2 Release (v1.4.3)

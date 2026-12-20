@@ -542,7 +542,6 @@ void Square::setup_buffers()
       }
       else
       {
-          initSpline();
           setup_buffers_interpolated(points);
       }
 
@@ -558,9 +557,6 @@ void Square::setup_buffers()
 
   void Line::setup_buffers(std::vector<glm::vec3> const points)
   {
-      _vao.upload();
-      _buffers.upload();
-
       std::vector<glm::vec3> vertices = points;
       std::vector<std::uint16_t> indices;
 
@@ -637,22 +633,28 @@ void Square::setup_buffers()
   void Line::setup_shader(std::vector<glm::vec3> vertices, std::vector<std::uint16_t> indices)
   {
       _indice_count = (int)indices.size();
-      _program.reset(new OpenGL::program(
-          {
-              { GL_VERTEX_SHADER, OpenGL::shader::src_from_qrc("line_vs") },
-              { GL_FRAGMENT_SHADER, OpenGL::shader::src_from_qrc("line_fs") }
-          }
-      ));
+      if (!_buffers_are_setup)
+      {
+          // upload() generates new names; keep the same resources until unload().
+          _vao.upload();
+          _buffers.upload();
+          _program.reset(new OpenGL::program(
+              {
+                  { GL_VERTEX_SHADER, OpenGL::shader::src_from_qrc("line_vs") },
+                  { GL_FRAGMENT_SHADER, OpenGL::shader::src_from_qrc("line_fs") }
+              }
+          ));
+      }
 
-      gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_vertices_vbo, vertices, GL_STATIC_DRAW);
-      gl.bufferData<GL_ELEMENT_ARRAY_BUFFER, std::uint16_t>(_indices_vbo, indices, GL_STATIC_DRAW);
+      // GL_ELEMENT_ARRAY_BUFFER belongs to the bound VAO, including during upload.
+      OpenGL::Scoped::vao_binder const line_vao(_vao[0]);
+      gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_vertices_vbo, vertices, GL_DYNAMIC_DRAW);
+      gl.bufferData<GL_ELEMENT_ARRAY_BUFFER, std::uint16_t>(_indices_vbo, indices, GL_DYNAMIC_DRAW);
 
       OpenGL::Scoped::index_buffer_manual_binder indices_binder(_indices_vbo);
       OpenGL::Scoped::use_program shader(*_program.get());
 
       {
-          OpenGL::Scoped::vao_binder const _(_vao[0]);
-
           OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const vertices_binder(_vertices_vbo);
           shader.attrib("position", 3, GL_FLOAT, GL_FALSE, 0, 0);
           indices_binder.bind();

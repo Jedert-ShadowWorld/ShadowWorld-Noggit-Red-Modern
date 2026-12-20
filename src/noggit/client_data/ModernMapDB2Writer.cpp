@@ -2,6 +2,7 @@
 #include "ModernDB2Delta.hpp"
 
 #include <noggit/DBC.h>
+#include <noggit/database/ClientDatabase.h>
 #include <noggit/Log.h>
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/project/CurrentProject.hpp>
@@ -362,7 +363,10 @@ namespace
         {
           if (columns[i] == native.table.columns.size())
           {
-            if (legacyValue(source, fields[i], column) != "0")
+            // The area creation dialogs initialize the legacy elevation even on clients without this column.
+            bool const usesLegacyAreaDefault = added && fields[i].name == "MinElevation"
+                && source.getFloat(fields[i].offset) == -500.0f;
+            if (!usesLegacyAreaDefault && legacyValue(source, fields[i], column) != "0")
               throw std::runtime_error(name + ": " + fields[i].name + " no longer exists in this client schema.");
             continue;
           }
@@ -659,6 +663,115 @@ bool Noggit::ClientData::saveModernMapDB2(std::uint32_t map_id, QWidget* parent)
   return true;
 }
 
+namespace
+{
+  std::size_t mapCopyColumn(NativeTable const& map, std::string const& name)
+  {
+    auto field = std::find_if(map.table.columns.begin(), map.table.columns.end(),
+                              [&](auto const& column) { return column.name == name; });
+    if (field == map.table.columns.end()) throw std::runtime_error("Map.db2 has no " + name + " field.");
+    return static_cast<std::size_t>(field - map.table.columns.begin());
+  }
+
+  void checkCopyDestination(NativeTable& map, std::uint32_t id, std::string const& directory)
+  {
+    if (!id || id > 32767 || map.find(id) != map.table.rows.end())
+      throw std::runtime_error("Choose a free Map ID from 1 to 32767.");
+    auto column = mapCopyColumn(map, "Directory");
+    auto name = QString::fromStdString(directory);
+    if (std::any_of(map.table.rows.begin(), map.table.rows.end(), [&](auto const& row) {
+          return name.compare(QString::fromStdString(dbc::CellToString(row.cells.at(column))),
+                              Qt::CaseInsensitive) == 0;
+        }))
+      throw std::runtime_error("This map directory is already registered in Map.db2.");
+  }
+}
+
+Noggit::ClientData::MapCopyInfo Noggit::ClientData::mapCopyInfo(std::uint32_t id)
+{
+  NativeTable map("Map", true);
+  auto row = map.find(id);
+  if (row == map.table.rows.end()) throw std::runtime_error("Map ID " + std::to_string(id) + " was not found.");
+  auto directory = dbc::CellToString(row->cells.at(mapCopyColumn(map, "Directory")));
+  auto wdt = dbc::CellToString(row->cells.at(mapCopyColumn(map, "WdtFileDataID")));
+  return {directory, static_cast<std::uint32_t>(std::stoul(wdt))};
+}
+
+int Noggit::ClientData::suggestMapCopyId()
+{
+  NativeTable map("Map", true);
+  std::set<std::uint32_t> used;
+  auto col = map.idColumn();
+  for (auto const& row : map.table.rows)
+    used.insert(static_cast<std::uint32_t>(std::stoul(dbc::CellToString(row.cells.at(col)))));
+  for (int id = 2000; id <= 32767; ++id)
+    if (!used.contains(id)) return id;
+  for (int id = 1; id < 2000; ++id)
+    if (!used.contains(id)) return id;
+  throw std::runtime_error("There is no free Map ID.");
+}
+
+void Noggit::ClientData::checkMapCopyDestination(std::uint32_t id, std::string const& directory)
+{
+  NativeTable map("Map", true);
+  checkCopyDestination(map, id, directory);
+}
+
+void Noggit::ClientData::duplicateModernMapDB2(std::uint32_t sourceId, std::uint32_t targetId,
+                                               std::string const& directory,
+                                               std::string const& displayName, std::uint32_t wdtId)
+{
+  NativeTable map;
+  checkCopyDestination(map, targetId, directory);
+  auto source = map.find(sourceId);
+  if (source == map.table.rows.end()) throw std::runtime_error("Source map was not found.");
+  auto row = *source;
+  row.stableId = map.table.nextStableId++;
+  auto set = [&](std::size_t index, std::string const& value) {
+    std::string error;
+    if (!parseCell(row.cells.at(index), map.table.columns.at(index), value, error))
+      throw std::runtime_error(error);
+  };
+  set(map.idColumn(), std::to_string(targetId));
+  set(mapCopyColumn(map, "Directory"), directory);
+  set(mapCopyColumn(map, "MapName_lang"), displayName);
+  set(mapCopyColumn(map, "WdtFileDataID"), std::to_string(wdtId));
+  for (auto field : {"ParentMapID", "CosmeticParentMapID", "CorpseMapID"})
+  {
+    auto col = std::find_if(map.table.columns.begin(), map.table.columns.end(),
+                            [&](auto const& c) { return c.name == field; });
+    if (col == map.table.columns.end()) continue;
+    auto index = static_cast<std::size_t>(col - map.table.columns.begin());
+    if (dbc::CellToString(row.cells.at(index)) == std::to_string(sourceId))
+      set(index, std::to_string(targetId));
+  }
+  map.table.rows.push_back(std::move(row));
+
+  // The legacy adapter still serves some editor views. Keep its string table
+  // intact while copying the source record into that adapter.
+  auto previous = DBCFile::createNew("DBFilesClient\\Map.dbc", 66, 66 * sizeof(std::uint32_t));
+  previous.overwriteWith(gMapDB);
+  try
+  {
+    auto adapterSource = previous.getByID(sourceId);
+    auto adapterTarget = gMapDB.addRecord(targetId);
+    for (std::size_t i = 1; i < previous.getFieldCount(); ++i)
+      adapterTarget.write(i, adapterSource.getUInt(i));
+    adapterTarget.writeString(MapDB::InternalName, directory);
+    for (std::size_t locale = 0; locale < 16; ++locale) adapterTarget.write(MapDB::Name + locale, 0u);
+    adapterTarget.writeLocalizedString(MapDB::Name, displayName, 0);
+    if (adapterTarget.getInt(MapDB::corpseMapID) == static_cast<int>(sourceId))
+      adapterTarget.write(MapDB::corpseMapID, targetId);
+    map.commit();
+  }
+  catch (...)
+  {
+    gMapDB.overwriteWith(previous);
+    throw;
+  }
+  Noggit::ClientDatabase::invalidateClientTable("Map");
+}
+
 void Noggit::ClientData::removeModernMapDB2(std::uint32_t map_id)
 {
   NativeTable map;
@@ -751,15 +864,17 @@ void Noggit::ClientData::loadRetailLiquidDB2()
     };
     auto materials = pairs("LiquidMaterial","LVF");
     auto types = pairs("LiquidType","MaterialID");
-    auto objects = pairs("LiquidObject","LiquidTypeID");
-    auto formats = RetailLiquid::vertex_formats, defaults = RetailLiquid::default_objects;
+    auto formats = RetailLiquid::vertex_formats;
     for (auto const& [type,material] : types)
       if (materials.count(material) && materials.at(material) <= 5) formats[type] = materials.at(material);
+    formats[2] = 2;
+    RetailLiquid::vertex_formats = std::move(formats);
+    auto objects = pairs("LiquidObject","LiquidTypeID");
+    auto defaults = RetailLiquid::default_objects;
     for (auto const& [id,type] : objects)
       if (type && id >= 42 && id <= 65535 && (!defaults.count(type) || id < defaults.at(type)))
         defaults[type] = id;
-    formats[2] = 2; defaults[2] = 42;
-    RetailLiquid::vertex_formats = std::move(formats);
+    defaults[2] = 42;
     RetailLiquid::default_objects = std::move(defaults);
     Log << "[ModernDB2][Liquid] Loaded " << RetailLiquid::vertex_formats.size()
         << " vertex layouts and " << RetailLiquid::default_objects.size()

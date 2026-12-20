@@ -1,5 +1,6 @@
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/AsyncLoader.h>
+#include <noggit/FrameWorkers.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfigurationWriter.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfigurationReader.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
@@ -318,9 +319,11 @@ namespace Noggit::Application
 	  //All of the below should be Project Initalisation
 	  srand(::time(nullptr));
 
-	  // TODO : thread count setting
-	  // AsyncLoader::setup(NoggitSettings.value("async_thread_count", 3).toInt());
-	  AsyncLoader::setup(3);
+      QSettings loadingSettings;
+      int const defaultThreads = static_cast<int>(std::max(1u, Noggit::FrameWorkers::defaultCount()));
+      int const loadingThreads = std::clamp(loadingSettings.value("async_thread_count", defaultThreads).toInt(), 1, 16);
+      AsyncLoader::setup(loadingThreads);
+      Log << "[Performance] Async loading workers=" << loadingThreads << '\n';
 
 		return true;
   }

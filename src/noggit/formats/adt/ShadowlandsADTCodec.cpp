@@ -9,6 +9,8 @@
 #include <noggit/formats/adt/RetailLiquidLod.hpp>
 #include <noggit/formats/RetailWorldTables.hpp>
 
+#include <cstdio>
+
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/MapHeaders.h>
 #include <noggit/Log.h>
@@ -77,11 +79,12 @@ namespace Noggit::Formats::ADT
       return root_path.substr(0, extension) + suffix + ".adt";
     }
 
-    ShadowlandsADTRawPart read_part(std::string const& path, bool required)
+    ShadowlandsADTRawPart read_part(std::string const& path, bool required, std::uint32_t id = 0)
     {
       try
       {
-        BlizzardArchive::Listfile::FileKey key(path);
+        auto const key = id ? BlizzardArchive::Listfile::FileKey(path, id)
+          : BlizzardArchive::Listfile::FileKey(path);
         BlizzardArchive::ClientFile file(
           key,
           Noggit::Application::NoggitApplication::instance()->clientData());
@@ -603,7 +606,8 @@ namespace Noggit::Formats::ADT
       std::vector<std::uint8_t> const& modf_bytes,
       std::map<std::uint32_t, std::array<float, 6>> const* repair_bounds = nullptr,
       std::set<std::uint64_t> const& primary_only_wmos = {},
-      RetailObjectTransfer::WmoSources const* wmo_sources = nullptr)
+      RetailObjectTransfer::WmoSources const* wmo_sources = nullptr,
+      std::set<std::uint64_t> const& primary_only_doodads = {})
     {
       bool const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version()
         == BlizzardArchive::ClientVersion::RETAIL;
@@ -657,22 +661,32 @@ namespace Noggit::Formats::ADT
           for (auto const& placement : doodads)
           {
             auto const found = source(false, placement);
-            // Newly placed and primary-only M2s have no OBJ1 membership. Keep
-            // them in OBJ0 rather than inventing LOD groups or rejecting save.
-            if (found == sources.end()) continue;
-            auto at = found->second;
-            auto data = metadata.at(at);
-            auto index = (at - mldd_chunk->payload) / sizeof(ENTRY_MDDF);
-            auto const& old = old_doodads[index];
+            // Existing primary-only placements retain their policy; newly added
+            // models need a near-range row, otherwise Retail can omit them.
             auto entry = placement;
-            entry.flags = old.flags;
-            auto extent = old_doodad_extents[index];
-            if (!std::equal(std::begin(old.pos), std::end(old.pos), std::begin(placement.pos))
-                || !std::equal(std::begin(old.rot), std::end(old.rot), std::begin(placement.rot))
-                || old.scale != placement.scale)
-              extent = moved_extent(extent, old.pos, placement.pos,
-                static_cast<float>(placement.scale) / std::max(1u, static_cast<unsigned>(old.scale)),
-                !std::equal(std::begin(old.rot), std::end(old.rot), std::begin(placement.rot)));
+            RetailObjectTransfer::Instance data;
+            LodExtent extent{};
+            if (found == sources.end())
+            {
+              if (primary_only_doodads.count(placement_key(entry.nameID, entry.uniqueID))) continue;
+              entry.flags = 0x60;
+              extent = new_doodad_extent(placement);
+            }
+            else
+            {
+              auto at = found->second;
+              data = metadata.at(at);
+              auto index = (at - mldd_chunk->payload) / sizeof(ENTRY_MDDF);
+              auto const& old = old_doodads[index];
+              entry.flags = old.flags;
+              extent = old_doodad_extents[index];
+              if (!std::equal(std::begin(old.pos), std::end(old.pos), std::begin(placement.pos))
+                  || !std::equal(std::begin(old.rot), std::end(old.rot), std::begin(placement.rot))
+                  || old.scale != placement.scale)
+                extent = moved_extent(extent, old.pos, placement.pos,
+                  static_cast<float>(placement.scale) / std::max(1u, static_cast<unsigned>(old.scale)),
+                  !std::equal(std::begin(old.rot), std::end(old.rot), std::begin(placement.rot)));
+            }
             data.record = record_bytes(std::vector<ENTRY_MDDF>{entry});
             RetailObjectTransfer::Row row{std::move(data), {}};
             std::memcpy(row.extent.data(), &extent, sizeof(extent));
@@ -686,15 +700,28 @@ namespace Noggit::Formats::ADT
             bool const has_foreign = wmo_sources && foreign != wmo_sources->end();
             if (it == sources.end() && has_foreign && !foreign->second.lodKnown)
               throw std::runtime_error("Retail WMO source LOD is unknown; reload its source tile before transfer");
-            // Primary-only placements stay primary-only. Moved or copied WMOs use
-            // their source LOD metadata; new WMOs have none and stay primary-only.
-            if (it == sources.end() && (primary_only_wmos.count(placement_key(placement.nameID, placement.uniqueID))
-                || !has_foreign || !foreign->second.lod)) continue;
-            auto data = it != sources.end() ? metadata.at(it->second) : *foreign->second.lod;
-            if (data.record.size() != sizeof(LodMapObject) || RetailObjectTables::word(data.record, 0) != placement.nameID)
-              throw std::runtime_error("Retail WMO LOD source metadata belongs to a different asset");
+            // Preserve the LOD policy of existing placements and copied sources.
+            // New WMOs need a near LOD entry for Retail to display them.
+            bool const new_placement = it == sources.end() && !has_foreign
+              && !primary_only_wmos.count(placement_key(placement.nameID, placement.uniqueID));
+            if (it == sources.end() && !new_placement
+                && (!has_foreign || !foreign->second.lod)) continue;
+            RetailObjectTransfer::Instance data;
             LodMapObject old{};
-            std::memcpy(&old, data.record.data(), sizeof(old));
+            if (new_placement)
+            {
+              data.wmo = true;
+              old.flags = placement.flags;
+              old.doodadSet = placement.doodadSet;
+              old.nameSet = placement.nameSet;
+            }
+            else
+            {
+              data = it != sources.end() ? metadata.at(it->second) : *foreign->second.lod;
+              if (data.record.size() != sizeof(LodMapObject) || RetailObjectTables::word(data.record, 0) != placement.nameID)
+                throw std::runtime_error("Retail WMO LOD source metadata belongs to a different asset");
+              std::memcpy(&old, data.record.data(), sizeof(old));
+            }
             auto entry = old;
             std::memcpy(&entry, &placement, 32);
             entry.scale = placement.scale;
@@ -1058,11 +1085,20 @@ namespace Noggit::Formats::ADT
           && same_placements<ENTRY_MODF>(original_obj0, modf, fourcc('M','O','D','F')))
         return obj1;
       std::set<std::uint64_t> primary_only_wmos;
+      std::set<std::uint64_t> primary_only_doodads;
       if (Noggit::Application::NoggitApplication::instance()->clientData()->version()
           == BlizzardArchive::ClientVersion::RETAIL)
       {
         auto primary_chunks = parse_chunks(original_obj0, "original OBJ0");
         auto lod_chunks = parse_chunks(obj1, "original OBJ1");
+        auto const* primary_m2 = find_chunk(primary_chunks, fourcc('M','D','D','F'));
+        auto const* lod_m2 = find_chunk(lod_chunks, fourcc('M','L','D','D'));
+        if (primary_m2)
+          for (auto const& entry : placement_records<ENTRY_MDDF>(original_obj0, *primary_m2, "MDDF"))
+            primary_only_doodads.insert(placement_key(entry.nameID, entry.uniqueID));
+        if (lod_m2)
+          for (auto const& entry : placement_records<ENTRY_MDDF>(obj1, *lod_m2, "MLDD"))
+            primary_only_doodads.erase(placement_key(entry.nameID, entry.uniqueID));
         auto const* primary = find_chunk(primary_chunks, fourcc('M','O','D','F'));
         auto const* lod = find_chunk(lod_chunks, fourcc('M','L','M','D'));
         if (primary)
@@ -1072,7 +1108,7 @@ namespace Noggit::Formats::ADT
           for (auto const& entry : placement_records<LodMapObject>(obj1, *lod, "MLMD"))
             primary_only_wmos.erase(placement_key(entry.nameID, entry.uniqueID));
       }
-      return rewrite_obj1(obj1, mddf, modf, nullptr, primary_only_wmos, wmo_sources);
+      return rewrite_obj1(obj1, mddf, modf, nullptr, primary_only_wmos, wmo_sources, primary_only_doodads);
     }
 
     void validate_tex0_alpha_layout(std::vector<std::uint8_t> const& tex0)
@@ -1439,9 +1475,10 @@ namespace Noggit::Formats::ADT
     bool terrain_lod_not_applicable(ShadowlandsADTBackingStore const& backing)
     {
       if (backing.has(ShadowlandsADTPart::Lod)) return false;
-      auto const slash = backing.source.root_path.find_last_of('/');
+      auto const root = BlizzardArchive::ClientData::normalizeFilenameInternal(backing.source.root_path);
+      auto const slash = root.find_last_of('/');
       if (slash == std::string::npos) return false;
-      auto const directory = backing.source.root_path.substr(0, slash);
+      auto const directory = root.substr(0, slash);
       auto const name = directory.substr(directory.find_last_of('/') + 1);
       auto const path = directory + "/" + name + ".wdt";
       auto wdt = read_reference_file(project_file(path));
@@ -1452,8 +1489,28 @@ namespace Noggit::Formats::ADT
               BlizzardArchive::Listfile::FileKey(path), bytes)) return false;
         wdt = LodBytes(bytes.begin(), bytes.end());
       }
-      return RetailWorldTables::legacyMapWithoutTerrainLod(
-        RetailWorldTables::Bytes(wdt->begin(), wdt->end()));
+      namespace Tables = RetailWorldTables;
+      Tables::Bytes bytes(wdt->begin(), wdt->end());
+      if (Tables::legacyMapWithoutTerrainLod(bytes)) return true;
+
+      // Newly generated maps only declare ROOT, OBJ0 and TEX0. A missing
+      // referenced LOD must still be treated as an error on any map.
+      auto* list = Noggit::Application::NoggitApplication::instance()->clientData()->listfile();
+      auto id = list->getFileDataID(root);
+      if (id < 930000000u || id >= 940000000u) return false;
+      auto entries = Tables::chunks(bytes);
+      auto header = Tables::required(entries, "MPHD", 32).payload;
+      if ((Tables::read(bytes, header) & ~0xeu) != FLAG_HAS_MAID) return false;
+      auto main = Tables::required(entries, "MAIN", 32768).payload;
+      auto maid = Tables::required(entries, "MAID", 32 * 4096).payload;
+      for (unsigned i = 0; i < 4096; ++i)
+      {
+        auto slot = maid + i * 32;
+        if (Tables::read(bytes, slot) == id && (Tables::read(bytes, main + i * 8) & 1u))
+          return Tables::read(bytes, slot + 4) && Tables::read(bytes, slot + 12)
+              && !Tables::read(bytes, slot + 16);
+      }
+      return false;
     }
 
     bool update_lod(ShadowlandsADTBackingStore const& backing,
@@ -1464,8 +1521,10 @@ namespace Noggit::Formats::ADT
     {
       bool lod_updated = false;
       auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
-      bool const retail = client_data->version() == BlizzardArchive::ClientVersion::RETAIL;
-      if (!retail)
+      auto const version = client_data->version();
+      bool const rebuild = version == BlizzardArchive::ClientVersion::RETAIL
+        || (version == BlizzardArchive::ClientVersion::FOREVER && backing.has(ShadowlandsADTPart::Lod));
+      if (!rebuild)
       {
         if (backing.has(ShadowlandsADTPart::Lod))
           lod = backing.part(ShadowlandsADTPart::Lod).bytes;
@@ -1510,7 +1569,7 @@ namespace Noggit::Formats::ADT
       {
         if (terrain_lod_not_applicable(backing))
         {
-          Log << "[Terrain LOD] Legacy split map has no terrain LOD asset: "
+          Log << "[Terrain LOD] Split map declares no terrain LOD asset: "
               << backing.source.root_path << "; map textures and WDL can be updated." << std::endl;
           return true;
         }
@@ -1664,6 +1723,38 @@ namespace Noggit::Formats::ADT
     backing.parts[part_index(ShadowlandsADTPart::Lod)] =
       read_part(backing.source.paths[part_index(ShadowlandsADTPart::Lod)], false);
 
+    auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
+    if (client->version() == BlizzardArchive::ClientVersion::FOREVER
+        && (!backing.has(ShadowlandsADTPart::Obj1) || !backing.has(ShadowlandsADTPart::Lod)))
+    {
+      // The listfile may lack a path even though the archive WDT names the part by ID.
+      auto const directory = std::filesystem::path(root_path).parent_path();
+      auto const map = directory.filename().string();
+      auto const stem = std::filesystem::path(root_path).stem().string();
+      unsigned x = 0, y = 0;
+      int consumed = 0;
+      auto const prefix = map + "_";
+      RetailWorldTables::Bytes wdt;
+      if (stem.starts_with(prefix)
+          && std::sscanf(stem.c_str() + prefix.size(), "%u_%u%n", &x, &y, &consumed) == 2
+          && prefix.size() + consumed == stem.size() && x < 64 && y < 64
+          && client->readFile(BlizzardArchive::Listfile::FileKey(
+               (directory / (map + ".wdt")).generic_string()), wdt))
+      {
+        for (auto const& chunk : RetailWorldTables::chunks(wdt))
+        {
+          if (chunk.tag != "MAID") continue;
+          if (chunk.size != 4096 * 32) throw std::runtime_error("Invalid Forever WDT MAID");
+          auto const tile = chunk.payload + (y * 64 + x) * 32;
+          for (auto const& [part, offset] : {std::pair{ShadowlandsADTPart::Obj1, 8u},
+                                            std::pair{ShadowlandsADTPart::Lod, 16u}})
+            if (auto const id = RetailWorldTables::read(wdt, tile + offset); id && !backing.has(part))
+              backing.part(part) = read_part(backing.source.paths[part_index(part)], false, id);
+          break;
+        }
+      }
+    }
+
     return backing;
   }
 
@@ -1768,8 +1859,9 @@ namespace Noggit::Formats::ADT
     tex0 = replace_top_level_chunk(
       tex0, fourcc('M','D','I','D'), make_chunk(fourcc('M','D','I','D'), uint32_payload(texture_ids)));
 
-    bool const retail_objects = Noggit::Application::NoggitApplication::instance()->clientData()->version()
-      == BlizzardArchive::ClientVersion::RETAIL;
+    auto const version = Noggit::Application::NoggitApplication::instance()->clientData()->version();
+    bool const retail_objects = version == BlizzardArchive::ClientVersion::RETAIL
+      || (version == BlizzardArchive::ClientVersion::FOREVER && backing.has(ShadowlandsADTPart::Obj1));
     if (retail_objects) RetailObjectTables::validate(obj0, false);
     auto const original_obj0 = obj0;
     auto const mddf = modern_placements<ENTRY_MDDF>(

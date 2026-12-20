@@ -19,6 +19,34 @@ template<class F> void rejects(F f)
 }
 int main(int argc, char** argv)
 {
+  {
+    std::vector<std::uint32_t> cells(4096);
+    cells[21*64+12] = cells[4095] = 1;
+    std::vector<std::string> paths;
+    auto allocate = [&](std::string const& suffix) {
+      paths.push_back(suffix);
+      return static_cast<std::uint32_t>(paths.size());
+    };
+    auto fresh = createTerrainWdt(0xe, cells, allocate);
+    auto layout = chunks(fresh);
+    auto h = required(layout, "MPHD", 32).payload;
+    auto m = required(layout, "MAIN", 32768).payload;
+    auto a = required(layout, "MAID", 131072).payload;
+    check(read(fresh,h)==0x20e && read(fresh,h+24)==1);
+    check(paths==std::vector<std::string>{".wdl","_12_21.adt","_12_21_obj0.adt","_12_21_tex0.adt",
+                                            "_63_63.adt","_63_63_obj0.adt","_63_63_tex0.adt"});
+    for (unsigned i=0; i<4096; ++i)
+    {
+      check(read(fresh,m+8*i)==cells[i]);
+      auto base = i==4095 ? 5u : 2u;
+      for (unsigned j=0;j<8;++j)
+        check(read(fresh,a+32*i+4*j)==(!cells[i] ? 0u : j==0 ? base : j==1 ? base+1 : j==3 ? base+2 : 0u));
+    }
+    check(updateWdt(fresh,0xe,cells)==fresh);
+    rejects([&]{createTerrainWdt(1,cells,allocate);});
+    cells.pop_back();
+    rejects([&]{createTerrainWdt(0,cells,allocate);});
+  }
   Bytes wdt;
   put(wdt, add(wdt,"MVER",4),18);
   auto mphd=add(wdt,"MPHD",32); put(wdt,mphd,0x3ca); put(wdt,mphd+4,123);

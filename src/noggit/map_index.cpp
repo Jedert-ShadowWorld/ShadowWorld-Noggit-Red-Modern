@@ -11,6 +11,7 @@
 #include <noggit/ActionManager.hpp>
 #include <noggit/Action.hpp>
 #include <noggit/project/CurrentProject.hpp>
+#include <noggit/project/MapCopies.hpp>
 #include <noggit/map_index.hpp>
 #include <noggit/uid_storage.hpp>
 #include <noggit/formats/RetailWorldTables.hpp>
@@ -253,6 +254,9 @@ void MapIndex::ensureModernWdtInProject()
 
   if (std::filesystem::exists(project_wdt_path))
   {
+    // Older Forever saves may have replaced a FileDataID-based WDT with a legacy header.
+    if (client_data->version() == BlizzardArchive::ClientVersion::FOREVER)
+      save();
     return;
   }
 
@@ -289,19 +293,36 @@ bool MapIndex::saveall (World* world, derived_save_policy derived)
   saveMaxUID();
 
   bool success = true;
-  for (MapTile* tile : loaded_tiles())
-  {
-    if (tile->saveTile(world, derived))
+  auto saveTileParts = [&](MapTile* tile) {
+    if (!tile || tile->loading_failed())
     {
-      world->horizon.update_horizon_tile(tile);
-      tile->changed = false;
-    }
-    else
-    {
-      tile->changed = true;
       success = false;
+      return;
     }
+    tile->changed = !tile->saveTile(world, derived);
+    if (tile->changed)
+      success = false;
+    else
+      world->horizon.update_horizon_tile(tile);
+  };
+  if (Noggit::Application::NoggitApplication::instance()->clientData()->version()
+      == BlizzardArchive::ClientVersion::FOREVER)
+  {
+    for (int y = 0; y < 64; ++y)
+      for (int x = 0; x < 64; ++x)
+      {
+        TileIndex index(x, y);
+        if (!hasTile(index)) continue;
+        bool const temporary = !tileLoaded(index) && !tileAwaitingLoading(index);
+        auto* tile = loadTile(index);
+        if (tile) tile->wait_until_loaded();
+        saveTileParts(tile);
+        if (temporary && tile && !tile->changed) unloadTile(index);
+      }
+    saveMaxUID();
   }
+  else
+    for (MapTile* tile : loaded_tiles()) saveTileParts(tile);
   return success;
 }
 
@@ -311,24 +332,50 @@ void MapIndex::save()
   filename << "World\\Maps\\" << basename << "\\" << basename << ".wdt";
 
   if (auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
-      client->version() == BlizzardArchive::ClientVersion::RETAIL)
+      client->version() == BlizzardArchive::ClientVersion::RETAIL
+      || (client->version() == BlizzardArchive::ClientVersion::FOREVER && !_needs_wdt_creation && !mHasAGlobalWMO))
   {
-    if (mHasAGlobalWMO || _needs_wdt_creation)
-      throw std::runtime_error("Retail WDT creation/global WMO rewriting is unsupported; existing file was preserved");
-    BlizzardArchive::ClientFile source(filename.str(), client);
+    if (mHasAGlobalWMO)
+      throw std::runtime_error("Retail global WMO rewriting is unsupported; existing file was preserved");
     std::vector<std::uint32_t> tiles;
     tiles.reserve(4096);
     for (int y = 0; y < 64; ++y)
       for (int x = 0; x < 64; ++x) tiles.push_back(mTiles[y][x].flags);
     auto flags = FLAG_SHADING | (mBigAlpha ? FLAG_BIG_ALPHA : 0)
       | (_sort_models_by_size_class ? FLAG_DOODADS_SORT : 0);
-    auto bytes = Noggit::Formats::RetailWorldTables::updateWdt(
-      {source.getBuffer(), source.getBuffer() + source.getSize()}, flags, tiles);
+    namespace Tables = Noggit::Formats::RetailWorldTables;
+    if (_needs_wdt_creation)
+    {
+      Noggit::Project::MapCopies::createTerrainIndex(basename, flags, tiles);
+      _needs_wdt_creation = false;
+      changed = false;
+      return;
+    }
+    BlizzardArchive::ClientFile source(filename.str(), client);
+    Tables::Bytes bytes(source.getBuffer(), source.getBuffer() + source.getSize());
+    if (client->version() == BlizzardArchive::ClientVersion::FOREVER
+        && Tables::legacyMapWithoutTerrainLod(bytes))
+    {
+      Tables::Bytes archived;
+      if (client->readFile(BlizzardArchive::Listfile::FileKey(filename.str()), archived))
+      {
+        auto const chunks = Tables::chunks(archived);
+        if (std::any_of(chunks.begin(), chunks.end(), [](auto const& c) { return c.tag == "MAID"; }))
+          bytes = std::move(archived);
+      }
+    }
+    auto updated = Tables::updateWdt(bytes, flags, tiles);
+    if (updated.size() == source.getSize()
+        && std::equal(updated.begin(), updated.end(), source.getBuffer()))
+    {
+      changed = false;
+      return;
+    }
     auto path = QString::fromStdString(client->getDiskPath(filename.str()));
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) throw std::runtime_error("Cannot create WDT directory");
     QSaveFile output(path);
-    if (!output.open(QIODevice::WriteOnly) || output.write(bytes.data(), bytes.size()) != qint64(bytes.size()) || !output.commit())
-      throw std::runtime_error("Cannot atomically save Retail WDT");
+    if (!output.open(QIODevice::WriteOnly) || output.write(updated.data(), updated.size()) != qint64(updated.size()) || !output.commit())
+      throw std::runtime_error("Cannot atomically save modern WDT");
     changed = false;
     return;
   }
@@ -1636,7 +1683,9 @@ void MapIndex::addTile(const TileIndex& tile)
   mTiles[tile.z][tile.x].flags |= 0x1;
   mTiles[tile.z][tile.x].tile->changed = true;
 
-  _world->horizon.update_horizon_tile(mTiles[tile.z][tile.x].tile.get());
+  // Wizard placeholders have no chunks until saveChanged initializes them.
+  _world->horizon.update_minimap_tile(static_cast<int>(tile.z), static_cast<int>(tile.x), true);
+  _n_existing_tiles = -1;
 
   changed = true;
 }
@@ -1654,6 +1703,7 @@ void MapIndex::removeTile(const TileIndex &tile)
   mTiles[tile.z][tile.x].onDisc = false;
 
   _world->horizon.remove_horizon_tile(tile.z, tile.x);
+  _n_existing_tiles = -1;
 
   changed = true;
 }

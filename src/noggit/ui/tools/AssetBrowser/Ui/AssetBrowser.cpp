@@ -33,6 +33,28 @@
 using namespace Noggit::Ui::Tools::AssetBrowser::Ui;
 using namespace Noggit::Ui;
 
+namespace
+{
+  void filterAssets(QSortFilterProxyModel& model, QString const& search)
+  {
+    auto const name = search.trimmed();
+    QString suffix;
+    if (name.compare("skycutter", Qt::CaseInsensitive) == 0)
+      suffix = "/21(?:133|134)[.]wmo$";
+    else if (name.compare("dalaran skycutter", Qt::CaseInsensitive) == 0)
+      suffix = "/21134[.]wmo$";
+    else if (name.compare("mulgore skycutter", Qt::CaseInsensitive) == 0)
+      suffix = "/21133[.]wmo$";
+
+    if (suffix.isEmpty())
+      model.setFilterFixedString(search);
+    else
+      model.setFilterRegularExpression(QRegularExpression(
+        QStringLiteral("world/wmo/autogen-names/unknown") + suffix,
+        QRegularExpression::CaseInsensitiveOption));
+  }
+}
+
 AssetBrowserWidget::AssetBrowserWidget(MapView* map_view, QWidget *parent)
 : QMainWindow(parent, Qt::Window)
 , _map_view(map_view)
@@ -239,7 +261,7 @@ void AssetBrowserWidget::setupConnectsCommon()
   connect(ui->searchButton, &QPushButton::clicked
       ,[this]()
           {
-              _sort_model->setFilterFixedString(ui->searchField->text());
+              filterAssets(*_sort_model, ui->searchField->text());
           }
 
   );
@@ -563,7 +585,7 @@ void AssetBrowserWidget::keyPressEvent(QKeyEvent *event)
   if (event->key() == Qt::Key_Enter || event->key() == Qt::Key_Return)
   {
     QString text = ui->searchField->text();
-    _sort_model->setFilterFixedString(ui->searchField->text());
+    filterAssets(*_sort_model, ui->searchField->text());
         ui->listfileTree->collapseAll();
     if (text.isEmpty() || text.length() < 3) // too few characters is too performance expensive, require 3
     {

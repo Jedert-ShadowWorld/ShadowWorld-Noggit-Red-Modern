@@ -50,6 +50,7 @@ namespace Noggit
     static DatabaseMode databaseMode(); // sql or client storage
 
     static ClientDatabaseTable getTable(const std::string& tableName);
+    static void invalidateClientTable(const std::string& tableName);
 
     static void saveTable(const std::string& tableName);
   

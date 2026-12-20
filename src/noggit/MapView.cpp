@@ -1,8 +1,10 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 #include <noggit/DBC.h>
+#include <noggit/FrameTimings.hpp>
 #include <noggit/Alphamap.hpp>
 #include <noggit/MapChunk.h>
 #include <noggit/MapView.h>
+#include <noggit/project/MapCopies.hpp>
 #include <noggit/Misc.h>
 #include <noggit/ModelManager.h> // ModelManager
 #include <noggit/TextureManager.h> // TextureManager, Texture
@@ -3002,14 +3004,19 @@ void MapView::paintGL()
   OpenGL::context::scoped_setter const _(::gl, context());
   makeCurrent();
 
+  static Noggit::FrameTimings::Counters frameCounters{"draw", "post_render", "tick", "overlay_ui"};
+  Noggit::FrameTimings timings(frameCounters, "MapView", usesRetailMapWorkflow());
   gl.clear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
   {
     lock = true;
     draw_map();
+    timings.mark(0);
     activeTool()->postRender();
+    timings.mark(1);
     lock = false;
     tick (now - _last_update);
+    timings.mark(2);
   }
 
   _last_update = now;
@@ -4495,6 +4502,19 @@ void MapView::save(save_mode mode)
     }
 
     NOGGIT_ACTION_MGR->purge();
+    if (mode != save_mode::current)
+    {
+      try
+      {
+        int copies = Noggit::Project::MapCopies::onSave(_world->getMapID());
+        if (copies) Log << "[Map Copy] Updated " << copies << " linked map(s)." << std::endl;
+      }
+      catch (std::exception const& error)
+      {
+        LogError << "[Map Copy] " << error.what() << std::endl;
+        QMessageBox::warning(this, "Source saved; map sync incomplete", QString::fromUtf8(error.what()));
+      }
+    }
     if (!retail)
     {
       AsyncLoader::instance->reset_object_fail();
