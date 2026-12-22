@@ -3,6 +3,7 @@
 #include <noggit/BoolToggleProperty.hpp>
 #include <noggit/MapView.h>
 #include <noggit/ui/FontAwesome.hpp>
+#include <noggit/ui/FontNoggit.hpp>
 #include <noggit/ui/tools/ActionHistoryNavigator/ActionHistoryNavigator.hpp>
 #include <noggit/ui/tools/ViewToolbar/Ui/ViewToolbar.hpp>
 #include <noggit/World.h>
@@ -153,6 +154,9 @@ ViewToolbar::ViewToolbar(MapView *mapView, ViewToolbar *tb)
     addSeparator();
 
     add_tool_icon(mapView, &mapView->_draw_lines, tr("Lines"), FontNoggit::VISIBILITY_LINES, tb);
+    add_tool_icon(mapView, &mapView->_draw_layer_overflow,
+                  tr("Lines-Warning: Hidden texture layers (>8)"),
+                  FontAwesome::exclamationtriangle, tb);
     add_tool_icon(mapView, &mapView->_draw_hole_lines, tr("Hole lines"), FontNoggit::VISIBILITY_HOLE_LINES, tb);
     add_tool_icon(mapView, &mapView->_draw_wireframe, tr("Wireframe"), FontNoggit::VISIBILITY_WIREFRAME, tb);
     add_tool_icon(mapView, &mapView->_draw_contour, tr("Contours"), FontNoggit::VISIBILITY_CONTOURS, tb);
@@ -442,7 +446,27 @@ void ViewToolbar::add_tool_icon(MapView* mapView,
                                 ViewToolbar* sec_tool_bar,
                                 QVector<QWidgetAction*> sec_action_bar)
 {
-    auto action = addAction(FontNoggitIcon{icon}, name);
+    add_tool_icon(mapView, view_state, name, QIcon(FontNoggitIcon{icon}), sec_tool_bar, sec_action_bar);
+}
+
+void ViewToolbar::add_tool_icon(MapView* mapView,
+                                Noggit::BoolToggleProperty* view_state,
+                                const QString& name,
+                                const FontAwesome::Icons& icon,
+                                ViewToolbar* sec_tool_bar,
+                                QVector<QWidgetAction*> sec_action_bar)
+{
+    add_tool_icon(mapView, view_state, name, QIcon(FontAwesomeIcon{icon}), sec_tool_bar, sec_action_bar);
+}
+
+void ViewToolbar::add_tool_icon(MapView* mapView,
+                                Noggit::BoolToggleProperty* view_state,
+                                const QString& name,
+                                const QIcon& icon,
+                                ViewToolbar* sec_tool_bar,
+                                QVector<QWidgetAction*> sec_action_bar)
+{
+    auto action = addAction(icon, name);
     connect (action, &QAction::triggered, [action, view_state] () {
         action->setChecked(!view_state->get());
         view_state->set(!view_state->get());

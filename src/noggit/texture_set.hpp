@@ -58,15 +58,28 @@ public:
              , bool use_big_alphamaps, bool do_not_fix_alpha_map, bool do_not_convert_alphamaps
              , Noggit::NoggitRenderContext context, MapChunkHeader const& header);
 
-  int addTexture(scoped_blp_texture_reference texture);
+  int addTexture(scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited = {});
+  void replaceLayer(std::size_t layer, scoped_blp_texture_reference replacement);
   void eraseTexture(size_t id);
   void eraseTextures();
   // return true if at least 1 texture has been erased
   bool eraseUnusedTextures();
+  // Remove texture layers at or above `limit`, keeping at most `limit` layers.
+  // With only_unused, only layers without any alpha weight are removed. Slot 0
+  // (the implicit base layer) is never touched. Returns the removed count.
+  int trimLayersAbove(std::size_t limit, bool only_unused);
+  // Drop zero-weight layers so every weighted layer fits in slots below
+  // `limit`. Returns the removed count, or -1 when too many layers carry
+  // weight to fit.
+  int compactLayersBelow(std::size_t limit);
+
   void swap_layers(int layer_1, int layer_2);
   bool replace_texture(scoped_blp_texture_reference const& texture_to_replace, scoped_blp_texture_reference replacement_texture);
-  bool paintTexture(float xbase, float zbase, float x, float z, Brush* brush, float strength, float pressure, scoped_blp_texture_reference texture);
-  bool stampTexture(float xbase, float zbase, float x, float z, Brush* brush, float strength, float pressure, scoped_blp_texture_reference texture, QImage* image, bool paint);
+  bool paintTexture(float xbase, float zbase, float x, float z, Brush* brush, float strength, float pressure,
+                    scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited = {});
+  bool stampTexture(float xbase, float zbase, float x, float z, Brush* brush, float strength, float pressure,
+                    scoped_blp_texture_reference texture, QImage* image, bool paint,
+                    std::optional<texture_heightmapping_data> inherited = {});
   bool replace_texture( float xbase
                       , float zbase
                       , float x
@@ -76,6 +89,7 @@ public:
                       , scoped_blp_texture_reference replacement_texture
                       , bool entire_chunk = false
                       );
+  std::size_t paintLayerLimit() const;
   bool canPaintTexture(scoped_blp_texture_reference const& texture);
 
   const std::string& filename(size_t id);
@@ -115,7 +129,8 @@ public:
 
   void setAlphamaps(const std::array<std::unique_ptr<Alphamap>, MAX_ALPHAMAPS>& newAlphamaps);
 
-  int get_texture_index_or_add (scoped_blp_texture_reference texture, float target);
+  int get_texture_index_or_add(scoped_blp_texture_reference texture, float target,
+                              std::optional<texture_heightmapping_data> inherited = {});
 
   auto getDoodadMappingBase(void) -> std::uint16_t*;
   std::array<std::uint16_t, 8> const& getDoodadMapping();
@@ -134,7 +149,9 @@ public:
   std::vector<scoped_blp_texture_reference>* getTextures();;
 
   // get the weight of each texture in a chunk unit
-  std::array<float, 4> get_textures_weight_for_unit(unsigned int unit_x, unsigned int unit_y);
+  using LayerWeights = std::array<float, MAX_TEXTURE_LAYERS>;
+  LayerWeights layerWeightsAt(std::size_t texel) const;
+  LayerWeights get_textures_weight_for_unit(unsigned unit_x, unsigned unit_y) const;
 
   void updateDoodadMapping();
 
@@ -143,6 +160,7 @@ public:
   void setHeightMappingData(std::size_t layer, texture_heightmapping_data data);
   bool hasHeightMappingData(std::size_t layer) const;
   texture_heightmapping_data getHeightMappingData(std::size_t layer) const;
+  texture_heightmapping_data effectiveHeightMappingData(std::size_t layer) const;
   TextureHeightMappingState heightMappingState() const;
   void restoreHeightMappingState(TextureHeightMappingState const& state);
 
@@ -156,7 +174,6 @@ private:
   void alphas_to_big_alpha(uint8_t* dest);
   void alphas_to_old_alpha(uint8_t* dest);
 
-  void update_lod_texture_map(); // todo: remove. WHAT?
 
   MapChunk* _chunk;
 

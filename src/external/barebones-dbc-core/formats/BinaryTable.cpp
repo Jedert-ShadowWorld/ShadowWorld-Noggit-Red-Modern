@@ -98,6 +98,11 @@ FileHeaderInfo InspectHeader(std::filesystem::path const& path, std::string& err
         error = "Could not open " + path.string();
         return {};
     }
+    return InspectStream(stream, error);
+}
+
+FileHeaderInfo InspectStream(std::istream& stream, std::string& error)
+{
     char magic[4] {};
     stream.read(magic, 4);
     if (stream.gcount() != 4)

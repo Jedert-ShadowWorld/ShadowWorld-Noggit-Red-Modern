@@ -10,6 +10,8 @@
 
 class MapChunk;
 class QGridLayout;
+class QLabel;
+class QComboBox;
 
 namespace Noggit
 {
@@ -31,25 +33,32 @@ namespace Noggit
       // enough to be called on every paint stroke
       void refreshIfTexturesChanged();
       void setTexture(size_t id, current_texture*);
-      void shiftSelectedTextureLeft();
-      void shiftSelectedTextureRight();
+      enum class Edit { Add, Remove, Replace, Left, Right, Swap };
+      void refreshLayers(int layer);
+      MapChunk* chunk() const { return _chunk; }
 
     private:
       void update(bool set_changed = true);
 
       QGridLayout* layout;
+      QComboBox* _layer = nullptr;
       bool _display_alphamaps = true;
 
       std::vector<current_texture*> _labels;
       std::vector<scoped_blp_texture_reference> _textures;
       std::vector<QLabel*> _alphamap_preview_labels;
+      // Red ">8" markers over slots that the Retail client cannot show.
+      std::vector<QLabel*> _overflow_badges;
+      QWidget* _overflow_box = nullptr;
+      QLabel* _overflow_label = nullptr;
       MapChunk* _chunk;
       current_texture* _main_texture_window;
 
     signals:
       void set_texture(scoped_blp_texture_reference texture);
-      void shift_left();
-      void shift_right();
+      void editLayer(Edit operation, int layer, int destination);
+      void remove_unused_hidden_layers();
+      void compact_hidden_layers();
     };
   }
 }

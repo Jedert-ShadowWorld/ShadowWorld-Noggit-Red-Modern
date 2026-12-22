@@ -7,10 +7,11 @@
 
 int main(int argc, char** argv)
 {
-  if (argc != 4) return 2;
+  if (argc < 4 || argc > 5) return 2;
+  // With an explicit build, test stock CASC tables without project-only IDs.
   try {
     BlizzardDatabaseLib::BlizzardDatabase database(argv[1],
-      BlizzardDatabaseLib::Structures::Build("12.1.5.70575"), false);
+      BlizzardDatabaseLib::Structures::Build(argc == 5 ? argv[4] : "12.1.5.70575"), false);
     std::string name(argv[3]);
     std::ifstream input(std::string(argv[2]) + "/" + name + ".db2", std::ios::binary);
     if (!input) throw std::runtime_error("Missing DB2");
@@ -28,7 +29,7 @@ int main(int argc, char** argv)
       auto row = table.RecordByPosition(i);
       if (row.Columns.empty()) throw std::runtime_error("Empty decoded row");
     }
-    if (name == "Map") {
+    if (argc == 4 && name == "Map") {
       for (auto id : {2560u, 2775u, 2777u, 3561u, 3562u, 3563u}) {
         auto row = table.RecordById(id);
         auto directory = row.Columns.at("Directory").Value;

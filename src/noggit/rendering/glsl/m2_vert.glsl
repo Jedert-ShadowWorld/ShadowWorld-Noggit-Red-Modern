@@ -22,6 +22,9 @@ out vec2 uv3;
 out float edge_fade;
 out float camera_dist;
 out vec3 norm;
+#ifdef instanced
+out vec3 world_position;
+#endif
 
 layout (std140) uniform matrices
 {
@@ -108,9 +111,13 @@ void main()
   }
 
   mat4 cameraMatrix = model_view * transform * boneTransformMat;
-  mat3 normMatrix = mat3(transform * boneTransformMat);
+  mat4 worldTransform = transform * boneTransformMat;
+  mat3 normMatrix = mat3(worldTransform);
 
   vec4 vertex = cameraMatrix * pos;
+#ifdef instanced
+  world_position = (worldTransform * pos).xyz;
+#endif
 
   // important to normalize because of the scaling !!
   norm = normalize(normMatrix * normal);

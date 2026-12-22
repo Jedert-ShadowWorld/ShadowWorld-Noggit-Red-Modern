@@ -20,11 +20,21 @@ in their respective modern map formats. WotLK projects continue to save in the
 WotLK format. Cross-version conversion is planned for a later release; saving
 a project does not convert it to another client version.
 
-The editor enables loading, painting, rendering, and saving up to **16 terrain
-texture layers per chunk in all four project types**. Each project still saves
-in its selected client format: WotLK stays WotLK, while Shadowlands, Retail,
-and Forever use their respective modern formats. The editor's 16-layer limit
-does not by itself guarantee that every game client accepts every layer setup.
+The editor stores up to **16 terrain texture layers per chunk**. For Retail
+12.1.7, the game and editor display **slots 1–8**. Ordinary painting, stamps
+and roads use these eight slots. Existing layers 9–16 are kept when saving.
+Other project types keep their existing layer limits.
+
+In the texture picker, choose a target slot from the list. **Replace** applies
+the palette texture without losing that slot's painted weight. **Swap with...**
+exchanges layers and weights, including between visible and hidden slots.
+Use the arrows to reorder, **Remove** to delete or **+** to add the palette
+texture. Adding a hidden layer requires confirmation. Ctrl+Z undoes edits.
+
+For chunks with extra layers, **Remove zero-weight (>8)** clears unused
+hidden slots. **Compact to 8** reclaims unused slots across the chunk when
+the weighted layers fit. If more than eight layers have weight, decide which
+ones to move or remove explicitly.
 
 ## Preview
 
@@ -95,6 +105,21 @@ without requiring maps to be converted back to WotLK. The workflow is:
     map format.
 
 Version-specific readers and writers handle the differences between clients.
+
+### Startup and listfile updates
+
+The project folder setting identifies a collection, so opening the menu does
+not load a project from that folder. Automatic opening uses the explicit
+favorite-project preference. Client validation follows the selected project;
+Retail uses CASC and does not require a WotLK `realmlist.wtf`.
+
+Modern projects reuse an unchanged, recently checked listfile without a network
+request for six hours. Later checks use the release ETag before downloading a
+changed CSV. A failed check retains a usable local file and waits ten minutes
+before retrying; missing or changed files bypass this cache. MPQ clients use
+their archive file lists. Startup logs separately time the update check and
+client/archive initialization. CASC root names are hydrated once per opening,
+without an extra full CSV scan for diagnostics.
 
 ### Retail Models and Preview
 
@@ -482,12 +507,15 @@ tested, and nobody has built distributable packages in years.
 
 # SUBMODULES
 
-To pull the latest version of submodules use the following command at
-the root directory.
+Initialize and update the submodules at the revisions recorded by the
+superproject. Run the following command at the root directory.
 
 ``` bash
-git submodule update --recursive --remote
+git submodule update --init --recursive
 ```
+
+Do not use `--remote` while local submodule patches are present: it moves each
+submodule to its newest upstream commit and would discard those local patches.
 
 # CODING GUIDELINES
 

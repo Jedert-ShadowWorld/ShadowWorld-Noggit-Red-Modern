@@ -58,7 +58,7 @@ struct ModelRender {
  unsigned _bone_matrices_buf_tex=0,_bone_matrices_buffer=1,_vertices_buffer=2,_box_vbo=3,_indices_buffer=4,_box_indices_buffer=5;
  std::vector<std::uint16_t> _box_indices;
  std::vector<int> _render_passes;
- bool _bone_matrices_dirty=false,_uploaded=false,_vao_setup=false;
+ bool _bone_matrices_dirty=false,_uploaded=false,_vao_setup=false,_single_vao_setup=false;
  int _last_preview_animtime=-1;
  unsigned decalClassifications=0;
  void classifyPreviewDecals(std::vector<int> const&){++decalClassifications;}

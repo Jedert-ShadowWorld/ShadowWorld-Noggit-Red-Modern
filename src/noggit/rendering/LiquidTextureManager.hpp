@@ -11,6 +11,7 @@
 #include <external/glm/vec2.hpp>
 
 #include <tuple>
+#include <unordered_set>
 
 /*
 template<typename ... Args>
@@ -38,12 +39,14 @@ namespace Noggit::Rendering
     void unload();
 
     tsl::robin_map<unsigned, std::tuple<GLuint, glm::vec2, int, unsigned>> const& getTextureFrames() { return _texture_frames_map; };
+    bool firstMissingRetailProfile(unsigned id) { return _reported_missing_retail_profiles.insert(id).second; }
 
   private:
     bool _uploaded = false;
 
     // liquidTypeRecID : (array, (animation_x, animation_y), liquid_type)
     tsl::robin_map<unsigned, std::tuple<GLuint, glm::vec2, int, unsigned>> _texture_frames_map;
+    std::unordered_set<unsigned> _reported_missing_retail_profiles;
 
     Noggit::NoggitRenderContext _context;
   };

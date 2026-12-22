@@ -3,6 +3,9 @@
 
 #include <noggit/TileIndex.hpp>
 
+#include <QByteArray>
+#include <QLockFile>
+#include <array>
 #include <string>
 #include <functional>
 #include <vector>
@@ -23,7 +26,37 @@ namespace Noggit
       ObjectDependency = 16, Known = All | ObjectDependency
     };
 
+    using Flags = std::array<unsigned, 64 * 64>;
+    // Serialize Retail ADT/OBJ publication and terrain export for the same map.
+    class Writer
+    {
+    public:
+      Writer(std::string const& projectPath, std::string const& mapName);
+      void mark(std::vector<TileIndex> const& tiles, unsigned flags = All);
+    private:
+      QString _path;
+      QLockFile _lock;
+    };
+
+    class Export
+    {
+    public:
+      Export(std::string const& projectPath, std::string const& mapName, Flags const& planned);
+      void writeTexturePair(TileIndex const& tile, std::function<QByteArray()> const& encodeDiffuse,
+                            std::function<QByteArray()> const& encodeNormal);
+      void complete(TileIndex const& tile, unsigned flags);
+      void checkpoint(bool force);
+    private:
+      std::string _project, _map;
+      QString _path, _generation;
+      Writer _writer;
+      Flags _planned, _completed{};
+      unsigned _count = 0;
+    };
+
     // Every operation rereads the file. Writes are locked and atomic and throw on failure.
+    static std::array<unsigned, 64 * 64> pendingFlags(std::string const& projectPath,
+                                                     std::string const& mapName);
     static std::vector<TileIndex> pending(std::string const& projectPath,
                                          std::string const& mapName, unsigned flags = All);
     // Tiles with ROOT/TEX0/OBJ0/OBJ1 files in the project. LOD/map texture files
@@ -38,12 +71,11 @@ namespace Noggit
                       TileIndex const& tile, unsigned flags);
     static void clear(std::string const& projectPath, std::string const& mapName,
                       std::vector<TileIndex> const& tiles, unsigned flags);
-    // Writers receive temporary output paths. Both files are prepared before
-    // publication; a failed commit restores files already replaced. This is
-    // recoverable on reported errors, not crash-atomic across the pair.
+    // Encode both BLPs in memory before publishing changed files. A failed
+    // commit restores files already replaced and leaves the pair pending.
     static void writeTexturePair(std::string const& projectPath, std::string const& mapName,
                                  TileIndex const& tile,
-                                 std::function<void(std::string const&)> const& writeDiffuse,
-                                 std::function<void(std::string const&)> const& writeNormal);
+                                 std::function<QByteArray()> const& encodeDiffuse,
+                                 std::function<QByteArray()> const& encodeNormal);
   };
 }

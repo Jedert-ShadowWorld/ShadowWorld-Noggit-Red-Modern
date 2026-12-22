@@ -60,10 +60,11 @@ namespace OpenGL {
 struct Line {
  void initSpline();
  void draw(glm::mat4x4 const&,std::vector<glm::vec3> const&,glm::vec4 const&,bool);
- void setup_buffers(std::vector<glm::vec3> const);
- void setup_buffers_interpolated(std::vector<glm::vec3> const);
+ void setup_buffers(std::vector<glm::vec3> const&);
+ void setup_buffers_interpolated(std::vector<glm::vec3> const&);
  glm::vec3 interpolate(float,glm::vec3,glm::vec3,glm::vec3,glm::vec3);
- void setup_shader(std::vector<glm::vec3>,std::vector<std::uint16_t>);
+ void setup_shader();
+ void upload_buffers(std::vector<glm::vec3> const&,std::vector<std::uint16_t> const&);
  void unload();
  bool _buffers_are_setup=false;
  int _indice_count=0;

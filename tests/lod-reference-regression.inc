@@ -17,6 +17,8 @@
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <optional>
+#include <cctype>
+#include <noggit/MapHeaders.h>
 #include <exception>
 #include <sstream>
 #include <utility>
@@ -32,7 +34,15 @@
 
 namespace BlizzardArchive
 {
-  enum class ClientVersion { WOTLK, RETAIL };
+  struct ClientData {
+    static std::string normalizeFilenameInternal(std::string path) {
+      for (char& ch : path)
+        ch = ch == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      if (path.ends_with(".mdx") || path.ends_with(".mdl")) path.replace(path.size()-4,4,".m2");
+      return path;
+    }
+  };
+  enum class ClientVersion { WOTLK, RETAIL, FOREVER };
   namespace Listfile
   {
     struct FileKey
@@ -47,6 +57,12 @@ struct TestClient
 {
   QString project;
   std::map<std::string, Bytes> archive;
+  std::map<std::string, std::uint32_t> ids;
+  TestClient const* listfile() const { return this; }
+  std::uint32_t getFileDataID(std::string const& path) const {
+    auto it = ids.find(path);
+    return it == ids.end() ? 0 : it->second;
+  }
   unsigned archiveReads = 0;
   BlizzardArchive::ClientVersion target = BlizzardArchive::ClientVersion::RETAIL;
   auto version() const { return target; }
@@ -401,6 +417,37 @@ int main()
     }
     {
       Fixture f;
+      auto currentRoot = root(false, 7);
+      auto currentLod = f.originalLod;
+      auto const currentHeights = bodies(lod(false, 0, 7)).at("MLVH");
+      std::copy(currentHeights.begin(), currentHeights.end(), currentLod.begin() + body_offset(currentLod, "MLVH"));
+      putf(currentLod, body_offset(currentLod, "MLVH"), 10000.f);
+      currentLod[body_offset(currentLod, "MLSI")] = 1;
+      write_file(f.retained(".root"), f.originalRoot);
+      write_file(f.retained(".lod"), f.originalLod);
+      f.backing.part(Part::Root).bytes = currentRoot;
+      f.backing.part(Part::Lod).bytes = currentLod;
+      auto rejectionMessage = rejection([&] { (void)Noggit::Formats::ADT::resolve_lod_reference(f.backing, currentLod); });
+      require(rejectionMessage.find("different LOD indexing: MLSI") != std::string::npos,
+        "Ordinary calibration accepted topology changes.");
+
+      Bytes obj, generated;
+      std::vector<std::pair<std::string, Bytes>> parts;
+      std::string error;
+      require(Noggit::Formats::ADT::update_lod(f.backing, currentRoot, obj, generated, parts, &error, false, true),
+        "Explicit recovery did not rebuild from the retained pair.");
+      require(bodies(generated).at("MLVH") == bodies(lod(false, 0, 7)).at("MLVH")
+          && bodies(generated).at("TEST") == bodies(currentLod).at("TEST"),
+        "Recovery lost current heights or changed opaque LOD bytes.");
+
+      currentLod[body_offset(currentLod, "TEST")] ^= 1;
+      f.backing.part(Part::Lod).bytes = currentLod;
+      require(!Noggit::Formats::ADT::update_lod(f.backing, currentRoot, obj, generated, parts, &error, false, true)
+          && generated == currentLod && parts.empty(),
+        "Recovery replaced differing opaque LOD bytes.");
+    }
+    {
+      Fixture f;
       auto currentRoot = root(false, 7), currentLod = f.originalLod;
       auto modified = bodies(lod(false, 0, 4));
       for (auto const* name : {"MLVH", "MLHD"})
@@ -458,10 +505,34 @@ int main()
     {
       Fixture f;
       write_file(f.local(f.rootPath), f.originalRoot);
+      auto missing = rejection([&] { (void)f.resolve(); });
+      require(missing.find("No coherent ROOT/LOD reference") != std::string::npos,
+        "A loaded LOD without a saved project counterpart became an implicit reference.");
       write_file(f.local(f.lodPath), f.originalLod);
-      auto error = rejection([&] { (void)f.resolve(); });
-      require(error.find("No coherent ROOT/LOD reference") != std::string::npos,
-        "Loaded/project ROOT became an unproven implicit reference.");
+      auto result = f.resolve();
+      require(result.origin == "saved project pair" && result.root == f.originalRoot
+          && result.inspection.unique_layout && !result.calibrated_lod,
+        "Missing retained metadata blocked an exact saved project pair.");
+      require(f.client.archiveReads > 0 && !QFile::exists(f.retained(".root")),
+        "Saved fallback bypassed the archive or wrote during reference lookup.");
+      f.backing.part(Part::Root).bytes = root(false, 7);
+      auto stale = rejection([&] { (void)f.resolve(); });
+      require(stale.find("Saved ROOT/LOD differs from the loaded inputs") != std::string::npos,
+        "Unsaved or externally replaced terrain became a reference.");
+    }
+    {
+      Fixture f;
+      auto nearMatch = f.originalLod;
+      auto const offset = body_offset(nearMatch, "MLVH");
+      putf(nearMatch, offset, 10000.f); // One changed sample, still a unique high-confidence orientation.
+      auto const inspection = TerrainLodUpdater::inspectReference(f.originalRoot, nearMatch);
+      require(inspection.usable && inspection.unique_layout, "Near-match fixture lost its normal layout confidence.");
+      write_file(f.local(f.rootPath), f.originalRoot);
+      write_file(f.local(f.lodPath), nearMatch);
+      f.backing.part(Part::Lod).bytes = nearMatch;
+      auto error = rejection([&] { (void)Noggit::Formats::ADT::resolve_lod_reference(f.backing, nearMatch); });
+      require(error.find("do not fully match a unique layout") != std::string::npos,
+        "An incomplete saved-project match became a reference.");
     }
     {
       Fixture f;

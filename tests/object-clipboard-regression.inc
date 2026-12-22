@@ -2,12 +2,14 @@
 #include <noggit/formats/adt/RetailObjectTransfer.hpp>
 #include <glm/vec3.hpp>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <sstream>
 #include <variant>
 
 using Noggit::Formats::ADT::RetailObjectTransfer::WmoState;
 using Noggit::Formats::ADT::RetailObjectTransfer::WmoSource;
+using Noggit::Formats::ADT::RetailObjectTransfer::PlacementSource;
 struct Key
 {
   std::string path;
@@ -36,6 +38,7 @@ struct SceneObject
 struct ModelInstance:SceneObject
 {
   Asset model;
+  std::shared_ptr<PlacementSource const> retailSource;
   ModelInstance(Key key,int):model{std::move(key)}{}
   int which()const override{return eMODEL;}
   Asset* instance_model()override{return &model;}
@@ -94,6 +97,11 @@ int main()
     original.apply_retail_state(state);
     WMOInstance unnamed(Key("",6033633),7);unnamed.apply_retail_state(state);
     ModelInstance model(Key("",12345),7);
+    PlacementSource m2Source;
+    m2Source.lodKnown = true;
+    m2Source.lod = m2Source.primary;
+    m2Source.lod->levels = 4;
+    model.retailSource = std::make_shared<PlacementSource const>(m2Source);
     World world;world.selection={42,selected_object_type(&original),selected_object_type(&unnamed),selected_object_type(&model)};
     world.pivot=glm::vec3(2,3,4);
     object_editor editor;editor.copy_current_selection(&world);
@@ -107,7 +115,11 @@ int main()
     original.appearance->source->primary.sets.clear();
     check(source->primary.sets.size()==2,"Clipboard aliases mutable placement data");
     check(dynamic_cast<WMOInstance*>(std::get<selected_object_type>(editor._model_instance_created[1]))->wmo.key.id==6033633,"Clipboard lost unnamed WMO FileDataID");
-    check(dynamic_cast<ModelInstance*>(std::get<selected_object_type>(editor._model_instance_created[2]))->model.key.id==12345,"Clipboard lost unnamed M2 FileDataID");
+    auto* copiedModel = dynamic_cast<ModelInstance*>(std::get<selected_object_type>(editor._model_instance_created[2]));
+    check(copiedModel && copiedModel->model.key.id == 12345, "Clipboard lost unnamed M2 FileDataID");
+    check(copiedModel->retailSource && copiedModel->retailSource->lodKnown
+          && copiedModel->retailSource->lod && copiedModel->retailSource->lod->levels == 4,
+          "Clipboard lost M2 LOD provenance");
     World empty;editor.copy_current_selection(&empty);
     check(editor.updates==1 && editor._model_instance_created.size()==3,"Empty selection changed clipboard");
     WMOInstance legacy(Key("world/wmo/legacy.wmo"),7);World legacyWorld;legacyWorld.selection={selected_object_type(&legacy)};

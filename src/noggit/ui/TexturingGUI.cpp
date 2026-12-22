@@ -238,6 +238,7 @@ namespace Noggit
 
     // selected_texture:
     std::optional<scoped_blp_texture_reference> selected_texture::texture = std::nullopt;
+    std::optional<texture_heightmapping_data> selected_texture::height_mapping_sample;
 
     std::optional<scoped_blp_texture_reference> selected_texture::get()
     {
@@ -247,6 +248,17 @@ namespace Noggit
     void selected_texture::set (scoped_blp_texture_reference t)
     {
       selected_texture::texture = std::move (t);
+      height_mapping_sample.reset();
+    }
+
+    void selected_texture::setSampleHeightMapping(texture_heightmapping_data data)
+    {
+      height_mapping_sample = data;
+    }
+
+    std::optional<texture_heightmapping_data> selected_texture::sampleHeightMapping(scoped_blp_texture_reference const& candidate)
+    {
+      return texture && *texture == candidate ? height_mapping_sample : std::nullopt;
     }
   }
 }

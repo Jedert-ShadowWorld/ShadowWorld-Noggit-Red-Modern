@@ -292,7 +292,12 @@ namespace Noggit::Formats::ADT
     return RetailObjectTransfer::write(output, std::move(rows), lod);
   }
 
-  UidBounds readUidAssetBounds(UidRepair::Bytes const& bytes,bool wmo)
+  UidBounds transformModelBounds(UidBounds const& local, UidRepair::Bytes const& mddf)
+  {
+    return transform(local, mddf, false, false);
+  }
+
+  UidBounds readUidAssetBounds(UidRepair::Bytes const& bytes,bool wmo,bool allowEmptyModelBounds)
   {
     UidBounds result;
     if(!wmo)
@@ -307,7 +312,11 @@ namespace Noggit::Formats::ADT
         throw std::runtime_error("M2 vertex array outside file");
       result={h.bounding_box_min,h.bounding_box_max};
       valid(result);
-      if(glm::length(result.max-result.min)<0.01f) result={glm::vec3(-1),glm::vec3(1)};
+      if(glm::length(result.max-result.min)<0.01f)
+      {
+        if(!allowEmptyModelBounds) throw std::runtime_error("M2 has no usable native bounding box for LOD");
+        result={glm::vec3(-1),glm::vec3(1)};
+      }
     }
     else
     {

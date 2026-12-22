@@ -178,35 +178,8 @@ NoggitProjectSelectionWindow::NoggitProjectSelectionWindow(Noggit::Application::
   });
   bool const force_project_selector = _noggit_application->GetCommand(2);
 
-  ////////////////////////////
-  // direct config project loading
-  auto const configured_project_path =
-      std::filesystem::path(_noggit_application->getConfiguration()->ApplicationProjectPath);
-
-  if (!force_project_selector
-      && !noggit_app->hasClientData()
-      && std::filesystem::exists(configured_project_path)
-      && std::filesystem::is_directory(configured_project_path))
-  {
-    Log << "Auto loading configured project path : "
-        << configured_project_path.string() << std::endl;
-
-    auto selected_project = _load_project_component->loadProject(
-        this, QString(configured_project_path.string().c_str()));
-
-    if (selected_project)
-    {
-      Noggit::Project::CurrentProject::initialize(selected_project.get());
-
-      _project_selection_page = std::make_unique<Noggit::Ui::Windows::NoggitWindow>(
-          _noggit_application->getConfiguration(),
-          selected_project);
-      _project_selection_page->showMaximized();
-
-      close();
-      return;
-    }
-  }
+  // ApplicationProjectPath is the project collection directory, not a project
+  // to open implicitly. Only the explicit favorite preference may bypass the menu.
 
   ////////////////////////////
   // auto load favorite project

@@ -7,6 +7,9 @@ in vec2 uv3;
 in float edge_fade;
 in float camera_dist;
 in vec3 norm;
+#ifdef instanced
+in vec3 world_position;
+#endif
 
 out vec4 out_color;
 
@@ -20,6 +23,12 @@ layout (std140) uniform lighting
     vec4 OceanColorDark;
     vec4 RiverColorLight;
     vec4 RiverColorDark;
+#ifdef instanced
+    vec4 MapLightPosition_Outer[448];
+    vec4 MapLightColor_Inner[448];
+    ivec4 MapLightRanges[28];
+    vec4 MapLightViewport;
+#endif
 };
 
 uniform vec4 mesh_color;
@@ -42,6 +51,32 @@ uniform int unfogged;
 uniform int unlit;
 
 uniform int pixel_shader;
+
+#ifdef instanced
+vec3 map_point_lighting(vec3 position, vec3 normal)
+{
+  vec3 light = vec3(0.0);
+  vec2 uv = (gl_FragCoord.xy - MapLightViewport.xy) * MapLightViewport.zw;
+  ivec2 tile = clamp(ivec2(uv * vec2(7, 4)), ivec2(0), ivec2(6, 3));
+  int cell = tile.y * 7 + tile.x;
+  ivec2 range = MapLightRanges[cell].xy;
+  for (int slot = 0; slot < range.y; ++slot)
+  {
+    int i = range.x + slot;
+    vec4 emitter = MapLightPosition_Outer[i];
+    vec3 offset = emitter.xyz - position;
+    float distance_squared = dot(offset, offset);
+    if (distance_squared > 0.0 && distance_squared < emitter.w * emitter.w)
+    {
+      vec4 color_inner = MapLightColor_Inner[i];
+      float distance_to_light = sqrt(distance_squared);
+      float attenuation = clamp((emitter.w - distance_to_light) / max(emitter.w - color_inner.w, 0.0001), 0.0, 1.0);
+      light += color_inner.rgb * attenuation * max(dot(normal, offset) / distance_to_light, 0.0);
+    }
+  }
+  return light;
+}
+#endif
 
 void main()
 {
@@ -358,7 +393,8 @@ void main()
       vec3 light_dir = retail_materials
           ? vec3(-LightDir_FogRate.z, LightDir_FogRate.y, -LightDir_FogRate.x)
           : vec3(-LightDir_FogRate.x, LightDir_FogRate.z, -LightDir_FogRate.y);
-      float nDotL = clamp(dot(normalize(norm), -normalize(light_dir)), 0.0, 1.0);
+      vec3 normal = normalize(norm);
+      float nDotL = clamp(dot(normal, -normalize(light_dir)), 0.0, 1.0);
 
       vec3 ambientColor = AmbientColor_FogEnd.xyz;
 
@@ -367,6 +403,9 @@ void main()
 
       currColor = mix(groundColor, skyColor, 0.5 + (0.5 * nDotL));
       lDiffuse = DiffuseColor_FogStart.xyz * nDotL;
+#ifdef instanced
+      lDiffuse += map_point_lighting(world_position, normal);
+#endif
   }
   else
   {

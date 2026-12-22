@@ -4,7 +4,9 @@
 
 #include <noggit/ActionManager.hpp>
 #include <noggit/DerivedMapState.hpp>
+#include <noggit/TerrainExportLog.hpp>
 #include <noggit/formats/adt/ShadowlandsADTCodec.hpp>
+#include <noggit/formats/adt/RetailResourceSave.hpp>
 #include <noggit/MapTile.h>
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/Input.hpp>
@@ -98,16 +100,22 @@ namespace Noggit
     void MinimapTool::registerMenuItems(QMenu* menu)
     {
         if (!isRetail()) return;
-        auto* action = menu->addAction("Update project LOD + map textures + heightmap...");
-        action->setToolTip("Rebuild derived data for all saved project tiles of the open map.");
-        QObject::connect(action, &QAction::triggered, _minimapTool, [this]() {
-            if (saving_minimap) return;
-            mapView()->set_editing_mode(editing_mode::minimap);
-            auto* settings = _minimapTool->getMinimapRenderSettings();
-            settings->export_mode = TERRAIN_DERIVED;
-            settings->map_texture_scope = MapTextureScope::Project;
-            beginSaving();
-        });
+        auto addTerrainAction = [this, menu](char const* title, char const* tooltip, MapTextureScope scope) {
+            auto* action = menu->addAction(title);
+            action->setToolTip(tooltip);
+            QObject::connect(action, &QAction::triggered, _minimapTool, [this, scope]() {
+                if (saving_minimap) return;
+                mapView()->set_editing_mode(editing_mode::minimap);
+                auto* settings = _minimapTool->getMinimapRenderSettings();
+                settings->export_mode = TERRAIN_DERIVED;
+                settings->map_texture_scope = scope;
+                beginSaving();
+            });
+        };
+        addTerrainAction("Update pending terrain results",
+            "Continue unfinished LOD, map textures and heightmap work for saved tiles.", MapTextureScope::Stale);
+        addTerrainAction("Rebuild project LOD + map textures + heightmap...",
+            "Rebuild derived data for all saved project tiles of the open map.", MapTextureScope::Project);
         auto* reference = menu->addAction("Choose LOD reference folder...");
         reference->setToolTip("Choose original ROOT and LOD files for the open map. They are read only.");
         QObject::connect(reference, &QAction::triggered, _minimapTool, [this]() {
@@ -163,13 +171,13 @@ namespace Noggit
         }
     }
 
-    bool MinimapTool::queueSavedTerrain(std::vector<TileIndex> const& savedTiles)
+    bool MinimapTool::queueSavedTerrain(std::vector<TileIndex> const& savedTiles, bool recoverFromRetained)
     {
         if (!isRetail() || savedTiles.empty()) return false;
-        return beginSaving(&savedTiles);
+        return beginSaving(&savedTiles, recoverFromRetained);
     }
 
-    bool MinimapTool::beginSaving(std::vector<TileIndex> const* savedTiles)
+    bool MinimapTool::beginSaving(std::vector<TileIndex> const* savedTiles, bool recoverFromRetained)
     {
         if (saving_minimap)
             return false;
@@ -180,6 +188,7 @@ namespace Noggit
         }
         auto world = mapView()->getWorld();
         _export_settings = *_minimapTool->getMinimapRenderSettings();
+        _recover_from_retained = recoverFromRetained;
         if (savedTiles)
             _export_settings.export_mode = TERRAIN_DERIVED;
         _export_settings.draw_only_normals = false;
@@ -189,76 +198,106 @@ namespace Noggit
         _mmap_render_index = 0;
         _failed = 0;
         _blocked = 0;
+        _deferred = 0;
         _terrain_errors.clear();
         const auto mode = _export_settings.export_mode;
         const bool derived = mode == TERRAIN_DERIVED;
         const bool paired = mode == LOD_MAPTEXTURES_BOTH || derived;
         const bool textures = paired || mode == LOD_MAPTEXTURES || mode == LOD_MAPTEXTURES_N;
+        bool const pendingScope = paired && _export_settings.map_texture_scope == MapTextureScope::Stale;
+        bool const resume = pendingScope || savedTiles != nullptr;
+        bool const selectedScope = mode == SELECTED_ADTS
+            || (paired && _export_settings.map_texture_scope == MapTextureScope::Selected);
+        QString scope = selectedScope ? "selected tiles" : "whole map";
         std::vector<TileIndex> tiles;
         try
         {
+            auto const& project = Project::CurrentProject::get()->ProjectPath;
+            auto const pending = resume ? DerivedMapState::pendingFlags(project, world->basename)
+                                        : std::array<unsigned, 64 * 64>{};
             if (savedTiles)
-                tiles = *savedTiles;
-            else if (paired && _export_settings.map_texture_scope == MapTextureScope::Project)
-                tiles = DerivedMapState::projectTiles(Project::CurrentProject::get()->ProjectPath, world->basename);
-            else if (paired && _export_settings.map_texture_scope == MapTextureScope::Stale)
             {
+                scope = "saved tiles";
+                tiles = *savedTiles;
+            }
+            else if (mode == PROJECT_ADTS || (paired && _export_settings.map_texture_scope == MapTextureScope::Project))
+            {
+                scope = "project tiles";
+                tiles = DerivedMapState::projectTiles(project, world->basename);
+            }
+            else if (pendingScope)
+            {
+                scope = "pending tiles";
+                auto const flags = derived ? DerivedMapState::All : DerivedMapState::Diffuse | DerivedMapState::Normal;
                 for (unsigned x = 0; x < 64; ++x)
                     for (unsigned z = 0; z < 64; ++z)
-                        if (world->mapIndex.has_unsaved_changes(TileIndex(x, z)))
-                        {
-                            QMessageBox::information(mapView(), "Map textures",
-                                "Save changed ADTs first.");
-                            return false;
-                        }
-                tiles = DerivedMapState::pending(Project::CurrentProject::get()->ProjectPath, world->basename,
-                    derived ? DerivedMapState::All : DerivedMapState::Diffuse | DerivedMapState::Normal);
+                        if (pending[TileIndex(x, z).index()] & flags)
+                            tiles.emplace_back(x, z);
             }
             else if (mode == CURRENT_ADT)
+            {
+                scope = "camera tile";
                 tiles.emplace_back(mapView()->getCamera()->position);
+            }
             else
                 for (unsigned x = 0; x < 64; ++x)
                     for (unsigned z = 0; z < 64; ++z)
-                        if ((mode != SELECTED_ADTS && !(paired && _export_settings.map_texture_scope == MapTextureScope::Selected))
-                            || _export_settings.selected_tiles.at(64 * x + z))
+                        if (!selectedScope || _export_settings.selected_tiles.at(64 * x + z))
                             tiles.emplace_back(x, z);
 
+            std::vector<TileIndex> targets;
+            std::vector<TileIndex> heightmapTargets;
+            DerivedMapState::Flags planned{};
+            auto const requested = derived ? DerivedMapState::All : paired
+                ? DerivedMapState::Diffuse | DerivedMapState::Normal
+                : mode == LOD_MAPTEXTURES_N ? DerivedMapState::Normal : DerivedMapState::Diffuse;
             for (const auto& tile : tiles)
             {
                 if (!world->mapIndex.hasTile(tile))
                     continue;
                 if (textures && world->mapIndex.has_unsaved_changes(tile))
                 {
-                    QMessageBox::information(mapView(), "Map textures", "Save the affected ADTs before generating map textures.");
+                    if (resume) continue;
+                    QMessageBox::information(mapView(), "Terrain results",
+                        "Save the affected ADTs before updating terrain results.");
                     return false;
                 }
+                targets.push_back(tile);
+                auto flags = resume ? requested & pending[tile.index()] : requested;
+                if (paired && (flags & (DerivedMapState::Diffuse | DerivedMapState::Normal)))
+                    flags |= DerivedMapState::Diffuse | DerivedMapState::Normal;
+                if (textures) planned[tile.index()] = flags;
                 if (paired)
                 {
-                    if (derived) _export_jobs.push_back({tile, TERRAIN_DERIVED});
-                    _export_jobs.push_back({tile, LOD_MAPTEXTURES_BOTH});
+                    if (derived && (flags & DerivedMapState::Lod))
+                        _export_jobs.push_back({tile, TERRAIN_DERIVED});
+                    if (flags & (DerivedMapState::Diffuse | DerivedMapState::Normal))
+                        _export_jobs.push_back({tile, LOD_MAPTEXTURES_BOTH});
+                    if (derived && (flags & DerivedMapState::Wdl))
+                        heightmapTargets.push_back(tile);
                 }
                 else
                     _export_jobs.push_back({tile, mode});
             }
-            if (derived && !savedTiles && !_export_jobs.empty()
+            if (derived && !resume && !targets.empty()
                 && QMessageBox::question(mapView(), "Update terrain results",
                     QString("Rebuild LOD, map textures and WDL heights for %1 saved tiles of %2?\n"
                             "ROOT/TEX0/OBJ0 are not rewritten; OBJ1 water heights may be updated.")
-                        .arg(_export_jobs.size() / 2).arg(QString::fromStdString(world->basename)),
+                        .arg(targets.size()).arg(QString::fromStdString(world->basename)),
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
                 return false;
-            if (textures)
+            for (auto const& tile : heightmapTargets)
+                _export_jobs.push_back({tile, WDL_SAMPLE});
+            if (!heightmapTargets.empty())
+                _export_jobs.push_back({heightmapTargets.front(), WDL_HEIGHTMAP});
+            if (textures && !_export_jobs.empty())
+                _export_state = std::make_unique<DerivedMapState::Export>(project, world->basename, planned);
+            if (resume && targets.size() != tiles.size())
             {
-                std::vector<TileIndex> targets;
-                for (auto const& tile : tiles)
-                    if (world->mapIndex.hasTile(tile)) targets.push_back(tile);
-                unsigned flags = derived ? DerivedMapState::All : paired
-                    ? DerivedMapState::Diffuse | DerivedMapState::Normal
-                    : mode == LOD_MAPTEXTURES_N ? DerivedMapState::Normal : DerivedMapState::Diffuse;
-                DerivedMapState::mark(Project::CurrentProject::get()->ProjectPath, world->basename, targets, flags);
+                _deferred = static_cast<unsigned>(tiles.size() - targets.size());
+                Log << "Terrain export deferred " << _deferred
+                    << " pending tiles with unsaved changes or missing map entries." << std::endl;
             }
-            if (derived && !_export_jobs.empty())
-                _export_jobs.push_back({_export_jobs.front().tile, WDL_HEIGHTMAP});
         }
         catch (const std::exception& error)
         {
@@ -267,9 +306,16 @@ namespace Noggit
         }
         if (_export_jobs.empty())
         {
-            mapView()->mainWindow()->statusBar()->showMessage("No tiles to export.", 5000);
+            auto const message = _deferred
+                ? QString("%1 pending tiles need a saved ADT on this map.").arg(_deferred)
+                : resume ? QString("No pending terrain results to update.")
+                : mode == PROJECT_ADTS ? QString("No project ADTs to export for this map.")
+                : QString("No tiles to export.");
+            mapView()->mainWindow()->statusBar()->showMessage(message, 5000);
             return false;
         }
+        LogTerrainExport(QString("Terrain export queue: map=%1 scope=%2 jobs=%3 deferred=%4")
+            .arg(QString::fromStdString(world->basename), scope).arg(_export_jobs.size()).arg(_deferred));
         if (textures)
             _export_settings.combined_minimap = false;
         if (_export_settings.combined_minimap)
@@ -279,14 +325,25 @@ namespace Noggit
         }
         _progress = new QProgressBar();
         _progress->setRange(0, static_cast<int>(_export_jobs.size()));
+        _progress->setMinimumWidth(_progress->fontMetrics().horizontalAdvance(
+            "0000/0000 · diffuse map texture 00_00 · 0000 failed, 0000 blocked") + 12);
+        _progress->setValue(0);
+        _progress->setFormat("Starting · %v/%m");
         _cancel = new QPushButton("Cancel");
         mapView()->mainWindow()->statusBar()->addPermanentWidget(_progress);
         mapView()->mainWindow()->statusBar()->addPermanentWidget(_cancel);
         QObject::connect(_cancel, &QPushButton::clicked, _cancel, [this]() {
+            LogTerrainExport(QString("Terrain export cancelled after %1/%2 jobs.")
+                .arg(_mmap_render_index).arg(_export_jobs.size()));
             _export_settings.combined_minimap = false;
             _mmap_combined_image.reset();
+            bool const terrainResults = bool(_export_state);
+            bool const recorded = checkpointExport(true);
             finishSaving(_progress, _cancel, mapView()->getWorld(), &_export_settings);
-            mapView()->mainWindow()->statusBar()->showMessage("Export cancelled. Unfinished terrain results remain pending.", 10000);
+            if (recorded)
+                mapView()->mainWindow()->statusBar()->showMessage(terrainResults
+                    ? "Export cancelled. Unfinished terrain results remain pending."
+                    : "Minimap export cancelled. Finished tiles were saved.", 10000);
         });
         _minimapTool->setEnabled(false);
         setExportActive(true);
@@ -311,6 +368,22 @@ namespace Noggit
         saving_minimap = active;
     }
 
+    bool MinimapTool::checkpointExport(bool force)
+    {
+        try
+        {
+            if (_export_state) _export_state->checkpoint(force);
+            return true;
+        }
+        catch (std::exception const& error)
+        {
+            LogTerrainExport(QString("Terrain export stopped: checkpoint failed: %1").arg(QString::fromUtf8(error.what())));
+            mapView()->mainWindow()->statusBar()->showMessage(QString(
+                "Export stopped. %1. Use Tools > Update pending terrain results to resume.").arg(error.what()), 30000);
+            return false;
+        }
+    }
+
     bool MinimapTool::preRender()
     {
         if (!isRetail())
@@ -327,15 +400,29 @@ namespace Noggit
         gl.getIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
         gl.getIntegerv(GL_VIEWPORT, viewport.data());
         const auto job = _export_jobs.at(_mmap_render_index);
-        auto const* stage = job.mode == TERRAIN_DERIVED ? "LOD"
-            : job.mode == WDL_HEIGHTMAP ? "WDL"
-            : job.mode == LOD_MAPTEXTURES_BOTH ? "map-texture pair"
-            : job.mode == LOD_MAPTEXTURES ? "diffuse map texture"
-            : job.mode == LOD_MAPTEXTURES_N ? "normal map texture" : "minimap";
+        auto stageName = [](MinimapGenMode mode) {
+            if (mode == TERRAIN_DERIVED) return "LOD";
+            if (mode == WDL_SAMPLE) return "WDL sampling";
+            if (mode == WDL_HEIGHTMAP) return "WDL / occlusion";
+            if (mode == LOD_MAPTEXTURES_BOTH) return "map-texture pair";
+            if (mode == LOD_MAPTEXTURES) return "diffuse map texture";
+            if (mode == LOD_MAPTEXTURES_N) return "normal map texture";
+            return "minimap";
+        };
+        auto jobLocation = [this](ExportJob const& item) {
+            if (item.mode == WDL_HEIGHTMAP)
+                return QString("%1 tiles").arg(_heightmap_tiles.size());
+            return QString("%1_%2").arg(item.tile.x).arg(item.tile.z);
+        };
+        auto const* stage = stageName(job.mode);
+        auto const location = jobLocation(job);
         QElapsedTimer elapsed;
         elapsed.start();
-        Log << "Terrain export begin: map=" << world->basename << " tile=" << job.tile.x << "_" << job.tile.z
-            << " stage=" << stage << " job=" << _mmap_render_index + 1 << "/" << _export_jobs.size() << std::endl;
+        auto const jobLabel = QString("map=%1 target=%2 stage=%3")
+            .arg(QString::fromStdString(world->basename), location, stage);
+        LogTerrainExport(QString("Terrain export begin: %1 job=%2/%3")
+            .arg(jobLabel).arg(_mmap_render_index + 1).arg(_export_jobs.size()));
+        QString failureReason;
         bool failed = false;
         auto settings = _export_settings;
         settings.export_mode = job.mode;
@@ -348,23 +435,32 @@ namespace Noggit
             settings = mapTextureSettings(job.mode);
         }
         auto const terrain_error = _terrain_errors.find(job.tile);
-        bool const blocked = pair && terrain_error != _terrain_errors.end();
+        bool const blocked = (pair && terrain_error != _terrain_errors.end())
+            || (job.mode == WDL_HEIGHTMAP && _heightmap_tiles.empty());
         if (blocked)
         {
             ++_blocked;
-            LogError << "Map textures skipped for " << job.tile.x << "_" << job.tile.z
-                << ": LOD rebuild failed: " << terrain_error->second
-                << "; existing map textures were kept." << std::endl;
+            if (pair)
+                failureReason = QString(" dependency=LOD reason=%1").arg(QString::fromStdString(terrain_error->second));
+            else
+                failureReason = " dependency=WDL-sample reason=No tiles were sampled successfully.";
+            LogError << "Terrain export blocked: " << (jobLabel + failureReason).toStdString()
+                     << ". Existing outputs were kept." << std::endl;
         }
         else try
         {
-            if ((textures || job.mode == TERRAIN_DERIVED) && world->mapIndex.has_unsaved_changes(job.tile))
+            if ((textures || job.mode == TERRAIN_DERIVED || job.mode == WDL_SAMPLE)
+                && world->mapIndex.has_unsaved_changes(job.tile))
                 throw std::runtime_error("Tile changed during export; save and regenerate.");
             if (job.mode == TERRAIN_DERIVED)
             {
                 auto const root = "world/maps/" + world->basename + "/" + world->basename + "_"
                     + std::to_string(job.tile.x) + "_" + std::to_string(job.tile.z) + ".adt";
-                Formats::ADT::ShadowlandsADTCodec::rebuildDerived(root);
+                Formats::ADT::ShadowlandsADTCodec::rebuildDerived(root, _recover_from_retained);
+                _export_state->complete(job.tile, DerivedMapState::Lod);
+            }
+            else if (job.mode == WDL_SAMPLE)
+            {
                 bool const unload = !world->mapIndex.tileLoaded(job.tile) && !world->mapIndex.tileAwaitingLoading(job.tile);
                 auto* tile = world->mapIndex.loadTile(job.tile, false, false, false);
                 if (!tile) throw std::runtime_error("Cannot load saved terrain heights.");
@@ -372,9 +468,8 @@ namespace Noggit
                 {
                     tile->wait_until_loaded();
                     if (tile->loading_failed())
-                        throw std::runtime_error("Saved terrain failed to load; heights were not updated.");
+                        throw std::runtime_error("Saved terrain failed to load; heights were not sampled.");
                     world->horizon.update_horizon_tile(tile);
-                    _heightmap_tiles.push_back(job.tile);
                 }
                 catch (...)
                 {
@@ -382,42 +477,67 @@ namespace Noggit
                     throw;
                 }
                 if (unload) world->mapIndex.unloadTile(job.tile);
+                _heightmap_tiles.push_back(job.tile);
             }
             else if (job.mode == WDL_HEIGHTMAP)
             {
                 for (auto const& tile : _heightmap_tiles)
                     if (world->mapIndex.has_unsaved_changes(tile))
-                        throw std::runtime_error("Tile changed during heightmap export; save and regenerate.");
-                if (!_heightmap_tiles.empty()) world->horizon.save_wdl(world, false, &_heightmap_tiles);
-                DerivedMapState::clear(Project::CurrentProject::get()->ProjectPath, world->basename,
-                    _heightmap_tiles, DerivedMapState::Lod | DerivedMapState::Wdl);
+                        throw std::runtime_error("Tile " + std::to_string(tile.x) + "_" + std::to_string(tile.z)
+                            + " changed during heightmap export; save and regenerate.");
+                world->horizon.save_wdl(world, false, &_heightmap_tiles);
+                for (auto const& tile : _heightmap_tiles)
+                    _export_state->complete(tile, DerivedMapState::Wdl);
             }
             else if (pair)
+            {
                 writeMapTexturePair(job.tile);
+                _export_state->complete(job.tile, DerivedMapState::Diffuse | DerivedMapState::Normal);
+            }
             else if (!world->renderer()->saveMinimap(job.tile, &settings, _mmap_combined_image))
                 throw std::runtime_error("Rendering or writing the texture failed.");
             if (textures && !pair)
-                DerivedMapState::clear(Project::CurrentProject::get()->ProjectPath, world->basename, job.tile,
+                _export_state->complete(job.tile,
                     job.mode == LOD_MAPTEXTURES_N ? DerivedMapState::Normal : DerivedMapState::Diffuse);
         }
         catch (const std::exception& error)
         {
             failed = true;
+            failureReason = QString(" reason=%1").arg(QString::fromUtf8(error.what()));
             ++_failed;
             if (job.mode == TERRAIN_DERIVED)
                 _terrain_errors[job.tile] = error.what();
-            LogError << "Terrain export " << job.tile.x << "_" << job.tile.z << ": " << error.what() << std::endl;
+            LogError << "Terrain export " << stage << " (" << location.toStdString() << "): "
+                << error.what() << std::endl;
         }
-        Log << "Terrain export end: map=" << world->basename << " tile=" << job.tile.x << "_" << job.tile.z
-            << " stage=" << stage << " result=" << (blocked ? "blocked" : failed ? "failed" : "completed")
-            << " elapsed_ms=" << elapsed.elapsed() << std::endl;
+        LogTerrainExport(QString("Terrain export end: %1 result=%2 elapsed_ms=%3")
+            .arg(jobLabel, blocked ? "blocked" : failed ? "failed" : "completed")
+            .arg(elapsed.elapsed()) + failureReason);
         _progress->setValue(++_mmap_render_index);
-        if (_mmap_render_index == _export_jobs.size())
-        {
-            const auto message = QString("Terrain export finished: %1 completed, %2 failed, %3 skipped after LOD failure. Unfinished results remain pending; see log.txt for tile details.")
-                .arg(_mmap_render_index - _failed - _blocked).arg(_failed).arg(_blocked);
+        bool const last = _mmap_render_index == _export_jobs.size();
+        if (!checkpointExport(last))
             finishSaving(_progress, _cancel, world, &_export_settings);
-            mv->mainWindow()->statusBar()->showMessage(message, 15000);
+        else if (last)
+        {
+            auto const complete = _mmap_render_index - _failed - _blocked;
+            QString message;
+            if (!_export_state)
+                message = _failed ? QString("Minimap export: %1 tiles saved, %2 failed. See log.txt.").arg(complete).arg(_failed)
+                                  : QString("Minimap export completed: %1 tiles.").arg(complete);
+            else if (_failed || _blocked || _deferred)
+                message = QString("Terrain export incomplete: %1 jobs completed, %2 failed, %3 blocked, %4 tiles deferred. See log.txt and retry pending terrain results.")
+                    .arg(complete).arg(_failed).arg(_blocked).arg(_deferred);
+            else
+                message = QString("Terrain export completed: %1 jobs.").arg(complete);
+            LogTerrainExport(message);
+            finishSaving(_progress, _cancel, world, &_export_settings);
+            mv->mainWindow()->statusBar()->showMessage(message, 30000);
+        }
+        else
+        {
+            auto const& next = _export_jobs.at(_mmap_render_index);
+            _progress->setFormat(QString("%v/%m · %1 %2 · %3 failed, %4 blocked")
+                .arg(stageName(next.mode)).arg(jobLocation(next)).arg(_failed).arg(_blocked));
         }
         // Status widget updates can switch the current GL context; the editor
         // framebuffer is not FBO 0.
@@ -433,17 +553,24 @@ namespace Noggit
     {
         auto* world = mapView()->getWorld();
         std::optional<QImage> unusedAtlas;
-        auto write = [&](MinimapGenMode mode, std::string const& outputPath) {
+        auto encode = [&](MinimapGenMode mode) {
             auto settings = mapTextureSettings(mode);
-            if (!world->renderer()->saveMinimap(tile, &settings, unusedAtlas, QString::fromStdString(outputPath)))
+            QByteArray bytes;
+            if (!world->renderer()->saveMinimap(tile, &settings, unusedAtlas, &bytes) || bytes.isEmpty())
                 throw std::runtime_error(mode == LOD_MAPTEXTURES
-                    ? "Failed to render or write the diffuse map texture."
-                    : "Failed to render or write the normal map texture.");
+                    ? "Failed to render or encode the diffuse map texture."
+                    : "Failed to render or encode the normal map texture.");
+            return bytes;
         };
-        DerivedMapState::writeTexturePair(Project::CurrentProject::get()->ProjectPath,
-            world->basename, tile,
-            [&](std::string const& outputPath) { write(LOD_MAPTEXTURES, outputPath); },
-            [&](std::string const& outputPath) { write(LOD_MAPTEXTURES_N, outputPath); });
+        auto const map = QString::fromStdString(world->basename).toLower();
+        auto const stem = QString("%1_%2_%3").arg(map).arg(tile.x).arg(tile.z);
+        auto const root = "world/maps/" + map + '/' + stem + ".adt";
+        auto const texture = "world/maptextures/" + map + '/' + stem;
+        using namespace Formats::ADT;
+        RetailResourceSave::saveGroup(QString::fromStdString(Project::CurrentProject::get()->ProjectPath),
+            {{root, {{texture + ".blp", encode(LOD_MAPTEXTURES)},
+                     {texture + "_n.blp", encode(LOD_MAPTEXTURES_N)}}}},
+            [](QString const& line) { Log << line.toStdString() << std::endl; });
     }
 
     bool MinimapTool::preRenderLegacy()
@@ -687,6 +814,7 @@ namespace Noggit
 
     void MinimapTool::finishSaving(QProgressBar* progress, QPushButton* cancel_btn, World* world, MinimapRenderSettings* settings)
     {
+        _export_state.reset();
         _export_jobs.clear();
         _heightmap_tiles.clear();
         _minimapTool->setEnabled(true);

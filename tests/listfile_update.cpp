@@ -25,10 +25,13 @@ int main(int argc, char** argv)
     QByteArray const old = "100;old.blp\n", updated = "101;new.blp\n";
     write(path, old);
     int downloads = 0;
+    int checks = 0;
+    qint64 now = 1800000000;
     int asset_id = 1;
     QByteArray body = old;
     bool offline = false, not_modified = false, truncated = false, wrong_digest = false;
     auto transport = [&](QUrl const&, QByteArray const& etag, Noggit::Project::ListfileSink const& sink, bool download) {
+      if (!download) ++checks;
       if (offline) return Noggit::Project::ListfileHttpResult{};
       if (!download)
       {
@@ -47,27 +50,49 @@ int main(int argc, char** argv)
       sink(truncated ? body.left(3) : body);
       return Noggit::Project::ListfileHttpResult{200, {}, true};
     };
-    auto refresh = [&] { return Noggit::Project::refreshListfile(dir.path(), error, log, transport); };
+    auto refresh = [&] { return Noggit::Project::refreshListfile(dir.path(), error, log, transport, now); };
+    auto due = [&] { now += 6 * 60 * 60; return refresh(); };
     require(refresh() && downloads == 0 && read(path) == old, "Matching digest downloaded CSV");
+    auto count = checks;
+    require(refresh() && checks == count && downloads == 0, "Warm startup performed a network request");
     not_modified = true;
-    require(refresh() && downloads == 0, "304 downloaded CSV");
+    require(due() && checks == count + 1 && downloads == 0, "Expired cache did not perform conditional GET");
+    count = checks;
+    require(refresh() && checks == count, "304 did not renew the check interval");
     not_modified = false;
-    require(refresh() && downloads == 0, "Same asset downloaded CSV");
+    require(due() && downloads == 0, "Same asset downloaded CSV");
     body = updated; ++asset_id;
-    require(refresh() && downloads == 1 && read(path) == updated, "New asset not installed");
+    require(due() && downloads == 1 && read(path) == updated, "New asset not installed");
+    count = checks;
+    require(refresh() && checks == count && downloads == 1, "Fresh download checked again on next startup");
     body = "102;next.blp\n"; ++asset_id; truncated = true;
-    require(refresh() && read(path) == updated, "Truncated download damaged local file");
+    require(due() && read(path) == updated, "Truncated download damaged local file");
+    count = checks;
+    require(refresh() && checks == count, "Failed download retried on every project opening");
+    now += 10 * 60;
+    require(refresh() && checks == count + 1 && read(path) == updated, "Failed download did not retry after backoff");
     truncated = false; wrong_digest = true;
-    require(refresh() && read(path) == updated, "Wrong hash damaged local file");
+    require(due() && read(path) == updated, "Wrong hash damaged local file");
     wrong_digest = false; body = "<html>failure</html>"; ++asset_id;
-    require(refresh() && read(path) == updated, "Invalid CSV damaged local file");
+    require(due() && read(path) == updated, "Invalid CSV damaged local file");
     offline = true;
-    require(refresh() && error.isEmpty() && read(path) == updated, "Offline fallback failed");
+    require(due() && error.isEmpty() && read(path) == updated, "Offline fallback failed");
+    count = checks;
+    require(refresh() && checks == count, "Offline startup made another blocking request");
     require(QFile::remove(path), "Could not remove fixture");
     require(!refresh() && !error.isEmpty(), "Missing local file accepted offline");
     offline = false; body = old; ++asset_id;
     require(refresh() && read(path) == old, "First-time download failed");
-    std::cout << "PASS digest/ETag/no-update/new-update/truncation/hash/CSV/offline/missing/first-download\n";
+    count = checks;
+    write(path, "999;edited-locally.blp\n");
+    require(refresh() && checks == count + 1 && read(path) == old, "Changed local file reused stale cache");
+    count = checks;
+    --now;
+    require(refresh() && checks == count + 1, "Clock rollback made cache valid indefinitely");
+    require(QFile::remove(path + ".update.json"), "Could not remove metadata fixture");
+    count = checks;
+    require(refresh() && checks == count + 1, "Missing metadata did not revalidate existing CSV");
+    std::cout << "PASS cache/ETag/expiry/backoff/digest/new-update/truncation/CSV/offline/missing/clock\n";
   }
   catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
 }

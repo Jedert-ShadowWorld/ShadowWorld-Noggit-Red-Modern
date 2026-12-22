@@ -4,6 +4,8 @@
 
 #include <QtGui/QOpenGLContext>
 #include <glm/mat4x4.hpp>
+#include <glm/vec4.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <array>
 
@@ -27,6 +29,8 @@ namespace OpenGL
     glm::mat4x4 projection;
   };
 
+  inline constexpr int MapLightSlots = 448; // Shared between 7 x 4 screen tiles
+
   struct LightingUniformBlock
   {
     glm::vec4 DiffuseColor_FogStart;
@@ -37,9 +41,21 @@ namespace OpenGL
     glm::vec4 OceanColorDark;
     glm::vec4 RiverColorLight;
     glm::vec4 RiverColorDark;
+    glm::vec4 MapLightPosition_Outer[MapLightSlots]{};
+    glm::vec4 MapLightColor_Inner[MapLightSlots]{};
+    glm::ivec4 MapLightRanges[28]{}; // first slot and count for each screen tile
+    glm::vec4 MapLightViewport{}; // origin.xy, reciprocal dimensions.zw
   };
 
-  struct TerrainParamsUniformBlock
+  static_assert(offsetof(LightingUniformBlock, MapLightPosition_Outer) == 8 * 16);
+  static_assert(offsetof(LightingUniformBlock, MapLightColor_Inner) == (8 + MapLightSlots) * 16);
+  static_assert(offsetof(LightingUniformBlock, MapLightRanges) == (8 + 2 * MapLightSlots) * 16);
+  static_assert(sizeof(LightingUniformBlock) == (37 + 2 * MapLightSlots) * 16);
+  static_assert(sizeof(LightingUniformBlock) <= 16384);
+
+  // std140 aligns this block to 16 bytes, so the CPU struct must be padded to
+  // the same size as GL_UNIFORM_BLOCK_DATA_SIZE (112).
+  struct alignas(16) TerrainParamsUniformBlock
   {
     int draw_shadows = false;
     int draw_lines = false;
@@ -64,8 +80,10 @@ namespace OpenGL
     int draw_noeffectdoodad_overlay = false;
     int draw_only_normals = false;
     int point_normals_up = false;
-    // int padding;
+    int draw_layer_overflow_overlay = false;
   };
+
+  static_assert(sizeof(TerrainParamsUniformBlock) == 112);
 
   struct ChunkInstanceDataUniformBlock
   {

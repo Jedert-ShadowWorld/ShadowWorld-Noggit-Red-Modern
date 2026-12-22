@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
+#include <map>
 #include <span>
 #include <stdexcept>
 #include <unordered_map>
@@ -10,6 +12,15 @@
 
 namespace Noggit::Formats::ADT
 {
+  struct TextureParameterEdit
+  {
+    std::uint32_t uvScale;
+    float heightScale;
+    float heightOffset;
+  };
+
+  using TextureParameterEdits = std::map<std::uint32_t, TextureParameterEdit>;
+
   // Indexed texture tables must follow the rebuilt MDID, not the old tile order.
   inline std::vector<std::uint8_t> remapTextureMetadata(
     std::span<std::uint32_t const> old_ids, std::span<std::uint32_t const> new_ids,
@@ -39,5 +50,27 @@ namespace Noggit::Formats::ADT
       result.insert(result.end(), record.begin(), record.end());
     }
     return result;
+  }
+
+  inline void applyTextureParameterEdits(std::span<std::uint8_t> records,
+    std::span<std::uint32_t const> ids, TextureParameterEdits const& edits)
+  {
+    constexpr std::size_t stride = 16;
+    if (records.size() != ids.size() * stride)
+      throw std::runtime_error("Modern ADT texture parameter table has an invalid record count.");
+
+    for (std::size_t index = 0; index < ids.size(); ++index)
+    {
+      auto const edit = edits.find(ids[index]);
+      if (edit == edits.end())
+        continue;
+      auto* record = records.data() + index * stride;
+      std::uint32_t flags = 0;
+      std::memcpy(&flags, record, sizeof(flags));
+      flags = (flags & ~0xF0u) | ((edit->second.uvScale & 0xFu) << 4);
+      std::memcpy(record, &flags, sizeof(flags));
+      std::memcpy(record + 4, &edit->second.heightScale, sizeof(float));
+      std::memcpy(record + 8, &edit->second.heightOffset, sizeof(float));
+    }
   }
 }

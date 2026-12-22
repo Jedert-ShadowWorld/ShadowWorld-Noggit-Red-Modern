@@ -280,6 +280,7 @@ namespace Noggit::Ui::Windows
 
     _stack_widget->addWidget(_map_view);
     _stack_widget->setCurrentIndex(1);
+    _map_view->setFocus(Qt::OtherFocusReason);
 
     map_loaded = true;
 
@@ -635,7 +636,17 @@ namespace Noggit::Ui::Windows
     prompt.setModal(true);
     prompt.setIcon(QMessageBox::Warning);
     prompt.setText("Exit?");
-    prompt.setInformativeText("Any unsaved changes will be lost.");
+    QString reminder;
+    if (_map_view)
+    {
+      auto* renderer = _map_view->getWorld()->renderer();
+      if (renderer->hasUnsavedMapLights())
+        reminder += tr("Map point lights have unsaved changes. Select Map point lights (_lgt.wdt) in the Lighting Editor and use Save Map Lights "
+                       "to write the project's _lgt.wdt before leaving.\n\n");
+      if (auto const& skies = renderer->skies(); skies && skies->hasUnsavedZoneLightVertices())
+        reminder += tr("Atmosphere boundaries have unsaved changes. Select a zone in Atmosphere and sky (DB2) and use Save Project Lighting.\n\n");
+    }
+    prompt.setInformativeText(reminder + tr("Any unsaved changes will be lost."));
     prompt.addButton("Exit", QMessageBox::DestructiveRole);
     if (!exit_to_project_selection)
         prompt.addButton("Return to menu", QMessageBox::AcceptRole);

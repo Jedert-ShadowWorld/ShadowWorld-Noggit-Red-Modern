@@ -1,9 +1,11 @@
 #include <noggit/Log.h>
+#include <noggit/TerrainExportLog.hpp>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -20,7 +22,7 @@ int main(int argc,char** argv)
   {
     InitLogging();
     auto const mode = QString(argv[1]);
-    ConfigureProjectLogging(mode == "retail");
+    ConfigureProjectLogging(mode == "retail" || mode == "interrupted-export");
     // The first non-Retail selection must release the snapshot, not defer it
     // until a later Retail project is opened in the same process.
     if(mode == "legacy-then-retail") ConfigureProjectLogging(true);
@@ -42,21 +44,46 @@ int main(int argc,char** argv)
       for(auto& writer : writers) writer.join();
     }
     std::cout<<"new-session-marker"<<std::endl;
+    if (mode == "interrupted-export")
+    {
+      LogTerrainExport("starting terrain queue");
+      LogTerrainExport("tile 31_27 begin");
+      std::_Exit(0); // No normal exit handlers or stream destructors.
+    }
     return 0;
   }
   try
   {
-    for(auto const& mode : {"retail", "legacy", "legacy-then-retail", "concurrent"}) for(bool blockArchive : {false,true})
+    for(auto const& mode : {"retail", "legacy", "legacy-then-retail", "concurrent", "interrupted-export"}) for(bool blockArchive : {false,true})
     {
-      bool const retail = QString(mode) == "retail";
+      bool const interrupted = QString(mode) == "interrupted-export";
+      bool const retail = QString(mode) == "retail" || interrupted;
       QTemporaryDir scratch;check(scratch.isValid());
       write(scratch.filePath("log.txt"),"previous-session-marker\n");
       if(blockArchive) write(scratch.filePath("logs"),"This file prevents directory creation");
       QProcess child;child.setWorkingDirectory(scratch.path());
       child.start(QCoreApplication::applicationFilePath(),{mode});
+      check(child.waitForStarted(10000));
+      auto const childPid = child.processId();
       check(child.waitForFinished(10000) && child.exitStatus()==QProcess::NormalExit && child.exitCode()==0);
       auto current=read(scratch.filePath("log.txt"));
       check(current.contains("new-session-marker"));
+      auto const journals = QDir(scratch.filePath("logs")).entryList({"terrain-export-*.log"}, QDir::Files);
+      if (interrupted)
+      {
+        check(current.contains("tile 31_27 begin"));
+        if (blockArchive)
+          check(current.count("Cannot open terrain export journal") == 1);
+        else
+        {
+          check(journals.size() == 1 && journals[0].endsWith("-" + QString::number(childPid) + ".log"));
+          auto const journal = read(scratch.filePath("logs/" + journals[0]));
+          check(journal.count('\n') == 2);
+          check(journal.contains("Z starting terrain queue\n") && journal.endsWith("Z tile 31_27 begin\n"));
+          check(!journal.contains("previous-session-marker") && !journal.contains("new-session-marker"));
+        }
+      }
+      else check(journals.isEmpty());
       if(QString(mode) == "concurrent")
       {
         // std::ofstream uses native newlines; compare complete logical records.
