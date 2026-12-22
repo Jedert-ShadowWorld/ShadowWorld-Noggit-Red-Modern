@@ -2,7 +2,6 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 foreach ($entry in @(
     @('src/external/blizzard-archive-library', 'patches/blizzard-archive-local.patch'),
-    @('src/external/blizzard-archive-library', 'patches/blizzard-archive-map-copies.patch'),
     @('dist/definitions', 'patches/definitions-retail-1215.patch'),
     @('cmake', 'patches/cmake-release.patch'))) {
     $directory = Join-Path $repo $entry[0]
