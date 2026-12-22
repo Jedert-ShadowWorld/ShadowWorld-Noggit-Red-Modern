@@ -52,13 +52,13 @@ ones to move or remove explicitly.
 
 ## Workflow
 
-### Latest release: v1.4.7
+### Latest release: KKOE 1.4.8
 
-Create Retail terrain maps, duplicate maps and update linked copies on save.
-This release fixes the crash when selecting a new tile and adds CPU workers
-for eligible model animations.
+Use **Texture Painter > Road / Line** to lay out roads with nodes or freehand strokes.
+The Retail lighting editor now supports sky profiles, zone boundaries and map point lights.
+Thanks to Allen for contributing these tools and the split-ADT save improvements in [PR #10](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/pull/10).
 
-See the [v1.4.7 changes and download instructions](docs/releases/1.4.7.md)
+See the [KKOE 1.4.8 changes and download instructions](docs/releases/1.4.8.md)
 and [GitHub releases](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/releases/latest).
 
 ### Native DB2 Release (v1.4.3)
