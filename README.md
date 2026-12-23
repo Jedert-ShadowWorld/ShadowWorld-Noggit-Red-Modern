@@ -52,66 +52,74 @@ ones to move or remove explicitly.
 
 ## Workflow
 
-### Local object tools
+### Retail mapping, rendering and OpenGL 4.6 update
 
-Press **9** for **Objects**. In the **Asset browser**, search by name or path.
-**Favorites** and the 40 most recent models are kept separately for each project.
+[PR #12](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/pull/12)
+extends the Road Editor introduced in KKOE 1.4.8 and adds new ways to paint
+vegetation, place groups of objects and preview Retail maps.
 
-- **Scatter** — drag M2 files onto the brush, Ctrl+click a placed model,
-  paste copied M2s with **Ctrl+V** or choose **From → Selection**.
-  Drag on terrain to move the preview. Release to check slope and spacing.
-  Clear **Preview models**
-  to use colored flags instead.
-  Change spacing, slope, scale or seed, then **Apply**. The placed models
-  stay selected. **Ctrl+Z** removes the entire stamp.
-- **Objects → Prefabs** — name a selection and save it under the project's
-  `.noggit/prefabs`. Choose **Pick on map**, click the terrain and adjust
-  rotation, scale and vertical offset before **Place copies**.
-- In the gizmo bar, choose independent movement and rotation increments.
-  Use the center, first or last selected object as the pivot. Enable
-  **Rotate around pivot point** in **Movement Options** for group rotation.
-- **Path** — choose a wall in **Repeat**, then drag on the terrain.
-  Right-click a selected object in **Objects → Use selected in Path** or
-  open the slot menu for the current selection, clipboard or **Pick on map**.
-  **Ctrl+V** takes the file and scale from Noggit's object clipboard.
-  **Ctrl+click** samples a model on the map. If models overlap, pick one
-  from the list under the cursor.
-  Click to extend, click a segment to insert a node, drag nodes to adjust.
-  **Start** and **End** take optional towers. **Start → End** copies the first
-  tower. Use **Between** for intermediate towers at interior nodes, and
-  **Repeat after** for intervals of N sections within each segment. Select a
-  node to toggle its tower or press **Delete** to remove the node.
-  **Lock section size** keeps the chosen scale and snaps joints to whole
-  sections by default. Uncheck it to resize sections to reach exact nodes.
-  **Reuse matching fence posts** uses an embedded Between mesh at a joint
-  once. Disable it to force separate posts.
-  Under **Scale, rotation and joints**, use **Inset** to extend sections into
-  a support. **Fit to WMO foundations** uses centerline samples near the base.
-  **Place** creates the whole path as one undoable edit.
-- **Select / Join → Select objects by floor** — pick a surface or use the last selected
-  object. Filter loaded M2 and WMO origins by radius and vertical range.
-- **Select / Join → Join two objects** — select the fixed module first, then Shift-click
-  the moving one. Choose bounding-box faces, preview the joint and click **Join objects**.
-- **Show viewport hints** toggles the selection and transform readout.
-- **3 → Road → Place objects along line** — draw the path, pick one model and
-  choose **Space objects along line → Copy selected object → Fit model bounds**.
-  Set **Edge gap** and check the preview for possible overlaps in red.
+#### Texture, Grass and Road (3)
+
+- **Road** keeps your draft when you switch tabs. Choose separate **Surface**
+  and **Shoulder** textures, then use **Live preview** to see them on the
+  terrain. Hide **Guides** to inspect the edges. **Spray** adds wear to
+  cobbles or breaks up the edges of a dirt trail.
+- **Round corners** smooths bends along the road. Select a node to keep a
+  particular turn sharp, or use **Close loop** to connect the ends.
+- **Grass** shows an 8 × 8 grid per chunk with optional shading for blocked
+  and allowed cells. Sample an existing grass layer to add or replace grass
+  where that layer is present. Block growth under a road or building with
+  **Remove grass and block regrowth**. Painting another layer leaves the
+  block in place until you choose **Allow grass again**.
+
+#### Object placement (9)
+
+- **Scatter** accepts up to 32 M2 models in one brush. Drag to move the
+  preview, release to check slope and spacing, then apply the group.
+- **Path** builds walls and fences along a line. Pick a model on the map,
+  use the selection or paste from the clipboard. Put a wall in **Repeat**,
+  towers in **Start** and **End**, and a gate or post in **Between** at
+  selected nodes or every few sections. **Lock section size** keeps the
+  chosen scale and snaps joints to whole sections. Turn it off to resize
+  sections to reach the exact node positions.
+- **Select / Join** selects objects within a height range around a floor
+  or aligns two modules by their bounding box faces.
+- Choose the center, first or last selected object as the rotation pivot.
+  Save a group under **Objects > Prefabs** to reuse it in the same project.
+- The **Asset Browser** keeps favorites and recent models for each project.
+
+In **Road**, **Path** and **Scatter**, use **Ctrl+Z** and **Ctrl+Shift+Z**
+in the viewport to undo and redo draft positions. After applying the draft,
+**Ctrl+Z** undoes the entire placement or paint operation in one step.
+
+#### Retail viewport
+
+- Sky and fog blend across distant terrain and water. Interior lighting
+  accounts for baked vertex colors and transitions to daylight at doorways.
+- In **View**, toggle **Baked Shadows (MCSH)** and **Dynamic Shadows**
+  independently to inspect their effects on the same scene.
+- **View > Water optics** offers **Basic**, **Refraction**, **Reflection**
+  and **Reflection and refraction**. Shoreline blending and water
+  transparency remain active in all four modes.
+
+#### OpenGL 4.6 and performance
+
+Noggit now requests **OpenGL 4.6 Core** by default. If the driver cannot
+provide it, Noggit automatically retries with **OpenGL 4.1 Core**, which
+remains the minimum requirement. The `GL: MapView` entry in `log.txt`
+shows the version the map viewport actually uses.
+
+- With the camera still, the editor reuses visibility calculations for
+  distant objects while continuing to check for edits and filter changes.
+- On OpenGL 4.6, optional rendering paths can batch terrain texture
+  bindings, share geometry buffers and test object visibility on the GPU.
+  These features are experimental and off by default.
+- GPU timings can now show how much frame time the Retail viewport spends
+  on individual passes, including terrain, shadows, grass and buildings.
 
 ### Latest release: KKOE 1.4.8
 
-Press **3** in Retail to switch between **Texture**, **Grass** and **Road**.
-In Road, select **Paint road**, **Shape terrain height** or **Place objects along line**.
-Click **Surface** or **Shoulder** to browse materials for that slot. **Use current**
-copies the painter selection. **Reset slot** restores the current texture for the
-surface or blends the shoulder into the terrain. Switching tabs keeps the draft.
-**Live preview** shows the painted road directly on the terrain. Turn off **Guides**
-to inspect the textures, or toggle the preview to compare with the original.
-**Spray** offers clean edges, worn cobbles and dirt trails. **Tune** adjusts the
-strength, spread, patch size and pattern without changing the materials.
-**Round corners** controls how early a bend starts. Select a node and use
-**Sharpen** or **Round** to override it. **Close loop** connects the ends.
-**Apply** paints the road as one undoable edit. **Esc** discards the draft.
-In height mode, **Check** reports the affected area and height changes.
+Use **Texture Painter > Road / Line** to lay out roads with nodes or freehand strokes.
 The Retail lighting editor now supports sky profiles, zone boundaries and map point lights.
 Thanks to Allen for contributing these tools and the split-ADT save improvements in [PR #10](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/pull/10).
 
@@ -162,78 +170,6 @@ without requiring maps to be converted back to WotLK. The workflow is:
     map format.
 
 Version-specific readers and writers handle the differences between clients.
-
-### Desktop OpenGL
-
-Noggit requests OpenGL 4.6 Core and retries with 4.1 Core if the driver
-cannot provide it. See the startup and MapView versions in log.txt.
-Set NOGGIT_GL_LEGACY=1 before launch to force the 4.1 request.
-On 4.6, NOGGIT_GL_MULTIBIND=1 enables experimental terrain texture
-batching for one pass at a time. It is off by default because performance
-varies with the driver and texture count. Legacy mode takes precedence.
-
-NOGGIT_GL_MDI selects experimental indexed Multi-Draw Indirect in a
-4.6 world pass. Set it before launch to 1 for instanced M2s, 2 for Retail
-WMO groups, or 3 for both. Leave it unset for normal rendering. The M2
-path keeps adjacent compatible passes together and can address individual
-transforms via baseInstance. WMO commands preserve the original material
-ranges inside each packed draw. These paths can cost more than the existing
-instancing and contiguous index packing. The indirect_draw GPU test checks
-index offsets, instance counts, framebuffer pixels and binding restoration.
-
-NOGGIT_GL_SSBO selects shared geometry for 4.6 world rendering. Use 1 for
-instanced M2s, 2 for Retail WMO groups or 3 for both. It is off by default.
-Static vertices, WMO material records and 16-bit indices share 16 MiB pages
-within a context. The world uploads model transforms once per pass. Shared
-meshes take precedence over NOGGIT_GL_MDI. Preview LODs, oversized meshes
-and unsupported layouts use the original buffers, which remain allocated
-for fallback and other views.
-
-NOGGIT_GL_BATCH enables experimental cross-model material batching for
-the corresponding NOGGIT_GL_SSBO bits (1 M2, 2 WMO, 3 both). Set both
-variables to 3 to try both paths on 4.6. Leave BATCH unset for ordinary
-shared draws. Each pass preserves draw order and uses gl_DrawID to index
-its material SSBO. Consecutive opaque and alpha-key WMO groups can share
-15 texture arrays. Static single-stage Retail M2s share up to three.
-Blend passes, bone animation, decals and incompatible materials retain
-the direct path. The shared_geometry GPU test checks both shader variants,
-texture slot remapping, overflow and shared geometry offsets.
-
-NOGGIT_GL_STREAM controls the upload path within GL_BATCH on OpenGL 4.6.
-Level 0 uses transient uploads. Level 1 adds a persistent coherent buffer
-with three fenced slots per context and model type. If the GPU still owns
-all three slots the pass falls back to transient uploads. Level 2 also
-tracks GL state between adjacent packets and skips direct setup for opaque
-WMO groups. Level 3 (default within GL_BATCH) reuses the packed commands,
-sampler slots and material records when their ordered inputs match.
-A slot holds 4096 commands. Excess draws use the direct path. The two
-streams reserve about 5.34 MiB of GPU storage per active context, plus
-CPU-side cache data. Changing a material, placement, texture, index range
-or visibility can invalidate a run. Animated poses and M2 instance matrices
-are still updated by their own paths. The shared_geometry test checks the
-ring, nested acquisition, cache invalidation and framebuffer colors.
-
-For experimental visibility in the main 3D viewport, set NOGGIT_GL_CULL
-to frustum or hiz before starting the editor. Both request batch and SSBO
-mask 3 unless overridden. OpenGL 4.1 keeps the CPU path. The compute pass
-filters compatible M2 instances and WMO draw commands in a separate buffer.
-The hiz mode uses current-frame terrain depth for WMO and adds WMO depth for
-M2. Unsupported depth attachments fall back to frustum tests. Direct draws
-and unsupported materials keep their existing rendering path.
-
-NOGGIT_WMO_LOD=distance uses authored Retail GFID group meshes with projected
-diameter thresholds of 256, 96 and 32 pixels and 15% hysteresis. Values 0
-through 3 request a fixed level for inspection. Missing or pending levels
-use the nearest ready finer mesh. Picking and selected objects use primary
-geometry. For both switches auto (the default) and off keep the previous
-rendering policy. These experiments have no proven general frame-time win.
-
-For the modern_terrain_shader test only, NOGGIT_GL_BENCH selects 41
-(legacy), 46-single (preferred context with standard bindings), or 46
-(preferred context with batching). Check the reported GL version and
-multi flag for fallback. BENCH columns are target width, occupied slots,
-draws, sample index, CPU submission ms, synchronized wall ms and GPU ms.
-These offscreen batches measure terrain work in isolation.
 
 ### Startup and listfile updates
 
@@ -390,15 +326,20 @@ dependencies:
 
 These repositories are included as Git submodules.
 
+Git fetches the [CMake modules](https://github.com/rp-s-tech/Noggit.build-dependencies)
+over HTTPS without authentication.
+
 Clone recursively:
 
 ``` bash
-git clone --recursive --branch retail/more_worked git@github.com:rp-s-tech/Noggit.git
+git clone --recursive --branch shadowworld-modern-retail-preview \
+  https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern.git
 ```
 
 For an existing clone:
 
 ``` bash
+git submodule sync -- cmake
 git submodule update --init --recursive
 ```
 
@@ -635,10 +576,6 @@ tested, and nobody has built distributable packages in years.
 
 # SUBMODULES
 
-The `cmake` submodule uses SSH access to
-`git@github.com:rp-s-tech/Noggit.build-dependencies.git`. After migrating
-an existing checkout, run `git submodule sync -- cmake` first.
-
 Initialize and update the submodules at the revisions recorded by the
 superproject. Run the following command at the root directory.
 
@@ -646,15 +583,8 @@ superproject. Run the following command at the root directory.
 git submodule update --init --recursive
 ```
 
-To advance only the CMake dependency, start with a clean submodule and
-run the following commands. Review and test the new revision before
-committing the updated pin in Noggit.
-
-```bash
-git submodule update --init --remote --merge -- cmake
-git diff --submodule=log -- cmake
-git add -- cmake
-```
+Do not use `--remote` while local submodule patches are present: it moves each
+submodule to its newest upstream commit and would discard those local patches.
 
 # CODING GUIDELINES
 

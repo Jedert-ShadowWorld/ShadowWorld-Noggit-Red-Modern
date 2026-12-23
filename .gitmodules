@@ -8,7 +8,7 @@
 	branch = shadowworld-modern-retail-preview
 [submodule "cmake"]
 	path = cmake
-	url = git@github.com:rp-s-tech/Noggit.build-dependencies.git
+	url = https://github.com/rp-s-tech/Noggit.build-dependencies.git
 	branch = dependency-cmake-noggit
 [submodule "dist/listfile"]
 	path = dist/listfile
