@@ -54,6 +54,7 @@ layout (std140) uniform overlay_params
   int draw_only_normals;
   int point_normals_up;
   int draw_layer_overflow_overlay;
+  int overlay_padding; // Match the 112-byte CPU block on drivers reporting the last field end.
 };
 
 struct ChunkInstanceData

@@ -1,36 +1,53 @@
 diff --git a/include/ClientData.hpp b/include/ClientData.hpp
-index 8974f73..10a6a30 100644
+index 8974f73..b8c660d 100644
 --- a/include/ClientData.hpp
 +++ b/include/ClientData.hpp
-@@ -149,6 +149,7 @@ namespace BlizzardArchive
+@@ -149,6 +149,12 @@ namespace BlizzardArchive
      std::string getDiskPath(Listfile::FileKey const& file_key);
  
      const Listfile::Listfile* listfile() const { return &_listfile; }
++    void loadProjectListfile(std::string const& filename)
++    {
++      std::lock_guard const lock(_mutex);
++      _listfile.mergeProjectCSV(filename);
++    }
 +    void registerProjectFile(std::uint32_t id, std::string const& path) { _listfile.registerProjectFile(id, path); }
  
      const std::vector<Archive::BaseArchive*>* loadedArchives() const { return &_archives; }
  
 diff --git a/include/Listfile.hpp b/include/Listfile.hpp
-index 96ccc99..7e209cf 100644
+index 96ccc99..c476752 100644
 --- a/include/Listfile.hpp
 +++ b/include/Listfile.hpp
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,8 @@
  #include <vector>
  #include <unordered_map>
  #include <compare>
++#include <mutex>
 +#include <shared_mutex>
  
  namespace BlizzardArchive::Listfile
  {
-@@ -19,6 +20,7 @@ namespace BlizzardArchive::Listfile
+@@ -17,8 +19,14 @@ namespace BlizzardArchive::Listfile
+     ~Listfile() = default;
+ 
      void initFromCSV(std::string const& listfile_path);
++    void mergeProjectCSV(std::string const& listfile_path)
++    {
++      std::lock_guard const lock(_maps_mutex);
++      initFromCSV(listfile_path);
++    }
      void initFromFileList(std::vector<char> const& file_list_blob);
      void addFile(std::string const& filepath);
 +    void registerProjectFile(std::uint32_t id, std::string const& filepath);
  
      std::uint32_t getFileDataID(std::string const& filename) const;
      std::string getPath(std::uint32_t file_data_id) const;
-@@ -31,6 +33,11 @@ namespace BlizzardArchive::Listfile
+@@ -28,9 +36,15 @@ namespace BlizzardArchive::Listfile
+     std::string const& csvPath() const { return _csv_path; };
+ 
+   private:
++    mutable std::mutex _maps_mutex;
      std::string _csv_path;
      std::unordered_map<std::string, std::uint32_t> _path_to_fdid;
      std::unordered_map<std::uint32_t, std::string> _fdid_to_path;
@@ -43,7 +60,7 @@ index 96ccc99..7e209cf 100644
  
    class FileKey
 diff --git a/src/CASCArchive.cpp b/src/CASCArchive.cpp
-index e683d2d..eec3c0c 100644
+index e683d2d..90aad67 100644
 --- a/src/CASCArchive.cpp
 +++ b/src/CASCArchive.cpp
 @@ -282,33 +282,11 @@ namespace
@@ -96,8 +113,24 @@ index e683d2d..eec3c0c 100644
      {
        diagnostics << "azeroth_direct_find={" << describe_find_data(azeroth_data) << "}; ";
        CascFindClose(azeroth_handle);
+@@ -469,7 +449,14 @@ bool CASCArchive::openFile(Listfile::FileKey const& file_key, Locale locale, HAN
+ bool CASCArchive::readFile(HANDLE file_handle, char* buffer, std::size_t buf_size) const
+ {
+   assert(file_handle);
+-  return CascReadFile(file_handle, buffer, static_cast<DWORD>(buf_size), nullptr);
++  DWORD bytes_read = 0;
++  if (!CascReadFile(file_handle, buffer, static_cast<DWORD>(buf_size), &bytes_read))
++  {
++    _last_error = GetCascError();
++    return false;
++  }
++  _last_error = bytes_read == buf_size ? ERROR_SUCCESS : ERROR_HANDLE_EOF;
++  return _last_error == ERROR_SUCCESS;
+ }
+ 
+ bool CASCArchive::closeFile(HANDLE file_handle) const
 diff --git a/src/ClientData.cpp b/src/ClientData.cpp
-index e01d03b..f71c679 100644
+index e01d03b..ffaf22c 100644
 --- a/src/ClientData.cpp
 +++ b/src/ClientData.cpp
 @@ -358,6 +358,9 @@ void ClientData::initializeMPQStorage()
@@ -110,8 +143,28 @@ index e01d03b..f71c679 100644
    std::string const product_code = _version == ClientVersion::FOREVER ? "wow_classic_beta" : "wow";
  
    switch (_open_mode)
+@@ -460,12 +463,17 @@ bool ClientData::readFile(Listfile::FileKey const& file_key, std::vector<char>&
+ 
+     if (!(*it)->readFile(file_handle, buffer.data(), buf_size))
+     {
+-      assert(false);
++      _last_archive_error = (*it)->lastErrorString() + " in " + (*it)->path();
++      (*it)->closeFile(file_handle);
++      buffer.clear();
++      continue;
+     }
+ 
+     if (!(*it)->closeFile(file_handle))
+     {
+-      assert(false);
++      _last_archive_error = (*it)->lastErrorString() + " in " + (*it)->path();
++      buffer.clear();
++      continue;
+     }
+ 
+     return true;
 diff --git a/src/Listfile.cpp b/src/Listfile.cpp
-index bd447ba..fc91366 100644
+index bd447ba..3a30ce4 100644
 --- a/src/Listfile.cpp
 +++ b/src/Listfile.cpp
 @@ -5,6 +5,8 @@
@@ -151,8 +204,18 @@ index bd447ba..fc91366 100644
  
        auto source_filename = filename;
        std::transform(source_filename.begin(), source_filename.end(), source_filename.begin(), ::tolower);
-@@ -135,13 +147,15 @@ std::uint32_t Listfile::getFileDataID(std::string const& filename) const
+@@ -127,27 +139,32 @@ void Listfile::initFromFileList(std::vector<char> const& file_list_blob)
+ 
+ void BlizzardArchive::Listfile::Listfile::addFile(std::string const& filepath)
+ {
++    std::lock_guard const guard(_maps_mutex);
+     _path_to_fdid[ClientData::normalizeFilenameInternal(filepath)] = 0;
+ }
+ 
+ std::uint32_t Listfile::getFileDataID(std::string const& filename) const
+ {
    auto normalized_filename = ClientData::normalizeFilenameInternal(filename);
++  std::lock_guard const guard(_maps_mutex);
    auto it = _path_to_fdid.find(normalized_filename);
  
 -  if (it != _path_to_fdid.end())
@@ -169,7 +232,14 @@ index bd447ba..fc91366 100644
    }
  
  }
-@@ -156,11 +170,20 @@ std::string Listfile::getPath(std::uint32_t file_data_id) const
+ 
+ std::string Listfile::getPath(std::uint32_t file_data_id) const
+ {
++  std::lock_guard const guard(_maps_mutex);
+   auto it = _fdid_to_path.find(file_data_id);
+ 
+   if (it != _fdid_to_path.end())
+@@ -156,11 +173,20 @@ std::string Listfile::getPath(std::uint32_t file_data_id) const
    }
    else
    {

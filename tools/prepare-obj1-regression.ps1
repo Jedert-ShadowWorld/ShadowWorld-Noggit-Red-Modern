@@ -40,7 +40,18 @@ namespace RetailTerrainPatch = Noggit::Formats::ADT::RetailTerrainPatch;
 #include <vector>
 '@
 $mock = @'
-namespace BlizzardArchive { enum class ClientVersion { WOTLK, SL, RETAIL }; }
+#include <cctype>
+namespace BlizzardArchive {
+  struct ClientData {
+    static std::string normalizeFilenameInternal(std::string path) {
+      for (char& ch : path)
+        ch = ch == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      if (path.ends_with(".mdx") || path.ends_with(".mdl")) path.replace(path.size()-4,4,".m2");
+      return path;
+    }
+  };
+  enum class ClientVersion { WOTLK, SL, RETAIL, FOREVER };
+}
 struct TestListfile {
   unsigned int getFileDataID(std::string const& text) { return static_cast<unsigned int>(std::stoul(text)); }
 };

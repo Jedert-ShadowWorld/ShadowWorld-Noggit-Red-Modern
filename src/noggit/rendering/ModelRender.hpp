@@ -165,6 +165,9 @@ namespace Noggit::Rendering
     std::vector<ModelRenderPass> const& renderPasses() const;;
 
     void markBoneMatricesDirty() { _bone_matrices_dirty = true; }
+    // CPU-only for independent models; callers must join before drawing/uploading.
+    void prepareAnimation(glm::mat4x4 const& model_view, int animtime, bool preview_animation);
+    bool canPrepareAnimation() const;
     void updateBoneMatrices();
 
     void initRenderPasses(ModelView const* view, ModelTexUnit const* tex_unit, ModelGeoset const* model_geosets, std::size_t indexCount = 0);

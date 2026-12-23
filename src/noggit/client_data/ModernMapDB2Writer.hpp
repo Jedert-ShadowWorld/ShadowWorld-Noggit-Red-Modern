@@ -64,6 +64,13 @@ namespace Noggit::ClientData
   // False means the user cancelled. Failures throw without replacing the DB2.
   bool saveModernMapDB2(std::uint32_t map_id, QWidget* parent);
   void removeModernMapDB2(std::uint32_t map_id);
+  struct MapCopyInfo { std::string directory; std::uint32_t wdtId; };
+  MapCopyInfo mapCopyInfo(std::uint32_t id);
+  int suggestMapCopyId();
+  void checkMapCopyDestination(std::uint32_t id, std::string const& directory);
+  void duplicateModernMapDB2(std::uint32_t sourceId, std::uint32_t targetId,
+                             std::string const& directory, std::string const& displayName,
+                             std::uint32_t wdtId);
   void saveModernEditorDB2(DBCFile& legacy, std::string const& filename);
   void loadModernEditorSoundDB2();
   bool loadModernWMOAreaDB2();

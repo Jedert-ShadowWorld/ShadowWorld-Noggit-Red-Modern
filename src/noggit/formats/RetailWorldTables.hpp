@@ -105,6 +105,41 @@ namespace Noggit::Formats::RetailWorldTables
     }
     return original;
   }
+  // A new split tile has ROOT, OBJ0 and TEX0. Leave optional assets absent.
+  template<class Allocate>
+  Bytes createTerrainWdt(std::uint32_t flags, std::vector<std::uint32_t> const& tiles, Allocate allocate)
+  {
+    if (tiles.size() != 4096 || (flags & 1u))
+      throw std::runtime_error("Invalid Retail terrain map");
+    Bytes data;
+    auto put = [&](std::size_t offset, std::uint32_t value) {
+      std::memcpy(data.data() + offset, &value, sizeof(value));
+    };
+    auto append = [&](char const* tag, std::uint32_t size) {
+      auto offset = data.size();
+      data.resize(offset + 8 + size);
+      for (unsigned i = 0; i < 4; ++i) data[offset + i] = tag[3 - i];
+      put(offset + 4, size);
+      return offset + 8;
+    };
+    put(append("MVER", 4), 18);
+    auto header = append("MPHD", 32);
+    put(header, 0x200u); // FileDataID-based map
+    put(header + 24, allocate(".wdl"));
+    append("MAIN", 4096 * 8);
+    auto maid = append("MAID", 4096 * 32);
+    for (unsigned i = 0; i < tiles.size(); ++i)
+    {
+      if (!(tiles[i] & 1u)) continue;
+      auto prefix = "_" + std::to_string(i % 64) + "_" + std::to_string(i / 64);
+      auto entry = maid + 32 * i;
+      put(entry, allocate(prefix + ".adt"));
+      put(entry + 4, allocate(prefix + "_obj0.adt"));
+      put(entry + 12, allocate(prefix + "_tex0.adt"));
+    }
+    return updateWdt(std::move(data), flags, tiles);
+  }
+
   using WdlHoles = std::array<std::uint16_t, 16>;
   struct WdlTileOffsets
   {

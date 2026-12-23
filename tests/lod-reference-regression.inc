@@ -17,6 +17,8 @@
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <optional>
+#include <cctype>
+#include <noggit/MapHeaders.h>
 #include <exception>
 #include <sstream>
 #include <utility>
@@ -32,7 +34,15 @@
 
 namespace BlizzardArchive
 {
-  enum class ClientVersion { WOTLK, RETAIL };
+  struct ClientData {
+    static std::string normalizeFilenameInternal(std::string path) {
+      for (char& ch : path)
+        ch = ch == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      if (path.ends_with(".mdx") || path.ends_with(".mdl")) path.replace(path.size()-4,4,".m2");
+      return path;
+    }
+  };
+  enum class ClientVersion { WOTLK, RETAIL, FOREVER };
   namespace Listfile
   {
     struct FileKey
@@ -47,6 +57,12 @@ struct TestClient
 {
   QString project;
   std::map<std::string, Bytes> archive;
+  std::map<std::string, std::uint32_t> ids;
+  TestClient const* listfile() const { return this; }
+  std::uint32_t getFileDataID(std::string const& path) const {
+    auto it = ids.find(path);
+    return it == ids.end() ? 0 : it->second;
+  }
   unsigned archiveReads = 0;
   BlizzardArchive::ClientVersion target = BlizzardArchive::ClientVersion::RETAIL;
   auto version() const { return target; }

@@ -12,6 +12,10 @@ function(noggit_test name)
   add_test(NAME ${name} COMMAND ${name} ${TEST_ARGS})
 endfunction()
 
+find_package(Threads REQUIRED)
+noggit_test(frame_workers frame-workers-main.cpp)
+target_link_libraries(frame_workers PRIVATE Threads::Threads)
+
 foreach(name IN ITEMS
     load_failures uid_repair retail_liquid_lod retail_asset_loading blp_bgra
     retail_skin wmo_group_ids map_preview_quality retail_m2_animation particle_uv
@@ -142,6 +146,8 @@ if(WIN32)
   endfunction()
   noggit_method_test(m2_texture_lifecycle m2-lifecycle
     "${NOGGIT_SOURCE}/noggit/rendering/ModelRender.cpp" "${NOGGIT_SOURCE}/noggit/Model.cpp")
+  noggit_method_test(line_render_lifecycle line-render
+    "${NOGGIT_SOURCE}/noggit/rendering/Primitives.cpp")
   noggit_method_test(wmo_render_lifecycle wmo-render
     "${NOGGIT_SOURCE}/noggit/WMO.cpp"
     "${NOGGIT_SOURCE}/noggit/rendering/WMOGroupRender.cpp"

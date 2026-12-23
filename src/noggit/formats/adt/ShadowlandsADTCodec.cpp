@@ -14,6 +14,8 @@
 #include <noggit/formats/adt/RetailResourceSave.hpp>
 #include <noggit/formats/RetailWorldTables.hpp>
 
+#include <cstdio>
+
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/MapHeaders.h>
 #include <noggit/Log.h>
@@ -2405,9 +2407,10 @@ namespace Noggit::Formats::ADT
     bool terrain_lod_not_applicable(ShadowlandsADTBackingStore const& backing)
     {
       if (backing.has(ShadowlandsADTPart::Lod)) return false;
-      auto const slash = backing.source.root_path.find_last_of('/');
+      auto const root = BlizzardArchive::ClientData::normalizeFilenameInternal(backing.source.root_path);
+      auto const slash = root.find_last_of('/');
       if (slash == std::string::npos) return false;
-      auto const directory = backing.source.root_path.substr(0, slash);
+      auto const directory = root.substr(0, slash);
       auto const name = directory.substr(directory.find_last_of('/') + 1);
       auto const path = directory + "/" + name + ".wdt";
       auto wdt = read_reference_file(project_file(path));
@@ -2418,8 +2421,28 @@ namespace Noggit::Formats::ADT
               BlizzardArchive::Listfile::FileKey(path), bytes)) return false;
         wdt = LodBytes(bytes.begin(), bytes.end());
       }
-      return RetailWorldTables::legacyMapWithoutTerrainLod(
-        RetailWorldTables::Bytes(wdt->begin(), wdt->end()));
+      namespace Tables = RetailWorldTables;
+      Tables::Bytes bytes(wdt->begin(), wdt->end());
+      if (Tables::legacyMapWithoutTerrainLod(bytes)) return true;
+
+      // Newly generated maps only declare ROOT, OBJ0 and TEX0. A missing
+      // referenced LOD must still be treated as an error on any map.
+      auto* list = Noggit::Application::NoggitApplication::instance()->clientData()->listfile();
+      auto id = list->getFileDataID(root);
+      if (id < 930000000u || id >= 940000000u) return false;
+      auto entries = Tables::chunks(bytes);
+      auto header = Tables::required(entries, "MPHD", 32).payload;
+      if ((Tables::read(bytes, header) & ~0xeu) != FLAG_HAS_MAID) return false;
+      auto main = Tables::required(entries, "MAIN", 32768).payload;
+      auto maid = Tables::required(entries, "MAID", 32 * 4096).payload;
+      for (unsigned i = 0; i < 4096; ++i)
+      {
+        auto slot = maid + i * 32;
+        if (Tables::read(bytes, slot) == id && (Tables::read(bytes, main + i * 8) & 1u))
+          return Tables::read(bytes, slot + 4) && Tables::read(bytes, slot + 12)
+              && !Tables::read(bytes, slot + 16);
+      }
+      return false;
     }
 
     bool update_lod(ShadowlandsADTBackingStore const& backing,
@@ -2430,8 +2453,10 @@ namespace Noggit::Formats::ADT
     {
       bool lod_updated = false;
       auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
-      bool const retail = client_data->version() == BlizzardArchive::ClientVersion::RETAIL;
-      if (!retail)
+      auto const version = client_data->version();
+      bool const rebuild = version == BlizzardArchive::ClientVersion::RETAIL
+        || (version == BlizzardArchive::ClientVersion::FOREVER && backing.has(ShadowlandsADTPart::Lod));
+      if (!rebuild)
       {
         if (backing.has(ShadowlandsADTPart::Lod))
           lod = backing.part(ShadowlandsADTPart::Lod).bytes;
@@ -2477,7 +2502,7 @@ namespace Noggit::Formats::ADT
       {
         if (terrain_lod_not_applicable(backing))
         {
-          Log << "[Terrain LOD] Legacy split map has no terrain LOD asset: "
+          Log << "[Terrain LOD] Split map declares no terrain LOD asset: "
               << backing.source.root_path << "; map textures and WDL can be updated." << std::endl;
           return true;
         }
@@ -2802,6 +2827,38 @@ namespace Noggit::Formats::ADT
         throw std::runtime_error("Required Retail resource has no MAID entry or authored project file: " + path);
     }
 
+    auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
+    if (client->version() == BlizzardArchive::ClientVersion::FOREVER
+        && (!backing.has(ShadowlandsADTPart::Obj1) || !backing.has(ShadowlandsADTPart::Lod)))
+    {
+      // The listfile may lack a path even though the archive WDT names the part by ID.
+      auto const directory = std::filesystem::path(root_path).parent_path();
+      auto const map = directory.filename().string();
+      auto const stem = std::filesystem::path(root_path).stem().string();
+      unsigned x = 0, y = 0;
+      int consumed = 0;
+      auto const prefix = map + "_";
+      RetailWorldTables::Bytes wdt;
+      if (stem.starts_with(prefix)
+          && std::sscanf(stem.c_str() + prefix.size(), "%u_%u%n", &x, &y, &consumed) == 2
+          && prefix.size() + consumed == stem.size() && x < 64 && y < 64
+          && client->readFile(BlizzardArchive::Listfile::FileKey(
+               (directory / (map + ".wdt")).generic_string()), wdt))
+      {
+        for (auto const& chunk : RetailWorldTables::chunks(wdt))
+        {
+          if (chunk.tag != "MAID") continue;
+          if (chunk.size != 4096 * 32) throw std::runtime_error("Invalid Forever WDT MAID");
+          auto const tile = chunk.payload + (y * 64 + x) * 32;
+          for (auto const& [part, offset] : {std::pair{ShadowlandsADTPart::Obj1, 8u},
+                                            std::pair{ShadowlandsADTPart::Lod, 16u}})
+            if (auto const id = RetailWorldTables::read(wdt, tile + offset); id && !backing.has(part))
+              backing.part(part) = read_part(BlizzardArchive::Listfile::FileKey(backing.source.paths[part_index(part)], id), false);
+          break;
+        }
+      }
+    }
+
     return backing;
   }
 
@@ -2949,8 +3006,9 @@ namespace Noggit::Formats::ADT
       tex0 = replace_top_level_chunk(
         tex0, fourcc('M','D','I','D'), make_chunk(fourcc('M','D','I','D'), uint32_payload(texture_ids)));
 
-    bool const retail_objects = Noggit::Application::NoggitApplication::instance()->clientData()->version()
-      == BlizzardArchive::ClientVersion::RETAIL;
+    auto const version = Noggit::Application::NoggitApplication::instance()->clientData()->version();
+    bool const retail_objects = version == BlizzardArchive::ClientVersion::RETAIL
+      || (version == BlizzardArchive::ClientVersion::FOREVER && backing.has(ShadowlandsADTPart::Obj1));
     if (retail_objects) RetailObjectTables::validate(obj0, false);
     auto const original_obj0 = obj0;
     bool const has_obj1 = backing.has(ShadowlandsADTPart::Obj1);

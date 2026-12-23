@@ -52,14 +52,13 @@ ones to move or remove explicitly.
 
 ## Workflow
 
-### Latest release: v1.4.6
+### Latest release: KKOE 1.4.8
 
-Retail terrain/model rendering, texture loading and deferred map generation
-have been improved, incorporating Allen K. McWood's PR #9. Ordinary saves
-retain pending derived data for a separate export; legacy split maps without
-a terrain LOD asset no longer wait indefinitely for a nonexistent asset.
+Use **Texture Painter > Road / Line** to lay out roads with nodes or freehand strokes.
+The Retail lighting editor now supports sky profiles, zone boundaries and map point lights.
+Thanks to Allen for contributing these tools and the split-ADT save improvements in [PR #10](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/pull/10).
 
-See the [v1.4.6 changes and download instructions](docs/releases/1.4.6.md)
+See the [KKOE 1.4.8 changes and download instructions](docs/releases/1.4.8.md)
 and [GitHub releases](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/releases/latest).
 
 ### Native DB2 Release (v1.4.3)
