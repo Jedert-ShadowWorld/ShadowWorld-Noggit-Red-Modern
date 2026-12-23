@@ -30,7 +30,8 @@ namespace Noggit
     void pasteSource();
     bool useSelection(Mapping::PathLayout::Role role);
     void selectSource(std::string const& path);
-    void press(QPoint point, bool sample);
+    void press(QPoint point, bool sample, bool insertOnly = false);
+    bool draftKey(int key, Qt::KeyboardModifiers mods);
     void moveNode(QPoint point);
     void release(QPoint point);
     void stopDrag();
@@ -51,6 +52,17 @@ namespace Noggit
     void updatePlan();
     void apply();
     void reset();
+    struct Draft
+    {
+      std::vector<Mapping::PathLayout::Node> nodes;
+      int selected;
+    };
+    void checkpoint(Draft draft);
+    void restore(Draft draft);
+    void clearDraft();
+    void retry();
+    std::vector<Draft> _undo, _redo;
+    std::optional<Draft> _gesture;
     std::optional<glm::vec3> terrain(QPoint point);
     void drawLine(std::vector<glm::vec3> const& points, glm::vec4 color);
 
@@ -76,9 +88,10 @@ namespace Noggit
     QTimer* _refresh;
     QDoubleSpinBox *_gap, *_height;
     QSpinBox* _interval;
+    QCheckBox *_preview, *_guides;
     QCheckBox *_lock, *_snap, *_joint, *_base, *_builtIn;
     QLabel *_status, *_nodeInfo;
-    QPushButton *_remove, *_clear, *_reverse, *_place;
+    QPushButton *_retry, *_remove, *_clear, *_reverse, *_place;
     int _selected = -1;
     int _picking = -1;
     int _sampling = -1;

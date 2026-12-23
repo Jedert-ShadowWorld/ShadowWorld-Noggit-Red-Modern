@@ -60,5 +60,29 @@ int main()
     if (coverage({x,11}, {uphill}, 1, 3, spray).footprint != 0) return 14;
   }
   if (!varies) return 15;
+
+  Noggit::Road::PaintFootprint saved{1, 3, 1, spray, 0, 7, {uphill}};
+  auto updated = saved;
+  if (!(saved == updated)) return 16;
+  updated.segments.front().end.position.z += .01f;
+  if (updated == saved) return 17;
+  updated = saved;
+  updated.segments.front().start.width += .01f;
+  if (updated == saved) return 18;
+  updated = saved;
+  updated.spray.seed++;
+  if (updated == saved) return 19;
+  updated = saved;
+  updated.stamp++;
+  if (updated == saved) return 20;
+  updated = saved;
+  updated.holes = 1;
+  if (updated == saved) return 21;
+  updated = saved;
+  updated.segments.push_back(branch);
+  if (updated == saved) return 22;
+  updated = saved;
+  updated.opacity = .9f;
+  if (updated == saved) return 23;
   return 0;
 }

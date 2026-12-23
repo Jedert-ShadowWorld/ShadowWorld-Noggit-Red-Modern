@@ -10,7 +10,6 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
-class QShortcut;
 class QSpinBox;
 class QTimer;
 class QPushButton;
@@ -25,6 +24,8 @@ namespace Noggit
     void chooseTexture(std::string const& filename);
 
     bool enabled() const;
+    bool draftKey(int key, Qt::KeyboardModifiers mods);
+    bool hasDraft() const;
     void setActive(bool active);
     void press(MousePressParameters const& params);
     void move(MouseMoveParameters const& params);
@@ -45,6 +46,16 @@ namespace Noggit
       std::size_t point;
     };
 
+    struct Snapshot
+    {
+      std::vector<Road::Branch> branches;
+      std::optional<Node> selected;
+    };
+
+    Snapshot snapshot() const;
+    void checkpoint(Snapshot before);
+    void restore(Snapshot state);
+    bool unfinished() const;
     void changed();
     Road::Branch guide(std::size_t branch, std::vector<std::size_t>* incoming = nullptr) const;
     void clear();
@@ -81,8 +92,10 @@ namespace Noggit
     QDoubleSpinBox* _from = nullptr;
     QDoubleSpinBox* _to = nullptr;
     QLabel* _status = nullptr;
-    QShortcut* _applyKey = nullptr;
-    QShortcut* _cancelKey = nullptr;
+    QPushButton* _cancelBranch = nullptr;
+    std::vector<Snapshot> _undo, _redo;
+    std::optional<Snapshot> _gesture;
+    std::optional<Node> _hover;
     Material _surface;
     Material _shoulder;
     QTimer* _refresh = nullptr;

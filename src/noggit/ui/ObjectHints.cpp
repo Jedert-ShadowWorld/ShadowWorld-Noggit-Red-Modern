@@ -67,7 +67,7 @@ namespace Noggit::Ui
     if (_pages.currentIndex() == 1)
     {
       if (!_palette->count()) return tr("Scatter   ·   Ctrl+click an M2 or paste with Ctrl+V");
-      if (_apply->isEnabled()) return tr("Scatter   ·   Drag to move preview   ·   %1 or Cancel").arg(_apply->text());
+      if (_apply->isEnabled()) return tr("Scatter   ·   Drag to move   ·   Enter to %1   ·   Esc to cancel").arg(_apply->text());
       return tr("Scatter   ·   Click or drag on terrain to preview");
     }
     if (_pages.currentIndex() == 2) return _path.hint();

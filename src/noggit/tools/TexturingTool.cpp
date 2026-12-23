@@ -156,6 +156,13 @@ namespace Noggit
         return _pages && _pages->currentIndex() == Grass;
     }
 
+    bool TexturingTool::draftKey(int key, Qt::KeyboardModifiers mods)
+    {
+        if (grassActive() && key == Qt::Key_Escape && !mods)
+            return _texturingTool->getGroundEffectsTool()->cancelGrassPick();
+        return roadActive() && _roadEditor->draftKey(key, mods);
+    }
+
     bool TexturingTool::roadActive() const
     {
         return _roadEditor && _roadEditor->enabled();
@@ -644,15 +651,18 @@ namespace Noggit
         {
             if (!params.left_mouse || params.mod_alt_down || params.mod_shift_down == params.mod_ctrl_down)
                 grass->finishCellStroke();
-            if (!params.left_mouse && !params.right_mouse && mapView()->underMouse())
+            if (!params.left_mouse && !params.right_mouse)
             {
-                _grassPreviewDelay -= deltaTime;
-                if (_grassPreviewDelay <= 0.f)
+                auto const point = mapView()->mapFromGlobal(QCursor::pos());
+                if (!mapView()->underMouse() || mapView()->childAt(point))
+                {
+                    grass->clearCellPreview();
+                    _grassPreviewDelay = 0.f;
+                }
+                else if ((_grassPreviewDelay -= deltaTime) <= 0.f)
                 {
                     _grassPreviewDelay = 0.12f;
-                    auto const point = mapView()->mapFromGlobal(QCursor::pos());
-                    if (!mapView()->childAt(point))
-                        grass->visitCell(point, Ui::GroundEffectsTool::CellInput::Preview, params.mod_ctrl_down);
+                    grass->visitCell(point, Ui::GroundEffectsTool::CellInput::Preview, params.mod_ctrl_down);
                 }
             }
             return;

@@ -141,79 +141,56 @@ vec4 get_optional_tex_color(WmoUV uv, uint sampler_index, int layer, uint slot, 
 
 vec3 apply_lighting(vec3 material, float ambient_visibility)
 {
-  vec3 ambient_term;
-  vec3 diffuse_term;
+  if (bool(flags & eWMOBatch_Unlit))
+    return material;
+
+  bool retail = bool(flags & eWMOBatch_RetailMaterials);
+  bool exterior = bool(flags & eWMOBatch_ExteriorLit);
+  vec3 normal = normalize(f_normal);
+  vec3 vertex_color = bool(flags & eWMOBatch_HasMOCV) ? f_vertex_color.rgb : vec3(0.0);
   float wmoGain = 1.0;
-  vec3 vertex_color = bool(flags & eWMOBatch_HasMOCV) ? f_vertex_color.rgb : vec3(0.);
+  float outdoors = exterior ? 1.0 : 0.0;
+  vec3 illumination = vec3(0.0);
 
-  if(bool(flags & eWMOBatch_Unlit))
+  if (retail && !exterior)
   {
-    return material.rgb;
-  }
-  else if(bool(flags & eWMOBatch_ExteriorLit))
-  {
-    ambient_term = AmbientColor_FogEnd.xyz;
-    diffuse_term = DiffuseColor_FogStart.xyz;
-  }
-  else
-  {
-    ambient_term = ambient_color;
-    if (bool(flags & eWMOBatch_RetailMaterials))
-    {
-      // Retail MAVG/MAVD carry authored sky/horizon/ground indoor ambient.
-      // The CPU supplies the same fallback color in all three slots when the
-      // selected doodad set has no directional ambient record.
-      float up = clamp(normalize(f_normal).y, -1.0, 1.0);
-      ambient_term = mix(ambient_horizon_color,
-          up >= 0.0 ? ambient_color : ambient_ground_color, abs(up));
-    }
-    // Baked indoor MOCV already includes part of the local illumination.
-    // Preview the remaining MNLD contribution at half strength, fading
-    // back to full exposure at exterior portals. MPL3 stays independent.
-    if (bool(flags & eWMOBatch_RetailMaterials) && bool(flags & eWMOBatch_HasMOCV))
-      wmoGain = 0.5;
-    diffuse_term = vec3(0.0);
+    // MAVG/MAVD already encode directional ambient. Neither this nor baked
+    // MOCV lighting should turn with the outdoor sun inside the room.
+    float up = clamp(normal.y, -1.0, 1.0);
+    vec3 indoor = mix(ambient_horizon_color,
+        up >= 0.0 ? ambient_color : ambient_ground_color, abs(up));
     if (bool(flags & eWMOBatch_OutdoorTransition))
+      outdoors = clamp(f_vertex_color.a, 0.0, 1.0);
+    // Use the shadowed end of the exterior ambient ramp. Authored vertex
+    // lighting is independent of both sun exposure and ambient visibility.
+    illumination = (0.9 * indoor * ambient_visibility + vertex_color) * (1.0 - outdoors);
+    // Fade the MNLD correction out at portals. MPL3 stays independent.
+    if (bool(flags & eWMOBatch_HasMOCV))
     {
-      float outdoors = clamp(f_vertex_color.a, 0.0, 1.0);
-      ambient_term = mix(ambient_term, AmbientColor_FogEnd.xyz, outdoors);
-      wmoGain = mix(wmoGain, 1.0, outdoors);
-      diffuse_term = DiffuseColor_FogStart.xyz * outdoors;
+      // The stronger the baked contribution, the less headroom remains for
+      // the same indoor fixture. Do not attenuate independent map lights.
+      float baked = clamp(max(max(vertex_color.r, vertex_color.g), vertex_color.b), 0.0, 1.0);
+      wmoGain = mix(0.5 * (1.0 - baked), 1.0, outdoors);
     }
   }
 
-  // apply world lighting
-  vec3 currColor;
-  vec3 lDiffuse = vec3(0.0, 0.0, 0.0);
-  vec3 localLight = vec3(0.0);
-  vec3 accumlatedLight = vec3(1.0, 1.0, 1.0);
-
-  if(!bool(flags & eWMOBatch_Unlit))
+  if (!retail || outdoors > 0.0)
   {
     // Terrain stores MCNR normals in (-world.z, world.y, -world.x).
-    // Convert its shared light vector into the model's world-normal basis.
-    vec3 light_dir = bool(flags & eWMOBatch_RetailMaterials)
+    vec3 light_dir = retail
         ? vec3(-LightDir_FogRate.z, LightDir_FogRate.y, -LightDir_FogRate.x)
         : vec3(-LightDir_FogRate.x, LightDir_FogRate.z, -LightDir_FogRate.y);
-    vec3 normal = normalize(f_normal);
     float nDotL = clamp(dot(normal, -normalize(light_dir)), 0.0, 1.0);
-
-    vec3 ambientColor = ambient_term * ambient_visibility + vertex_color;
-
-    vec3 skyColor = (ambientColor * 1.10000002);
-    vec3 groundColor = (ambientColor * 0.699999988);
-
-    currColor = mix(groundColor, skyColor, 0.5 + (0.5 * nDotL));
-    lDiffuse = diffuse_term * nDotL * dynamicShadow(f_position, nDotL);
-    localLight = map_point_lighting(f_position, normal, wmoGain);
-  }
-  else
-  {
-    currColor = ambient_color + vertex_color;
-    accumlatedLight = vec3(0.0f, 0.0f, 0.0f);
+    // Legacy interiors retain their single ambient color and shading.
+    vec3 ambient = !retail && !exterior ? ambient_color : AmbientColor_FogEnd.xyz;
+    illumination += (ambient * ambient_visibility + vertex_color)
+        * (0.9 + 0.2 * nDotL) * (retail ? outdoors : 1.0);
+    if (outdoors > 0.0 && nDotL > 0.0)
+      illumination += DiffuseColor_FogStart.xyz * (outdoors * nDotL * dynamicShadow(f_position, nDotL));
   }
 
-  return apply_map_lighting(material.rgb, material.rgb * (currColor + lDiffuse), localLight, vec3(0.0));
+  vec3 localLight = map_point_lighting(f_position, normal, wmoGain);
+  return apply_map_lighting(material, material * illumination, localLight, vec3(0.0));
 }
 
 vec3 apply_lighting(vec3 material)
@@ -400,12 +377,17 @@ void main()
     out_color.rgb = clamp(out_color.rgb + sidn_rgb * sidn_intensity, 0.0, 1.0);
   }
 
-  if(fog)
+  // Exterior haze reaches indoor transition vertices in proportion to
+  // their outdoor exposure. Fully enclosed groups have no outdoor path.
+  float exposure = 1.0;
+  if (bool(flags & eWMOBatch_RetailMaterials) && !bool(flags & eWMOBatch_ExteriorLit))
+    exposure = bool(flags & eWMOBatch_OutdoorTransition) ? clamp(f_vertex_color.a, 0.0, 1.0) : 0.0;
+  if (fog && exposure > 0.0)
   {
     // Both endpoints are world distances, including in the preview UBO.
     vec4 haze = sampleFog(dist_from_camera, f_position - fogEye());
 
-    out_color.rgb = mix(out_color.rgb, haze.rgb, haze.a);
+    out_color.rgb = mix(out_color.rgb, haze.rgb, haze.a * exposure);
   }
 
   if(out_color.a < alpha_test)

@@ -100,6 +100,8 @@ namespace Noggit
       bool usesCellBrush() const { return bool(_cellBrush); }
       void visitCell(QPoint const& screen, CellInput input, bool ctrl);
       void finishCellStroke();
+      void clearCellPreview();
+      bool cancelGrassPick();
 
     signals:
       void cellBrushVisible(bool visible);

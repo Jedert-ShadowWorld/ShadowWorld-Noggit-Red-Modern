@@ -8,11 +8,29 @@
 #include <array>
 #include <cstddef>
 #include <iostream>
+#include <vector>
 
 #define CHECK(test) do { if (!(test)) { std::cerr << "Dynamic shadow check failed at line " << __LINE__ << '\n'; return 1; } } while (false)
 
 int main(int argc, char** argv)
 {
+  Noggit::Rendering::OpaqueShadowRun run;
+  using Ranges = std::vector<std::pair<std::size_t, int>>;
+  Ranges calls;
+  auto draw = [&](std::size_t first, int count) { calls.emplace_back(first, count); };
+  run.append(0, 6, draw);
+  run.append(6, 6, draw);
+  run.append(6, 6, draw); // repeated opaque layer
+  run.append(9, 6, draw); // overlapping triangles
+  run.flush(draw); // cutout or mesh change
+  run.append(15, 3, draw);
+  run.append(21, 4, draw); // gap and incomplete triangle
+  run.append(22, 3, draw); // different triangle alignment
+  run.append(25, 2, draw);
+  run.flush(draw);
+  run.flush(draw);
+  CHECK((calls == Ranges{{0, 15}, {15, 3}, {21, 3}, {22, 3}}));
+
   namespace projection = Noggit::Rendering::ShadowProjection;
   glm::vec3 const up(0.f, 1.f, 0.f);
   auto const vertical = projection::lightMatrix(glm::vec3(0.f), up);

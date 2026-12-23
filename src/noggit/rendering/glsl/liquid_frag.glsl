@@ -199,6 +199,14 @@ vec4 river_column(vec4 water, float authored, WaterColumn column, vec3 sun)
   float intensity = dot(illumination, vec3(0.2126, 0.7152, 0.0722));
   vec3 chroma = (illumination - intensity) / max(1.0, intensity);
   water.rgb *= 1.0 + chroma * (water.a * weight);
+  // The return ray and the light reaching the floor both lose energy.
+  // Attenuate only the submerged colour, leaving banks, glints and the
+  // client opacity untouched. Retain a quarter of the tint in darkness.
+  if (liquid_counts[0] > 1 && liquid_counts[2] > 0)
+  {
+    float absorption = 0.5 * (1.0 - clamp(intensity, 0.0, 1.0)) * weight * water.a;
+    water.rgb *= (1.0 - absorption) * (1.0 - absorption);
+  }
   return water;
 }
 
@@ -219,7 +227,12 @@ float shore_foam(WaterColumn column, vec2 waterUV, float repeats)
   float edge = 4.0 * t * (1.0 - t) * smoothstep(0.015, 0.10, slope);
   edge *= smoothstep(0.025, 0.12, column.incidence);
   vec2 foamUV = waterUV * max(1.0, repeats) * 2.0;
-  float mask = sample_layer(3, foamUV).r;
+  // Compute derivatives before the divergent return. Most fragments are
+  // outside the contact band and need no foam texture fetch.
+  vec2 du = dFdx(foamUV), dv = dFdy(foamUV);
+  if (edge <= 0.0) return 0.0;
+  int frame = int(floor(animtime / 60.0)) % liquid_counts[3];
+  float mask = textureGrad(texture_samplers[3], vec3(foamUV, frame), du, dv).r;
   return edge * mask * 0.32;
 }
 
@@ -230,7 +243,12 @@ vec4 water_crests(vec2 uv, float facing)
   int count = liquid_counts[0];
   if (count < 1) return vec4(0.0);
   float overhead = smoothstep(0.42, 0.90, facing);
-  float bias = liquid_kind == 5 ? mix(2.5, 1.2, overhead) : 0.0;
+  // Screen-space derivatives already filter the projected footprint. Fade
+  // out the additional horizon blur as soon as the waves become resolvable.
+  bool outdoorOcean = liquid_kind == 5 && use_transform == 0;
+  float resolved = smoothstep(0.10, 0.75, facing);
+  float bias = liquid_kind == 5 ? (outdoorOcean ? 1.25 * (1.0 - resolved)
+                                              : mix(2.5, 1.2, overhead)) : 0.0;
   float phase = animtime / 60.0;
   int frame = int(floor(phase)) % count;
   vec4 crest = texture(texture_samplers[0], vec3(uv, frame), bias);
@@ -247,7 +265,8 @@ vec4 water_crests(vec2 uv, float facing)
     ivec2 size = textureSize(texture_samplers[0], 0).xy;
     float lastMip = floor(log2(float(max(size.x, size.y))));
     vec4 mean = textureLod(texture_samplers[0], vec3(uv, 0), lastMip);
-    crest = mix(mean, crest, mix(0.10, 0.35, overhead));
+    float detail = outdoorOcean ? mix(0.25, 0.55, resolved) : mix(0.10, 0.35, overhead);
+    crest = mix(mean, crest, detail);
   }
   return crest;
 }

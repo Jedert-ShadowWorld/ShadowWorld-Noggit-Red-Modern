@@ -380,7 +380,7 @@ int main(int argc, char** argv)
     weights(0,1,0,1);draw(23,retail|exteriorUnfogged|0x2u,std::array<unsigned char,4>{198,22,44,255});
     // The same ambient-only rule applies to interior ambient_color.
     indoorAmbient({.5f,.5f,.5f}, {.5f,.5f,.5f}, {.5f,.5f,.5f});
-    weights(0,1,0,0);draw(23,retail|0x8u,std::array<unsigned char,4>{99,11,22,255});
+    weights(0,1,0,0);draw(23,retail|0x8u,std::array<unsigned char,4>{81,9,18,255});
     weights(0,1,0,1);draw(23,retail|0x8u,darkLightmap);
     indoorAmbient({0.f,0.f,0.f}, {0.f,0.f,0.f}, {0.f,0.f,0.f});
     f->glActiveTexture(GL_TEXTURE0);
@@ -398,7 +398,23 @@ int main(int argc, char** argv)
     normal(0.f,1.f,0.f);
     draw(0,retail|0x8u,std::array<unsigned char,4>{23,23,17,255});
     normal(0.f,0.f,1.f);
-    draw(0,retail|0x8u,std::array<unsigned char,4>{7,42,42,255});
+    draw(0,retail|0x8u,std::array<unsigned char,4>{6,35,35,255});
+    // Rotate the sun through the wall. Only the outdoor half of a portal
+    // responds, while the room's authored ambient and baked light stay fixed.
+    setLighting(0.f,.5f);
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), .5f);
+    draw(0,doorway,std::array<unsigned char,4>{19,49,65,255});
+    for (float direction : {1.f, -1.f})
+    {
+      lighting.LightDir_FogRate.x = direction;
+      f->glBufferSubData(GL_UNIFORM_BUFFER,0,sizeof(lighting),&lighting);
+      draw(0,retail|0x8u,std::array<unsigned char,4>{6,35,35,255});
+      weights(0,1,0,1);
+      draw(23,retail|0x8u|0x2u|0x80u,pixels[2]); // Suppress environment reflection.
+    }
+    draw(0,doorway,std::array<unsigned char,4>{3,17,17,255});
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 1.f);
+    setLighting(0.f,0.f);
     draw(0,0x8u,std::array<unsigned char,4>{23,23,17,255});
     normal(0.f,-1.f,0.f);
     draw(0,retail|0x8u,std::array<unsigned char,4>{12,12,86,255});
@@ -448,9 +464,24 @@ int main(int argc, char** argv)
     draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{0, 128, 0, 255});
     f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 0.f);
     draw(0, doorway, std::array<unsigned char, 4>{0, 64, 0, 255});
+    // A fully baked interior should not count this fixture twice.
+    draw(0, retail | 0x8u | 0x2u, diffuse);
     setPointLight(1.f); // Ordinary MPL3 must retain full strength indoors.
     draw(0, doorway, std::array<unsigned char, 4>{0, 128, 0, 255});
     f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 1.f);
+    // Outside fog is opaque at the fixture. The three transition alpha
+    // values admit none, half and all of it, independent of material alpha.
+    setLighting(0.f, 0.f);
+    lighting.FogColor_FogOn = {1.f,0.f,0.f,1.f};
+    f->glBufferSubData(GL_UNIFORM_BUFFER,0,sizeof(lighting),&lighting);
+    draw(0, retail, darkLightmap);
+    draw(0, doorway & ~0x8u, std::array<unsigned char,4>{255,0,0,255});
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), .5f);
+    draw(0, doorway & ~0x8u, std::array<unsigned char,4>{128,0,0,255});
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 0.f);
+    draw(0, doorway & ~0x8u, darkLightmap);
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 1.f);
+    setLighting(0.f,0.f);
     // Bright lights keep detail instead of clipping the green channel.
     setPointLight(1.f, 2.f);
     draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{0, 192, 0, 255});

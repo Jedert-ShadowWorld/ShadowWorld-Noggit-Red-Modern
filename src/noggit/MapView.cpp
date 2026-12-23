@@ -1097,6 +1097,33 @@ void MapView::setupFileMenu()
 
 }
 
+namespace
+{
+  // Both menu actions and viewport keys must consult the same local history
+  // before changing map data. Qt editors keep their native text shortcuts.
+  bool draftCommand(MapView& view, Noggit::Tool* tool, int key, Qt::KeyboardModifiers mods = {})
+  {
+    auto* painter = dynamic_cast<Noggit::TexturingTool*>(tool);
+    auto* objects = dynamic_cast<Noggit::ObjectTool*>(tool);
+    if (!(painter && (painter->roadActive() || key == Qt::Key_Escape)) && !(objects && objects->placementActive()))
+      return false;
+    view.makeCurrent();
+    OpenGL::context::scoped_setter const scope(::gl, view.context());
+    if (painter) return painter->draftKey(key, mods);
+    return objects->draftKey(key, mods);
+  }
+
+  void editHistory(MapView& view, Noggit::Tool* tool, bool redo)
+  {
+    if (NOGGIT_CUR_ACTION) return;
+    auto mods = Qt::KeyboardModifiers(Qt::ControlModifier);
+    if (redo) mods |= Qt::ShiftModifier;
+    if (draftCommand(view, tool, Qt::Key_Z, mods)) return;
+    if (redo) NOGGIT_ACTION_MGR->redo();
+    else NOGGIT_ACTION_MGR->undo();
+  }
+}
+
 void MapView::setupEditMenu()
 {
   auto edit_menu (_main_window->_menuBar->addMenu ("Edit"));
@@ -1107,6 +1134,7 @@ void MapView::setupEditMenu()
   edit_menu->addSeparator();
   ADD_ACTION(edit_menu, "Delete", Qt::Key_Delete, [this]
     {
+      if (draftCommand(*this, activeTool().get(), Qt::Key_Delete)) return;
       if (get_editing_mode() == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION)
       {
         NOGGIT_ACTION_MGR->beginAction(this, Noggit::ActionFlags::eOBJECTS_REMOVED);
@@ -1155,8 +1183,8 @@ void MapView::setupEditMenu()
   edit_menu->addSeparator();
   edit_menu->addAction(createTextSeparator("State"));
   edit_menu->addSeparator();
-  ADD_ACTION (edit_menu, "Undo", "Ctrl+Z", [this] { NOGGIT_ACTION_MGR->undo(); });
-  ADD_ACTION (edit_menu, "Redo", "Ctrl+Shift+Z", [this] { NOGGIT_ACTION_MGR->redo(); });
+  ADD_ACTION (edit_menu, "Undo", "Ctrl+Z", [this] { editHistory(*this, activeTool().get(), false); });
+  ADD_ACTION (edit_menu, "Redo", "Ctrl+Shift+Z", [this] { editHistory(*this, activeTool().get(), true); });
 }
 
 void MapView::setupAssistMenu()
@@ -4107,6 +4135,19 @@ void MapView::draw_map()
 
 void MapView::keyPressEvent (QKeyEvent *event)
 {
+  int const key = event->key();
+  auto const mods = event->modifiers() & ~Qt::KeypadModifier;
+  bool const draftGesture = mods == Qt::NoModifier
+      && (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Escape || key == Qt::Key_Delete);
+  if (draftGesture && (hasFocus() || key == Qt::Key_Escape))
+  {
+    auto* tool = activeTool().get();
+    if (draftCommand(*this, tool, key == Qt::Key_Enter ? Qt::Key_Return : key, mods))
+      return;
+    if (key == Qt::Key_Escape && terrainMode == editing_mode::object && objectPlacementActive())
+      return;
+  }
+
   if (event->key() == Qt::Key_Space)
   {
     _mod_space_down = true;
@@ -4455,7 +4496,8 @@ void MapView::mousePressEvent(QMouseEvent* event)
       .mod_shift_down = road ? event->modifiers().testFlag(Qt::ShiftModifier) : _mod_shift_down,
       .mod_ctrl_down = road || (terrainMode == editing_mode::object && objectPlacementActive())
                      ? event->modifiers().testFlag(Qt::ControlModifier) : _mod_ctrl_down,
-      .mod_alt_down = road ? event->modifiers().testFlag(Qt::AltModifier) : _mod_alt_down,
+      .mod_alt_down = road || (terrainMode == editing_mode::object && objectPlacementActive())
+                    ? event->modifiers().testFlag(Qt::AltModifier) : _mod_alt_down,
       .mod_num_down = _mod_num_down,
       .mod_space_down = _mod_space_down,
       });
@@ -5336,7 +5378,7 @@ void MapView::ShowContextMenu(QPoint pos)
     action_undo.setShortcut(QKeySequence::Undo);
     QObject::connect(&action_undo, &QAction::triggered, [=]()
         {
-            NOGGIT_ACTION_MGR->undo();
+            editHistory(*this, activeTool().get(), false);
         });
     // Redo
     QAction action_redo("Redo", this);
@@ -5344,7 +5386,7 @@ void MapView::ShowContextMenu(QPoint pos)
     action_redo.setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z));
     QObject::connect(&action_redo, &QAction::triggered, [=]()
         {
-            NOGGIT_ACTION_MGR->redo();
+            editHistory(*this, activeTool().get(), true);
         });
 
     activeTool()->registerContextMenuItems(menu);

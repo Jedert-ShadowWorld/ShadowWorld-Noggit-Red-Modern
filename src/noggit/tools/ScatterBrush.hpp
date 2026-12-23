@@ -36,6 +36,8 @@ namespace Noggit
     void endDrag(QPoint const& screen);
     void stopDrag();
     void cancel();
+    void setActive(bool active);
+    bool draftKey(int key, Qt::KeyboardModifiers mods);
     void render();
     void unload();
     float cursorRadius() const;
@@ -50,6 +52,8 @@ namespace Noggit
     std::optional<glm::vec3> terrainPoint(QPoint const& screen) const;
     void moveOverlay(glm::vec3 const& position);
     void invalidatePreview();
+    void rememberPosition();
+    void restorePosition(std::optional<glm::vec3> position);
     void preview();
     void apply();
     void buildRing(int steps);
@@ -75,10 +79,15 @@ namespace Noggit
     QDoubleSpinBox* _sink;
     QCheckBox* _yaw;
     QCheckBox* _models;
+    QCheckBox* _guides;
     std::unique_ptr<Rendering::ScatterPreview> _ghosts;
     QTimer* _refresh;
     QString _source;
+    bool _active = false;
     bool _dragging = false;
+    std::optional<glm::vec3> _dragStart;
+    std::optional<glm::vec3> _accepted;
+    std::vector<std::optional<glm::vec3>> _undo, _redo;
     std::optional<QPoint> _pendingScreen;
     std::optional<glm::vec3> _center;
     glm::vec3 _previewOrigin{0.f};

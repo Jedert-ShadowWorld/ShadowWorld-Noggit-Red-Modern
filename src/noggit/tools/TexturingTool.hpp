@@ -61,6 +61,7 @@ namespace Noggit
 
         void hidePopups() override;
         bool roadActive() const;
+        bool draftKey(int key, Qt::KeyboardModifiers mods);
 
     private:
         enum Page { Texture, Grass, RoadPage };

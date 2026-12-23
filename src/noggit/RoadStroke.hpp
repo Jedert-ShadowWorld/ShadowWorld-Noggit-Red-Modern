@@ -26,6 +26,7 @@ namespace Noggit::Road
   struct Result
   {
     bool ok = false;
+    bool pending = false;
     std::string error;
     std::vector<std::array<int, 2>> tiles;
     std::size_t changedChunks = 0;
@@ -38,7 +39,19 @@ namespace Noggit::Road
   struct Preview
   {
     // Tile streaming can destroy a chunk while a draft is open.
-    std::vector<std::array<int, 2>> chunks;
+    struct Material
+    {
+      std::string name;
+      std::optional<std::tuple<std::uint32_t, float, float>> settings;
+      bool operator==(Material const&) const = default;
+    };
+    struct Chunk
+    {
+      PaintFootprint footprint;
+      Material surface, shoulder;
+      bool operator==(Chunk const&) const = default;
+    };
+    std::map<std::pair<int, int>, Chunk> chunks;
     void clear(MapView& view);
   };
 

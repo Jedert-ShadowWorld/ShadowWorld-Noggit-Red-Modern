@@ -14,6 +14,7 @@
 #include "WorldRender.hpp"
 #include <noggit/FrameWorkers.hpp>
 #include <noggit/FrameTimings.hpp>
+#include <noggit/rendering/GpuFrameTimings.hpp>
 #include <noggit/rendering/MapPreviewQuality.hpp>
 #include <noggit/rendering/MapLightSelection.hpp>
 #include <noggit/rendering/MapLightGrid.hpp>
@@ -401,6 +402,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   math::frustum const frustum (mvp);
   bool const mainView = !render_settings.secondary_view && !render_settings.minimap_render
                      && render_settings.display_mode == display_mode::in_3D;
+  GpuFrameTimings gpuTimings(mainView && retail_client);
   bool const gpuCull = mainView && GpuVisibility::enabled();
   static bool const requestDepth = qgetenv("NOGGIT_GL_CULL") == "hiz";
   // MaterialBatch must flush its last commands before restoring SSBO bindings.
@@ -640,6 +642,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
   // Draw verylowres heightmap
   timings.mark(0);
+  gpuTimings.mark(GpuFrameTimings::Setup);
   bool const retailHorizon = retail_client && !render_settings.minimap_render &&
       render_settings.display_mode == display_mode::in_3D;
   bool const drawHorizon = !_world->mapIndex.hasAGlobalWMO() &&
@@ -677,9 +680,11 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     gl.clear(GL_DEPTH_BUFFER_BIT);
   }
 
+  gpuTimings.mark(GpuFrameTimings::Horizon);
   auto const& sunDir = _lighting_ubo_data.LightDir_FogRate;
   auto shadowScope = _dynamicShadows.render(*_world, render_settings, camera_pos,
       glm::vec3(sunDir.z, -sunDir.y, sunDir.x));
+  gpuTimings.mark(GpuFrameTimings::DynamicShadows);
 
   gl.enable(GL_DEPTH_TEST);
   gl.depthFunc(GL_LEQUAL); // less z-fighting artifacts this way, I think
@@ -826,6 +831,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
   // visible placements with emitters: their per-instance sims are ticked and
   timings.mark(1);
+  gpuTimings.mark(GpuFrameTimings::Terrain);
   // drawn (one concatenated batch per emitter) after the m2 pass
   std::unordered_map<Model*, std::vector<ModelInstance*>> model_with_particles;
   bool const retailPreview = retail_client && !render_settings.minimap_render;
@@ -929,6 +935,23 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     });
   };
 
+  bool const drawModels = render_settings.draw_models
+      || (render_settings.minimap_render && minimap_render_settings->use_filters);
+  bool const gpuCullModels = gpuCull && quality.skinLod == 0 && MaterialBatch::enabled(GeometryPass::M2);
+  bool const trackVisibility = !render_settings.secondary_view && !render_settings.minimap_render;
+
+  // Picking reads the viewport result. A duplicate tile reference must preserve
+  // the first decision, and a stationary camera alone cannot prove visibility.
+  auto visitInstance = [&](SceneObject* instance)
+  {
+    if (instance->frame == frame)
+      return false;
+    instance->frame = frame;
+    if (trackVisibility)
+      instance->_rendered_last_frame = false;
+    return !render_settings.object_filter || render_settings.object_filter->visible(instance->uid);
+  };
+
   for (auto const& pair : _world->_loaded_tiles_buffer)
   {
     MapTile* tile = pair.second;
@@ -950,185 +973,83 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     if (tile->camDist() - static_cast<float>(TILE_RADIUS) / 2.f > _cull_distance)
       continue;
 
-
-    // TODO: subject to potential generalization
-    for (auto& pair : tile->getObjectInstances())
+    bool const tileInside = tile->renderer()->objectsFrustumCullTest() > 1;
+    for (auto const& [asset, objects] : tile->getObjectInstances())
     {
-      if (!pair.first->finishedLoading())
+      if (objects.empty())
         continue;
 
-      if (pair.second[0]->which() == eMODEL)
+      bool const ready = asset->finishedLoading();
+      auto const type = objects.front()->which();
+      if (!ready || (type == eMODEL && !drawModels) || (type == eWMO && !render_settings.draw_wmo))
       {
-        if (!render_settings.draw_models && !(render_settings.minimap_render && minimap_render_settings->use_filters))
-        {
-          // can optimize this with a tile.rendered_m2s_lastframe or just check if models are enabled
-          for (auto& instance : pair.second)
-          {
+        if (trackVisibility)
+          for (auto* instance : objects)
             instance->_rendered_last_frame = false;
-          }
-          continue;
-        }
-
-        auto& instances = models_to_draw[reinterpret_cast<Model*>(pair.first)];
-
-        // memory allocation heuristic. all objects will pass if tile is entirely in frustum.
-        // otherwise we only allocate for a half
-
-        if (tile->renderer()->objectsFrustumCullTest() > 1)
-        {
-          instances.reserve(instances.size() + pair.second.size());
-        }
-        else
-        {
-          instances.reserve(instances.size() + pair.second.size() / 2);
-        }
-
-
-        for (auto& instance : pair.second)
-        {
-          if (render_settings.object_filter && !render_settings.object_filter->visible(instance->uid)) continue;
-          instance->_rendered_last_frame = false;
-
-          // do not render twice the cross-referenced objects twice
-          if (instance->frame == frame)
-          {
-            instance->_rendered_last_frame = true;
-            continue;
-          }
-
-          auto m2_instance = static_cast<ModelInstance*>(instance);
-
-          if (!render_settings.draw_hidden_models && m2_instance->model->is_hidden())
-            continue;
-
-          instance->frame = frame;
-
-          if (m2_instance->model->loading_failed())
-          {
-            mark_failed_placement(m2_instance->pos);
-            continue;
-          }
-
-          if (m2_instance->model->skin_load_failed())
-          {
-            mark_failed_placement(m2_instance->pos);
-          }
-
-          bool render = false;
-          // experimental : if camera and object haven't moved/changed since last frame, we don't need to do frustum culling again
-          if (!retailPreview && !render_settings.camera_moved && !m2_instance->extentsDirty()/* && not_moved*/)
-          {
-            if (m2_instance->_rendered_last_frame)
-            {
-              render = true; // skip frustum check
-            }
-          }
-          if (!render && m2_instance->isInRenderDist(
-                quality.modelDistance,
-                camera_pos, render_settings.display_mode)
-            && (tile->renderer()->objectsFrustumCullTest() > 1
-                || (gpuCull && quality.skinLod == 0 && !m2_instance->model->animated_mesh()
-                    && MaterialBatch::enabled(GeometryPass::M2))
-                || m2_instance->isInFrustum(frustum)))
-          {
-            render = true;
-          }
-
-          if (!render)
-            continue;
-
-          instances.emplace_back(m2_instance->transformMatrix());
-          if (render_settings.secondary_view) render_settings.secondary_view->objects.push_back(m2_instance->uid);
-          m2_instance->_rendered_last_frame = true;
-
-          if (collect_fx && m2_instance->model->finishedLoading() && m2_instance->model->has_emitters())
-          {
-            model_with_particles[m2_instance->model.get()].push_back(m2_instance);
-          }
-
-
-          // if (render && !draw_models_with_box /* && !m2_instance->model->is_hidden()*/)
-          // {
-          //   // model box wasn't set in model draw(), add selection boxes
-          //   if (_world->selected_uids.contains(m2_instance->uid))
-          //     model_boxes_to_draw.emplace(m2_instance->model, instances.size());
-          // }
-
-        }
-
+        continue;
       }
-      else if (pair.second[0]->which() == eWMO)
+
+      if (type == eMODEL)
       {
-        if (!render_settings.draw_wmo)
-        {
-          for (auto& instance : pair.second)
-          {
-            instance->_rendered_last_frame = false;
-          }
-          continue;
-        }
+        auto* model = static_cast<Model*>(asset);
+        bool const hidden = !render_settings.draw_hidden_models && model->is_hidden();
+        bool const failed = model->loading_failed();
+        bool const skinFailed = !failed && model->skin_load_failed();
+        bool const testFrustum = !tileInside && !(gpuCullModels && !failed && !model->animated_mesh());
+        bool const emitters = collect_fx && !failed && model->has_emitters();
+        ModelMatrices* matrices = nullptr;
 
-        // memory allocation heuristic. all objects will pass if tile is entirely in frustum.
-        // otherwise we only allocate for a half
-
-        if (tile->renderer()->objectsFrustumCullTest() > 1)
+        for (auto* instance : objects)
         {
-          wmos_to_draw.reserve(wmos_to_draw.size() + pair.second.size());
-        }
-        else
-        {
-          wmos_to_draw.reserve(wmos_to_draw.size() + pair.second.size() / 2);
-        }
-
-        for (auto& instance : pair.second)
-        {
-          if (render_settings.object_filter && !render_settings.object_filter->visible(instance->uid)) continue;
-          instance->_rendered_last_frame = false;
-
-          // do not render twice the cross-referenced objects twice
-          if (instance->frame == frame)
-          {
-            instance->_rendered_last_frame = true;
+          if (!visitInstance(instance) || hidden)
             continue;
-          }
-
-          auto wmo_instance = static_cast<WMOInstance*>(instance);
-
-          if (!render_settings.draw_hidden_models && wmo_instance->wmo->is_hidden())
+          auto* m2 = static_cast<ModelInstance*>(instance);
+          if (failed || skinFailed)
+            mark_failed_placement(m2->pos);
+          if (failed || !m2->isInRenderDist(quality.modelDistance, camera_pos, render_settings.display_mode)
+              || (testFrustum && !m2->isInFrustum(frustum)))
             continue;
 
-          instance->frame = frame;
-
-          if (wmo_instance->wmo->loading_failed())
+          // Only materialize a batch when the first placement survives culling.
+          // Let vectors grow geometrically across tiles sharing the same asset.
+          if (!matrices)
           {
-            mark_failed_placement(wmo_instance->pos);
+            matrices = &models_to_draw[model];
+            if (matrices->empty() && tileInside)
+              matrices->reserve(objects.size());
+          }
+          matrices->emplace_back(m2->transformMatrix());
+          if (render_settings.secondary_view) render_settings.secondary_view->objects.push_back(m2->uid);
+          if (trackVisibility) m2->_rendered_last_frame = true;
+          if (emitters) model_with_particles[model].push_back(m2);
+        }
+      }
+      else if (type == eWMO)
+      {
+        auto* wmo = static_cast<WMO*>(asset);
+        bool const hidden = !render_settings.draw_hidden_models && wmo->is_hidden();
+        bool const failed = wmo->loading_failed();
+        for (auto* instance : objects)
+        {
+          if (!visitInstance(instance) || hidden)
+            continue;
+          auto* object = static_cast<WMOInstance*>(instance);
+          if (failed)
+          {
+            mark_failed_placement(object->pos);
             continue;
           }
-
-          // experimental : if camera and object haven't moved/changed since last frame, we don't need to do frustum culling again
-          bool render = false;
-          if (!render_settings.camera_moved && !wmo_instance->extentsDirty()/* && not_moved*/)
+          if (!tileInside)
           {
-            if (wmo_instance->_rendered_last_frame)
-            {
-              render = true; // skip visibility checks
-            }
-          }
-          if (!render && tile->renderer()->objectsFrustumCullTest() > 1 || frustum.intersects(wmo_instance->getExtents()[1], wmo_instance->getExtents()[0]))
-          {
-            render = true;
+            auto const& bounds = object->getExtents();
+            if (!frustum.intersects(bounds[1], bounds[0]))
+              continue;
           }
 
-          if (render)
-          {
-            wmos_to_draw.emplace_back(wmo_instance);
-            wmo_instance->_rendered_last_frame = true;
-
-            if (render_settings.draw_wmo_doodads)
-            {
-              collect_wmo_doodads(wmo_instance);
-            }
-          }
+          wmos_to_draw.emplace_back(object);
+          if (trackVisibility) object->_rendered_last_frame = true;
+          if (render_settings.draw_wmo_doodads)
+            collect_wmo_doodads(object);
         }
       }
     }
@@ -1136,6 +1057,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
   // ground effect detail doodads: client-matching placements per chunk, drawn
   // like the client (merged buffers, terrain normal, MCCV/MCSH colour, fade)
+  gpuTimings.mark(GpuFrameTimings::Visibility);
   if (_draw_detail_doodads && render_settings.draw_models && !render_settings.minimap_render
       && !(render_settings.object_filter && render_settings.object_filter->includeOnly))
   {
@@ -1190,7 +1112,8 @@ void WorldRender::draw (glm::mat4x4 const& model_view
         {
           MapChunk* chunk = tile->getChunk(cx, cz);
 
-          if (glm::distance(chunk->vcenter, camera_pos) > quality.detailDistance)
+          auto const delta = chunk->vcenter - camera_pos;
+          if (glm::dot(delta, delta) > quality.detailDistance * quality.detailDistance)
           {
             continue;
           }
@@ -1204,6 +1127,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
             Noggit::DetailDoodads::generate(chunk, _detail_doodad_density, _world->_context, *cache);
           }
 
+          if (cache->placements.empty()) continue;
           _detail_doodads.drawChunk(shader, chunk, cache, frame, frustum);
         }
       }
@@ -1215,6 +1139,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
   // WMOs / map objects
   timings.mark(2);
+  gpuTimings.mark(GpuFrameTimings::Grass);
   if (render_settings.draw_wmo || (!render_settings.secondary_view && _world->mapIndex.hasAGlobalWMO()))
   {
     ZoneScopedN("World::draw() : Draw WMOs");
@@ -1388,6 +1313,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   }
 
 
+  gpuTimings.mark(GpuFrameTimings::Wmo);
   // occlusion culling
   // terrain tiles act as occluders for each other, water and M2/WMOs.
   // occlusion culling is not performed on per model instance basis
@@ -1451,6 +1377,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
   bool draw_doodads_wmo = render_settings.draw_wmo && render_settings.draw_wmo_doodads;
   timings.mark(3);
+  gpuTimings.mark(GpuFrameTimings::Occlusion);
   // M2s / models
   if (render_settings.draw_models || draw_doodads_wmo || (render_settings.minimap_render && minimap_render_settings->use_filters))
   {
@@ -1483,6 +1410,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       });
     }
     timings.mark(4);
+    gpuTimings.mark(GpuFrameTimings::Animations);
     /*
     if (_world->need_model_updates)
     {
@@ -1690,6 +1618,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
     // unsigned int wmos_todraw_count = wmos_to_draw.size();
     timings.mark(5);
+    gpuTimings.mark(GpuFrameTimings::M2);
     // unsigned int models_todraw_count = models_to_draw.size();
     _world->_n_rendered_objects += wmos_to_draw.size();
 
@@ -1786,12 +1715,14 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     }
   }
 
+  gpuTimings.mark(GpuFrameTimings::Boxes);
   if (transparentWmo.hasTerrain())
   {
     OpenGL::Scoped::use_program shader{*_wmo_program.get()};
     _dynamicShadows.bind(shader);
     transparentWmo.drawTerrain(shader);
   }
+  gpuTimings.mark(GpuFrameTimings::WmoGround);
   LiquidDepth::View shoreline;
   if (retailPreview && render_settings.draw_water &&
       (!wmo_liquids.empty() || std::any_of(_world->_loaded_tiles_buffer.begin(), buf_end, [&](auto const& item) {
@@ -1800,6 +1731,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
           (render_settings.secondary_view || !tile->renderer()->isOccluded() || tile->renderer()->isOverridingOcclusionCulling())));
       })))
     shoreline = LiquidDepth::capture(render_settings.water_optics != 0);
+  gpuTimings.mark(GpuFrameTimings::WaterCopy);
 
   if (!transparentWmo.empty())
   {
@@ -1822,6 +1754,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   // per-instance FX clock: real elapsed time, advanced every frame so hidden
   // stretches don't accumulate into a catch-up burst (capped in updateEmitters)
   timings.mark(6);
+  gpuTimings.mark(GpuFrameTimings::WmoTransparent);
   {
     auto const fx_now = std::chrono::steady_clock::now();
     float const fx_dt = std::chrono::duration<float>(fx_now - _last_fx_update).count();
@@ -1875,6 +1808,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   }
 
   timings.mark(9);
+  gpuTimings.mark(GpuFrameTimings::Fx);
   gl.enable(GL_BLEND);
   gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
@@ -1937,6 +1871,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     }
   }
 
+  gpuTimings.mark(GpuFrameTimings::Guides);
   if (render_settings.draw_water)
   {
     ZoneScopedN("World::draw() : Draw water");
@@ -2016,6 +1951,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
   gl.enable(GL_BLEND);
 
+  gpuTimings.mark(GpuFrameTimings::Water);
   if (retailPreview && mainView && collect_fx)
     _particulates.draw(*_world, _world->_context, model_view, mvp, camera_pos,
         _skies->previewCondition(), modelAnimationTime);

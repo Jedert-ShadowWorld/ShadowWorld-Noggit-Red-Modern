@@ -23,6 +23,7 @@
 #include <QLabel>
 #include <QMimeData>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
@@ -89,6 +90,23 @@ namespace Noggit
       return field;
     };
 
+    auto* display = new QHBoxLayout;
+    layout->addLayout(display);
+    _preview = new QCheckBox(tr("Live preview"), this);
+    _preview->setObjectName("pathPreview");
+    _preview->setToolTip(tr("Show model copies before placing. Turning this off keeps the plan."));
+    _guides = new QCheckBox(tr("Guides"), this);
+    _guides->setObjectName("pathGuides");
+    _guides->setToolTip(tr("Show the path, editable nodes and footprints. Click terrain to resume editing when hidden."));
+    for (auto* toggle : {_preview, _guides})
+    {
+      toggle->setChecked(true);
+      display->addWidget(toggle);
+      connect(toggle, &QCheckBox::toggled, this, [this] {
+        _dirty = true;
+        _view.update();
+      });
+    }
     auto* grid = new QGridLayout(section(tr("1. Choose models")));
     grid->setContentsMargins(6,5,6,6);
     grid->setSpacing(4);
@@ -206,7 +224,7 @@ namespace Noggit
     auto* nodes = new QVBoxLayout(section(tr("2. Draw on terrain")));
     nodes->setContentsMargins(6,5,6,6);
     nodes->setSpacing(4);
-    nodes->addWidget(note(tr("Drag to draw. Click to extend or insert a node on the line. Drag a node to move it.")));
+    nodes->addWidget(note(tr("Drag to draw or move a node. Click to extend. Alt+click the line to insert. Ctrl+Z undoes a step.")));
     _nodeInfo = note({});
     _nodeInfo->setObjectName("pathNodes");
     nodes->addWidget(_nodeInfo);
@@ -221,16 +239,18 @@ namespace Noggit
     connect(_remove,&QPushButton::clicked,this,&ObjectPath::removeNode);
     _remove->setToolTip(tr("Delete the selected node (Del)."));
     connect(_reverse,&QPushButton::clicked,this,[this] {
+      checkpoint({_nodes, _selected});
       std::reverse(_nodes.begin(),_nodes.end());
       _selected = int(_nodes.size())-1-_selected;
       changed();
     });
-    connect(_clear,&QPushButton::clicked,this,&ObjectPath::reset);
+    connect(_clear,&QPushButton::clicked,this,&ObjectPath::clearDraft);
     _joint = new QCheckBox(tr("Place Between model at this node"),this);
     _joint->setObjectName("pathJoint");
     nodes->addWidget(_joint);
     connect(_joint,&QCheckBox::toggled,this,[this](bool on) {
       if (_selected < 1 || _selected+1 >= int(_nodes.size())) return;
+      checkpoint({_nodes, _selected});
       _nodes[_selected].joint = on;
       changed();
     });
@@ -270,10 +290,29 @@ namespace Noggit
     _status->setMinimumHeight(fontMetrics().lineSpacing()*3);
     _status->setObjectName("pathStatus");
     layout->addWidget(_status);
+    _retry = new QPushButton(tr("Retry preview"), this);
+    _retry->setObjectName("pathRetry");
+    _retry->setToolTip(tr("Recheck models, terrain and spacing without placing any objects."));
+    layout->addWidget(_retry);
+    connect(_retry, &QPushButton::clicked, this, &ObjectPath::retry);
     _place = new QPushButton(tr("Place path"),this);
+    _place->setToolTip(tr("Place all previewed objects as one edit (Enter)."));
     _place->setObjectName("pathPlace");
     layout->addWidget(_place);
     connect(_place,&QPushButton::clicked,this,&ObjectPath::apply);
+    for (auto* field : {_preview, _guides, _lock, _snap, _base, _builtIn})
+    {
+      auto key = QStringLiteral("map_view/path/") + field->objectName();
+      field->setChecked(_view.settings()->value(key, field->isChecked()).toBool());
+      connect(field, &QCheckBox::toggled, this, [this, key](bool on) { _view.settings()->setValue(key, on); });
+    }
+    for (auto* field : {_height, _gap})
+    {
+      auto key = QStringLiteral("map_view/path/") + field->objectName();
+      field->setValue(_view.settings()->value(key, field->value()).toDouble());
+      connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+              [this, key](double value) { _view.settings()->setValue(key, value); });
+    }
     changed();
   }
 
@@ -354,7 +393,7 @@ namespace Noggit
     return {};
   }
 
-  void ObjectPath::press(QPoint point, bool sample)
+  void ObjectPath::press(QPoint point, bool sample, bool insertOnly)
   {
     if (sample || _sampling >= 0)
     {
@@ -363,6 +402,11 @@ namespace Noggit
       return;
     }
     if (_picking >= 0 || _sampling >= 0) pick(-1);
+    if (!_guides->isChecked())
+    {
+      _guides->setChecked(true);
+      return;
+    }
     auto project = [&](glm::vec3 p) -> std::optional<QPointF> {
       auto clip = _view.viewProjection() * glm::vec4(p,1.f);
       if (clip.w <= 0) return {};
@@ -381,6 +425,7 @@ namespace Noggit
       }
     if (nearest >= 0)
     {
+      _gesture = Draft{_nodes, _selected};
       _selected = nearest;
       _dragging = true;
       changed();
@@ -401,6 +446,11 @@ namespace Noggit
       auto d = QLineF(*a + t*v,point).length();
       if (d < best) { best = d; insert = i; }
     }
+    if (insertOnly && insert == int(_nodes.size()))
+    {
+      _status->setText(tr("Alt+click directly on a path segment to insert a node."));
+      return;
+    }
     if (insert < int(_nodes.size()))
     {
       auto a = handle(insert-1);
@@ -409,6 +459,7 @@ namespace Noggit
       float t = glm::dot(horizontal(*hit-a),dir) / std::max(.00001f, glm::dot(dir,dir));
       *hit = a + delta * std::clamp(t,.001f,.999f);
     }
+    _gesture = Draft{_nodes, _selected};
     _stretch = _nodes.empty();
     _nodes.insert(_nodes.begin()+insert,Node{*hit});
     _selected = insert;
@@ -455,19 +506,103 @@ namespace Noggit
     _sampleOnRelease = -1;
     if (!_dragging) return;
     _dragging = _stretch = false;
+    if (_gesture && (_gesture->nodes.size() != _nodes.size()
+        || _gesture->nodes[_selected].point != _nodes[_selected].point))
+      checkpoint(std::move(*_gesture));
+    _gesture.reset();
     changed();
   }
 
   void ObjectPath::removeNode()
   {
     if (_selected < 0 || _dragging) return;
+    checkpoint({_nodes, _selected});
     _nodes.erase(_nodes.begin()+_selected);
     _selected = std::min(_selected, int(_nodes.size())-1);
     changed();
   }
 
+  void ObjectPath::checkpoint(Draft draft)
+  {
+    if (_undo.size() >= 100) _undo.erase(_undo.begin());
+    _undo.push_back(std::move(draft));
+    _redo.clear();
+  }
+
+  void ObjectPath::restore(Draft draft)
+  {
+    _gesture.reset();
+    _dragging = _stretch = false;
+    _nodes = std::move(draft.nodes);
+    _selected = draft.selected;
+    _fitted.clear();
+    _copies.clear();
+    _plan = {};
+    _dirty = true;
+    changed();
+  }
+
+  void ObjectPath::clearDraft()
+  {
+    if (_nodes.empty()) return;
+    checkpoint({_nodes, _selected});
+    restore({{}, -1});
+  }
+
+  bool ObjectPath::draftKey(int key, Qt::KeyboardModifiers mods)
+  {
+    mods &= ~Qt::KeypadModifier;
+    bool const undo = key == Qt::Key_Z && mods == Qt::ControlModifier;
+    bool const redo = key == Qt::Key_Z && mods == (Qt::ControlModifier | Qt::ShiftModifier);
+    if (undo || redo || (key == Qt::Key_Escape && !mods))
+    {
+      if (_sampling >= 0 || _picking >= 0 || _sampleOnRelease >= 0)
+      {
+        _sampleOnRelease = -1;
+        pick(-1);
+        changed();
+        return true;
+      }
+      if (_gesture)
+      {
+        restore(std::move(*_gesture));
+        return true;
+      }
+      if (key == Qt::Key_Escape)
+      {
+        if (_nodes.empty()) return false;
+        clearDraft();
+        return true;
+      }
+      auto& from = redo ? _redo : _undo;
+      auto& to = redo ? _undo : _redo;
+      if (from.empty()) return !_nodes.empty();
+      to.push_back({_nodes, _selected});
+      Draft saved = std::move(from.back());
+      from.pop_back();
+      restore(std::move(saved));
+      return true;
+    }
+    if (mods) return false;
+    if (key == Qt::Key_Delete)
+    {
+      removeNode();
+      return true;
+    }
+    if (key == Qt::Key_Enter || key == Qt::Key_Return)
+    {
+      if (!_retry->isHidden()) retry();
+      else if (_place->isEnabled()) apply();
+      return true;
+    }
+    return false;
+  }
+
   void ObjectPath::reset()
   {
+    _undo.clear();
+    _redo.clear();
+    _gesture.reset();
     _fitted.clear();
     _nodes.clear();
     _selected = -1;
@@ -498,9 +633,10 @@ namespace Noggit
 
   void ObjectPath::changed()
   {
+    _retry->hide();
     _place->setEnabled(false);
     _place->setText(tr("Place path"));
-    _remove->setEnabled(_selected >= 0);
+    _remove->setEnabled(_selected >= 0 && !_dragging);
     _reverse->setEnabled(_nodes.size() >= 2);
     _clear->setEnabled(!_nodes.empty());
     if (_nodes.size() < 2 || _parts[Section].file.isEmpty())
@@ -617,8 +753,17 @@ namespace Noggit
       auto text = QString::fromUtf8(error.what());
       _status->setText(text);
       if (text.startsWith("Loading models")) _refresh->start(100);
+      else _retry->setVisible(!_dragging);
     }
     _view.update();
+  }
+
+  void ObjectPath::retry()
+  {
+    if (_dragging) return;
+    _retry->hide();
+    _assets->clear();
+    updatePlan();
   }
 
   void ObjectPath::apply()
@@ -634,7 +779,8 @@ namespace Noggit
     catch (std::exception const& error)
     {
       _place->setEnabled(false);
-      _status->setText(QString::fromUtf8(error.what()) + tr(" Move a node to retry."));
+      _status->setText(QString::fromUtf8(error.what()));
+      _retry->show();
     }
   }
 
@@ -662,9 +808,11 @@ namespace Noggit
     if (_sampling >= 0) return tr("Click a model to copy its file and scale");
     if (_picking >= 0) return tr("Choose a model in Browse or Ctrl+click a model on the map");
     if (_parts[Section].file.isEmpty()) return tr("Choose Repeat or Ctrl+click a model on the map");
+    if (!_guides->isChecked()) return tr("Click to show guides and resume editing");
+    if (!_retry->isHidden()) return tr("Enter to retry preview without placing");
     if (_nodes.empty()) return tr("Drag to draw a wall or click to start a path");
     if (_nodes.size() == 1) return tr("Click to add the next node");
-    return tr("Click to extend  ·  Click the line to insert  ·  Drag nodes to adjust");
+    return tr("Alt+click to insert  ·  Drag to move  ·  Ctrl+Z to undo  ·  Enter to place");
   }
 
   void ObjectPath::drawLine(std::vector<glm::vec3> const& points, glm::vec4 color)
@@ -675,7 +823,7 @@ namespace Noggit
   void ObjectPath::render()
   {
     unsigned drawn = 0;
-    if (!_plan.isEmpty())
+    if (_preview->isChecked() && !_plan.isEmpty())
     {
       try
       {
@@ -687,6 +835,7 @@ namespace Noggit
     }
     else if (_dirty) _models.reset();
     _dirty = false;
+    if (!_guides->isChecked()) return;
     std::vector<glm::vec3> path;
     for (size_t i = 0; i < _nodes.size(); ++i)
       path.push_back(handle(i) + glm::vec3(0,.18f,0));

@@ -904,8 +904,12 @@ void TileRender::setSkippedGrassCells(unsigned int chunkid, std::uint64_t mask)
   // brush. Four exact 16-bit integers fit its vec4 without NaN bit casts.
   auto& color = _chunk_instance_data[chunkid].ChunkGroundEffectColor;
   for (unsigned i = 0; i < 4; ++i)
-    color[i] = static_cast<float>((mask >> (16 * i)) & 0xffffu);
-  _requires_ground_effect_color_recalc = true;
+  {
+    auto const next = static_cast<float>((mask >> (16 * i)) & 0xffffu);
+    if (color[i] == next) continue;
+    color[i] = next;
+    _requires_ground_effect_color_recalc = true;
+  }
 }
 
 void TileRender::initChunkData(MapChunk* chunk)

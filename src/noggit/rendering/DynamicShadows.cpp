@@ -11,12 +11,12 @@
 #include <noggit/formats/WmoPlaneGroup.hpp>
 #include <noggit/project/CurrentProject.hpp>
 #include <opengl/shader.hpp>
+#include <external/tsl/robin_set.h>
 
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_4_1_Core>
 #include <cstddef>
 #include <unordered_map>
-#include <unordered_set>
 
 namespace Noggit::Rendering
 {
@@ -219,7 +219,9 @@ namespace Noggit::Rendering
   {
     auto const* project = Noggit::Project::CurrentProject::get();
     bool const retail = project && project->projectVersion == Noggit::Project::ProjectVersion::RETAIL;
-    std::unordered_set<SceneObject*> submitted;
+    // Prime buckets avoid clustering aligned pointers. No per-placement
+    // node allocation and no object references retained across frames.
+    tsl::robin_pg_set<SceneObject*> submitted;
     std::unordered_map<Model*, std::vector<glm::mat4>> models;
     std::vector<WMOInstance*> buildings;
     auto inVolume = [&](auto const& box) { return intersects(_matrix, box[0], box[1]); };
@@ -264,6 +266,7 @@ namespace Noggit::Rendering
     }
     if (world.mapIndex.hasAGlobalWMO()) addObject(world.getObjectInstance(world.mWmoEntry.uniqueID));
 
+    if (models.empty() && buildings.empty()) return;
     OpenGL::Scoped::use_program shader(*_program);
     shader.uniform("light_matrix", _matrix);
     shader.uniform("diffuse", 0);
@@ -273,18 +276,24 @@ namespace Noggit::Rendering
     shader.uniform("uv_matrix", glm::mat4(1.f));
     f.glEnableVertexAttribArray(0);
     f.glEnableVertexAttribArray(1);
-    auto cutout = [&](blp_texture* texture, float threshold)
+    bool usingCutout = false;
+    shader.uniform("cutout", glm::vec2(0.f));
+    auto opaque = [&]()
     {
-      if (threshold == 0.f)
+      if (usingCutout)
       {
         shader.uniform("cutout", glm::vec2(0.f));
-        return true;
+        usingCutout = false;
       }
+    };
+    auto cutout = [&](blp_texture* texture, float threshold)
+    {
       if (!texture || !texture->finishedLoading() || texture->loading_failed()) return false;
       texture->upload();
       if (!texture->is_uploaded() || !texture->texture_array() || texture->array_index() < 0) return false;
       f.glBindTexture(GL_TEXTURE_2D_ARRAY, texture->texture_array());
       shader.uniform("cutout", glm::vec2(float(texture->array_index()), threshold));
+      usingCutout = true;
       return true;
     };
     auto offset = [](std::size_t n) { return reinterpret_cast<void const*>(n); };
@@ -311,6 +320,11 @@ namespace Noggit::Rendering
         f.glBindBuffer(GL_ARRAY_BUFFER, mesh->_texcoords_buffer);
         f.glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
         f.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->_indices_buffer);
+        auto draw = [&](std::size_t first, GLsizei count)
+        {
+          f.glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, offset(first * sizeof(std::uint16_t)));
+        };
+        OpaqueShadowRun run;
         for (auto const& batch : group._batches)
         {
           if (!batch.index_count || batch.index_start > group._indices.size()
@@ -321,25 +335,29 @@ namespace Noggit::Rendering
           bool const forceOpaque = retail && modern &&
               (material.shader == 3 || material.shader == 4 || material.shader == 5
                || material.shader == 13 || material.shader == 17);
-          if (material.blend_mode == 1 && !forceOpaque)
+          if (material.blend_mode == 0 || forceOpaque)
           {
-            auto index = material.texture1;
-            if (retail && modern)
-            {
-              if (slot >= wmo.material_textures.size()) continue;
-              // Shader 23 reserves stage zero for the environment map.
-              index = wmo.material_textures[slot][material.shader == 23 ? 1 : 0];
-            }
-            if (index >= wmo.textures.size() || !cutout(wmo.textures[index].get(), 224.f / 255.f)) continue;
+            opaque();
+            run.append(batch.index_start, batch.index_count, draw);
+            continue;
           }
-          else cutout(nullptr, 0.f);
-          f.glDrawElements(GL_TRIANGLES, batch.index_count, GL_UNSIGNED_SHORT,
-                           offset(std::size_t(batch.index_start) * sizeof(std::uint16_t)));
+          run.flush(draw);
+          auto index = material.texture1;
+          if (retail && modern)
+          {
+            if (slot >= wmo.material_textures.size()) continue;
+            // Shader 23 reserves stage zero for the environment map.
+            index = wmo.material_textures[slot][material.shader == 23 ? 1 : 0];
+          }
+          if (index >= wmo.textures.size() || !cutout(wmo.textures[index].get(), 224.f / 255.f)) continue;
+          draw(batch.index_start, batch.index_count);
         }
+        run.flush(draw);
       }
     }
 
     // One instance stream per M2 asset, shared by all its opaque geosets.
+    if (models.empty()) return;
     shader.uniform("instanced", true);
     f.glBindBuffer(GL_ARRAY_BUFFER, _transforms);
     for (GLuint i = 0; i < 4; ++i)
@@ -373,6 +391,13 @@ namespace Noggit::Rendering
         f.glBindTexture(GL_TEXTURE_BUFFER, mesh->_bone_matrices_buf_tex);
         f.glActiveTexture(GL_TEXTURE0);
       }
+      auto draw = [&](std::size_t first, GLsizei count)
+      {
+        f.glDrawElementsInstanced(GL_TRIANGLES, count, GL_UNSIGNED_SHORT,
+                                  offset(first * sizeof(std::uint16_t)), static_cast<GLsizei>(placements.size()));
+      };
+      OpaqueShadowRun run;
+      std::size_t boundUV = sizeof(ModelVertex);
       for (auto const& pass : mesh->renderPasses())
       {
         if (!pass.index_count || pass.surface_decal || !pass.pixel_shader
@@ -383,22 +408,28 @@ namespace Noggit::Rendering
         auto const& flags = model->_render_flags[pass.renderflag_index];
         if (flags.blend > 1 || flags.flags.billboard || flags.flags.z_buffered) continue;
         auto const uv = pass.tu_lookups[0] == texture_unit_lookup::t2 ? sizeof(glm::vec2) : 0;
-        f.glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(ModelVertex),
-                                offset(offsetof(ModelVertex, texcoords) + uv));
-        if (flags.blend == 1)
+        if (flags.blend == 1) run.flush(draw);
+        if (boundUV != uv && (flags.blend == 1 || boundUV == sizeof(ModelVertex)))
         {
-          if (!cutout(diffuseTexture(*model, pass), (retail ? 128.f : 224.f) / 255.f)) continue;
-          auto const lookup = pass.uv_animations[0];
-          auto const anim = lookup < model->_texture_animation_lookups.size()
-              ? model->_texture_animation_lookups[lookup] : -1;
-          shader.uniform("uv_matrix", anim >= 0 && std::size_t(anim) < model->_texture_animations.size()
-              ? model->_texture_animations[anim].mat : glm::mat4(1.f));
+          f.glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(ModelVertex),
+                                  offset(offsetof(ModelVertex, texcoords) + uv));
+          boundUV = uv;
         }
-        else cutout(nullptr, 0.f);
-        f.glDrawElementsInstanced(GL_TRIANGLES, pass.index_count, GL_UNSIGNED_SHORT,
-                                  offset(std::size_t(pass.index_start) * sizeof(std::uint16_t)),
-                                  static_cast<GLsizei>(placements.size()));
+        if (flags.blend == 0)
+        {
+          opaque();
+          run.append(pass.index_start, pass.index_count, draw);
+          continue;
+        }
+        if (!cutout(diffuseTexture(*model, pass), (retail ? 128.f : 224.f) / 255.f)) continue;
+        auto const lookup = pass.uv_animations[0];
+        auto const anim = lookup < model->_texture_animation_lookups.size()
+            ? model->_texture_animation_lookups[lookup] : -1;
+        shader.uniform("uv_matrix", anim >= 0 && std::size_t(anim) < model->_texture_animations.size()
+            ? model->_texture_animations[anim].mat : glm::mat4(1.f));
+        draw(pass.index_start, pass.index_count);
       }
+      run.flush(draw);
     }
   }
 }

@@ -15,6 +15,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 #include <QOpenGLContext>
 #include <QScopeGuard>
@@ -39,6 +40,36 @@ namespace Noggit::Rendering
     // noggit model space -> client model space, undoes Model.cpp's
     // fixCoordSystem (x, y, z) -> (x, z, -y) applied to the loaded vertices
     glm::mat3 const noggit_model_to_client{ { 1.f, 0.f, 0.f }, { 0.f, 0.f, 1.f }, { 0.f, -1.f, 0.f } };
+
+    // A terrain AABB alone would clip large plants at the edge of the view.
+    // Only scan mesh data on cold, off-screen chunks. Both rotation paths
+    // preserve length, so an origin-centred radius covers every orientation.
+    std::optional<DetailDoodadBounds> deferredBounds(ChunkDetailDoodads const& cache, math::frustum const& view)
+    {
+      DetailDoodadBounds bounds;
+      float scale = 0.f;
+      for (auto const& placement : cache.placements)
+      {
+        bounds.include(placement.pos);
+        scale = std::max(scale, std::abs(placement.scale));
+      }
+      if (bounds.visible(view)) return std::nullopt;
+
+      float radius2 = 0.f;
+      for (auto const& ref : cache.models)
+      {
+        auto const* model = ref.get();
+        // A later arrival can extend the bounds. Keep partial builds working.
+        if (!model->finishedLoading() || model->loading_failed()) return std::nullopt;
+        for (auto const& v : model->vertexData())
+          radius2 = std::max(radius2, glm::dot(v.position, v.position));
+      }
+      float const padding = std::sqrt(radius2) * scale * 1.001f;
+      bounds.low -= padding;
+      bounds.high += padding;
+      if (bounds.visible(view)) return std::nullopt;
+      return bounds;
+    }
   }
 
   void DetailDoodadRender::deleteBuffers(ChunkGL& gl_data)
@@ -284,13 +315,36 @@ namespace Noggit::Rendering
           auto const& model = cache->models[i];
           return model->finishedLoading() || model->loading_failed();
         });
-    if (rebuild) build(gl_data, cache);
+    if (rebuild)
+    {
+      if (gl_data.deferred_bounds && gl_data.revision == cache->revision)
+      {
+        if (!gl_data.deferred_bounds->visible(view)) return;
+      }
+      else if (!view.intersects(chunk->vmax, chunk->vmin))
+      {
+        gl_data.deferred_bounds = deferredBounds(*cache, view);
+        if (gl_data.deferred_bounds)
+        {
+          deleteBuffers(gl_data);
+          gl_data.revision = cache->revision;
+          cache->stats.pending = cache->stats.rejected = cache->stats.batched = 0;
+          return;
+        }
+      }
+      gl_data.deferred_bounds.reset();
+      build(gl_data, cache);
+    }
 
     if (gl_data.batches.empty())
     {
       return;
     }
 
+    auto const first = std::find_if(gl_data.batches.begin(), gl_data.batches.end(),
+                                    [&](Batch const& b) { return b.bounds.visible(view); });
+    // A new VAO needs its attributes configured even if no batch is visible yet.
+    if (!rebuild && first == gl_data.batches.end()) return;
     OpenGL::Scoped::vao_binder const _ (gl_data.vao);
 
     // All chunks use one program. Attribute pointers and the element buffer
@@ -311,9 +365,10 @@ namespace Noggit::Rendering
     auto const restoreMaterial = qScopeGuard([&] {
       if (blended) shader.uniform("detail_blend", 0);
     });
-    for (auto const& batch : gl_data.batches)
+    for (auto it = first; it != gl_data.batches.end(); ++it)
     {
-      if (!batch.bounds.visible(view)) continue;
+      auto const& batch = *it;
+      if (it != first && !batch.bounds.visible(view)) continue;
       auto const& texture = batch.model->textureRefs()[batch.texture_id];
       if (!texture->is_uploaded())
       {

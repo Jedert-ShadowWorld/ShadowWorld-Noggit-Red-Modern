@@ -7,6 +7,7 @@
 
 #include <opengl/scoped.hpp>
 
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -53,6 +54,7 @@ namespace Noggit::Rendering
       unsigned int ibo = 0;
       std::vector<Batch> batches;
       std::vector<std::size_t> pending_models;
+      std::optional<DetailDoodadBounds> deferred_bounds;
       int last_frame = 0;
     };
 

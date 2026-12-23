@@ -26,7 +26,7 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QPushButton>
-#include <QShortcut>
+#include <QSettings>
 #include <QSpinBox>
 #include <QTimer>
 #include <QSignalBlocker>
@@ -73,6 +73,7 @@ namespace Noggit
     _guides = new QCheckBox(QObject::tr("Guides"), &panel);
     _guides->setObjectName("roadGuides");
     _guides->setChecked(true);
+    _guides->setToolTip(QObject::tr("Hide the line over painted terrain. Hover to reveal a node. Dragging shows the line."));
     display->addWidget(_live);
     display->addWidget(_guides);
     layout->addLayout(display);
@@ -103,7 +104,14 @@ namespace Noggit
     help->setToolTip(QObject::tr("Ctrl+click projects an object onto terrain."));
     fields->addRow(help);
     _lineInfo = note({});
+    _lineInfo->setToolTip(QObject::tr("Ctrl+Z undoes a node edit. Ctrl+Shift+Z redoes it. Delete removes a node. Enter applies."));
     fields->addRow(_lineInfo);
+    _cancelBranch = new QPushButton(QObject::tr("Cancel branch (Esc)"), &panel);
+    _cancelBranch->setObjectName("roadCancelBranch");
+    fields->addRow(_cancelBranch);
+    QObject::connect(_cancelBranch, &QPushButton::clicked, &panel, [this] {
+      if (unfinished()) removeSelected();
+    });
 
     _width = roadNumber(&panel, .25, 160, 6);
     _left = roadNumber(&panel, 0, 80, 1.5);
@@ -310,25 +318,58 @@ namespace Noggit
       changed();
       updateSelection();
     };
+    // Retain brush preferences only. Materials and drafts belong to this map.
+    QSettings prefs;
+    prefs.beginGroup("road");
+    auto number = [&](QDoubleSpinBox* field, QString const& name) {
+      QSignalBlocker const guard(field);
+      field->setValue(prefs.value(name, field->value()).toDouble());
+      QObject::connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged), &panel,
+                       [name](double value) { QSettings().setValue("road/" + name, value); });
+    };
+    number(_width, "width");
+    number(_left, "left");
+    number(_right, "right");
+    number(_opacity, "opacity");
+    number(_tolerance, "tolerance");
+    number(_round, "rounding");
+    number(_spray, "spray");
+    number(_spread, "spread");
+    number(_patch, "patch");
+    _seed->setValue(prefs.value("seed", _seed->value()).toInt());
+    _live->setChecked(prefs.value("preview", true).toBool());
+    _guides->setChecked(prefs.value("guides", true).toBool());
+    _inputMode->setCurrentIndex(std::clamp(prefs.value("input", 0).toInt(), 0, 1));
+    style->setCurrentIndex(std::clamp(prefs.value("style", 0).toInt(), 0, 3));
+    QObject::connect(_seed, qOverload<int>(&QSpinBox::valueChanged), &panel,
+                     [](int value) { QSettings().setValue("road/seed", value); });
+    QObject::connect(_inputMode, qOverload<int>(&QComboBox::currentIndexChanged), &panel,
+                     [](int value) { QSettings().setValue("road/input", value); });
+    QObject::connect(style, qOverload<int>(&QComboBox::currentIndexChanged), &panel, [this](int value) {
+      QSettings saved;
+      saved.setValue("road/style", value);
+      saved.setValue("road/spray", _spray->value());
+      saved.setValue("road/spread", _spread->value());
+      saved.setValue("road/patch", _patch->value());
+    });
+    QObject::connect(_live, &QCheckBox::toggled, &panel,
+                     [](bool value) { QSettings().setValue("road/preview", value); });
+    QObject::connect(_guides, &QCheckBox::toggled, &panel,
+                     [](bool value) { QSettings().setValue("road/guides", value); });
     QObject::connect(_operation, qOverload<int>(&QComboBox::currentIndexChanged), &panel, operationChanged);
     operationChanged(Paint);
-    _applyKey = new QShortcut(QKeySequence(Qt::Key_Return), &view);
-    _cancelKey = new QShortcut(QKeySequence(Qt::Key_Escape), &view);
-    for (auto* key : {_applyKey, _cancelKey})
-    {
-      key->setContext(Qt::WidgetShortcut);
-      key->setEnabled(false);
-    }
-    QObject::connect(_applyKey, &QShortcut::activated, &panel, [this] { this->apply(false); });
-    QObject::connect(_cancelKey, &QShortcut::activated, &panel, [this] { clear(); });
     QObject::connect(preview, &QPushButton::clicked, &panel, [this] { this->apply(true); });
     QObject::connect(apply, &QPushButton::clicked, &panel, [this] { this->apply(false); });
     QObject::connect(clearButton, &QPushButton::clicked, &panel, [this] { clear(); });
     QObject::connect(_refresh, &QTimer::timeout, &panel, [this] { this->apply(true); });
     QObject::connect(_live, &QCheckBox::toggled, &panel, [this] { changed(); });
-    QObject::connect(_guides, &QCheckBox::toggled, &panel, [this] { _view.update(); });
+    QObject::connect(_guides, &QCheckBox::toggled, &panel, [this] {
+      _hover.reset();
+      _view.update();
+    });
     QObject::connect(_loop, &QCheckBox::toggled, &panel, [this](bool on) {
       if (!_selected) return;
+      checkpoint(snapshot());
       _stroke.branches[_selected->branch].closed = on;
       updateSelection();
       changed();
@@ -338,7 +379,11 @@ namespace Noggit
       changed();
     });
     QObject::connect(NOGGIT_ACTION_MGR, &ActionManager::currentActionChanged, &panel, [this](unsigned) {
-      if (!_draft.chunks.empty()) changed();
+      if (!_draft.chunks.empty())
+      {
+        _draft.clear(_view);
+        changed();
+      }
     });
     for (auto* spin : {_width, _left, _right, _opacity})
       QObject::connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), &panel, [this] { changed(); });
@@ -353,14 +398,15 @@ namespace Noggit
     _active = active;
     if (active && !_surface.texture)
       refreshMaterial(false);
-    _applyKey->setEnabled(enabled());
-    _cancelKey->setEnabled(enabled());
+    if (_gesture) restore(std::move(*_gesture));
+    _hover.reset();
     _dragging = _freehand = false;
     changed();
   }
 
   void RoadEditor::changed()
   {
+    _hover.reset();
     _previewDirty = true;
     _status->clear();
     bool const hasLine = std::any_of(_stroke.branches.begin(), _stroke.branches.end(),
@@ -392,8 +438,91 @@ namespace Noggit
     return {line.vertices};
   }
 
+  RoadEditor::Snapshot RoadEditor::snapshot() const
+  {
+    return {_stroke.branches, _selected};
+  }
+
+  void RoadEditor::checkpoint(Snapshot before)
+  {
+    if (_undo.size() >= 64) _undo.erase(_undo.begin());
+    _undo.push_back(std::move(before));
+    _redo.clear();
+  }
+
+  void RoadEditor::restore(Snapshot state)
+  {
+    _gesture.reset();
+    _dragging = _freehand = false;
+    _stroke.branches = std::move(state.branches);
+    _selected = state.selected;
+    changed();
+    updateSelection();
+  }
+
+  bool RoadEditor::unfinished() const
+  {
+    return _selected && _stroke.branches.size() > 1
+        && _stroke.branches[_selected->branch].vertices.size() == 1;
+  }
+
+  bool RoadEditor::hasDraft() const
+  {
+    return !_stroke.branches.empty() || !_redo.empty() || !_undo.empty();
+  }
+
+  bool RoadEditor::draftKey(int key, Qt::KeyboardModifiers mods)
+  {
+    if (!_active) return false;
+    mods.setFlag(Qt::KeypadModifier, false);
+    if (key == Qt::Key_Z && (mods == Qt::ControlModifier || mods == (Qt::ControlModifier | Qt::ShiftModifier)))
+    {
+      if (!hasDraft()) return false;
+      if (_gesture)
+      {
+        restore(std::move(*_gesture));
+        return true;
+      }
+      bool const redo = mods.testFlag(Qt::ShiftModifier);
+      auto& source = redo ? _redo : _undo;
+      auto& target = redo ? _undo : _redo;
+      if (!source.empty())
+      {
+        target.push_back(snapshot());
+        restore(std::move(source.back()));
+        source.pop_back();
+      }
+      else
+        _status->setText(QObject::tr("No more node edits. Clear the draft to use map history."));
+      return true;
+    }
+    if (mods != Qt::NoModifier) return false;
+    if (key == Qt::Key_Escape)
+    {
+      if (_gesture) restore(std::move(*_gesture));
+      else if (_pickObjects->isChecked()) _pickObjects->setChecked(false);
+      else if (unfinished()) removeSelected();
+      else clear();
+      return true;
+    }
+    if (key == Qt::Key_Delete)
+    {
+      if (!_gesture && _selected) removeSelected();
+      return true;
+    }
+    if (key == Qt::Key_Return || key == Qt::Key_Enter)
+    {
+      if (!_gesture) apply(false);
+      return true;
+    }
+    return false;
+  }
+
   void RoadEditor::clear()
   {
+    _undo.clear();
+    _redo.clear();
+    _gesture.reset();
     _stroke.branches.clear();
     _selected.reset();
     _dragging = _freehand = false;
@@ -509,8 +638,16 @@ namespace Noggit
         }
       return;
     }
+    if (unfinished() && (params.mod_shift_down || params.mod_alt_down || nearestNode(params.mouse_position)))
+    {
+      _status->setText(QObject::tr("Click terrain to extend the branch or press Esc to cancel it."));
+      return;
+    }
+    auto before = snapshot();
     if (params.mod_shift_down || params.mod_alt_down)
     {
+      if (params.mod_shift_down && _selected && _stroke.branches[_selected->branch].vertices.size() < 2)
+        return;
       auto anchor = insertNode(params.mouse_position);
       if (!anchor)
         return;
@@ -521,10 +658,14 @@ namespace Noggit
       }
       else
         _selected = anchor;
+      if (params.mod_shift_down || before.branches[anchor->branch].vertices.size()
+                              != _stroke.branches[anchor->branch].vertices.size())
+        checkpoint(std::move(before));
     }
     else if (auto node = nearestNode(params.mouse_position))
     {
       _selected = node;
+      _gesture = std::move(before);
       _dragging = true;
     }
     else if (auto position = terrainPoint(params.mouse_position))
@@ -551,6 +692,8 @@ namespace Noggit
       vertices.push_back({*position});
       _selected->point = vertices.size() - 1;
       _freehand = _inputMode->currentIndex() == 1;
+      if (_freehand) _gesture = std::move(before);
+      else checkpoint(std::move(before));
     }
     changed();
     updateSelection();
@@ -558,6 +701,11 @@ namespace Noggit
 
   void RoadEditor::move(MouseMoveParameters const& params)
   {
+    if (!_guides->isChecked() && !_draft.chunks.empty() && !params.left_mouse)
+    {
+      _hover = nearestNode(params.mouse_position);
+      _view.update();
+    }
     if (!params.left_mouse || !_selected || (!_dragging && !_freehand))
       return;
     auto position = terrainPoint(params.mouse_position);
@@ -584,7 +732,8 @@ namespace Noggit
   {
     if (params.button != Qt::LeftButton)
       return;
-    if (_freehand && _selected)
+    if (!_gesture || !_selected) return;
+    if (_freehand)
     {
       auto& points = _stroke.branches[_selected->branch].vertices;
       Road::Branch freehand;
@@ -594,6 +743,11 @@ namespace Noggit
       points.insert(points.end(), freehand.vertices.begin(), freehand.vertices.end());
       _selected->point = points.size() - 1;
     }
+    auto const node = *_selected;
+    if (_freehand || _gesture->branches[node.branch].vertices[node.point].position
+                  != _stroke.branches[node.branch].vertices[node.point].position)
+      checkpoint(std::move(*_gesture));
+    _gesture.reset();
     _dragging = _freehand = false;
     changed();
     updateSelection();
@@ -602,6 +756,7 @@ namespace Noggit
   void RoadEditor::updateSelection()
   {
     _lineInfo->setText(QObject::tr("Start with two points on terrain."));
+    _cancelBranch->setVisible(unfinished());
     QSignalBlocker const block(_nodeWidth);
     QSignalBlocker const blockLoop(_loop);
     _loop->setChecked(false);
@@ -640,6 +795,7 @@ namespace Noggit
   {
     if (!_selected)
       return;
+    checkpoint(snapshot());
     _stroke.branches[_selected->branch].vertices[_selected->point].width = width <= 0.f ? 0.f : std::max(.25f, width);
     changed();
   }
@@ -666,6 +822,7 @@ namespace Noggit
     float const total = along + roadDistance(point, b);
     if (total < .01f || roadDistance(a, b) < .01f)
       return;
+    checkpoint(snapshot());
     point = _view.getWorld()->get_ground_height(glm::mix(a, b, along / total));
     changed();
     updateSelection();
@@ -686,6 +843,7 @@ namespace Noggit
       _status->setText(QObject::tr("This node joins two branches."));
       return;
     }
+    checkpoint(snapshot());
     auto& reach = branch.vertices[_selected->point].rounding;
     reach = (reach < 0.f ? _round->value() : reach) > 0 ? 0.f
           : _round->value() > 0 ? -1.f : float(_width->value());
@@ -707,6 +865,7 @@ namespace Noggit
             _status->setText(QObject::tr("This node joins two branches."));
             return;
           }
+    checkpoint(snapshot());
     points.erase(points.begin() + _selected->point);
     if (points.empty())
     {
@@ -800,7 +959,11 @@ namespace Noggit
     }
     _refresh->stop();
     _previewDirty = true;
-    if (!preview) _draft.clear(_view);
+    if (!preview && unfinished())
+    {
+      _status->setText(QObject::tr("Finish the branch or cancel it with Esc before applying."));
+      return;
+    }
     auto stroke = _stroke;
     stroke.width = static_cast<float>(_width->value());
     stroke.leftShoulder = static_cast<float>(_left->value());
@@ -843,7 +1006,14 @@ namespace Noggit
     stroke.shoulderSettings = _shoulder.settings;
     auto result = Road::edit(_view, stroke, surface && !stroke.grade ? &*surface : nullptr,
                              _shoulder.texture ? &*_shoulder.texture : nullptr, !preview,
-                             preview && !stroke.grade ? &_draft : nullptr);
+                             !stroke.grade ? &_draft : nullptr);
+    if (result.pending && !stroke.grade)
+    {
+      _status->setText(preview ? QObject::tr("Loading road materials…")
+                               : QObject::tr("Loading road materials. Click Apply again when ready."));
+      if (_live->isChecked()) _refresh->start(100);
+      return;
+    }
     _view.update();
     if (!result.ok)
     {
@@ -1071,14 +1241,19 @@ namespace Noggit
     auto const mvp = _view.viewProjection();
     for (auto const& [line, color] : _objectPreview)
       _line.draw(mvp, line, color, false);
-    if (!_guides->isChecked()) return;
-    if (_previewDirty)
-      rebuildPreview();
-    for (auto const& [line, color] : _previewLines)
-      _line.draw(mvp, line, color, false);
+    bool const show = _guides->isChecked() || _dragging || _freehand || unfinished()
+                   || _draft.chunks.empty();
+    if (!show && !_hover) return;
+    if (show)
+    {
+      if (_previewDirty) rebuildPreview();
+      for (auto const& [line, color] : _previewLines)
+        _line.draw(mvp, line, color, false);
+    }
     for (std::size_t i = 0; i < _stroke.branches.size(); ++i)
       for (std::size_t j = 0; j < _stroke.branches[i].vertices.size(); ++j)
       {
+        if (!show && (_hover->branch != i || _hover->point != j)) continue;
         auto const p = _stroke.branches[i].vertices[j].position + glm::vec3(0.f, .24f, 0.f);
         auto const selected = _selected && i == _selected->branch && j == _selected->point;
         float const s = selected ? 1.1f : .65f;

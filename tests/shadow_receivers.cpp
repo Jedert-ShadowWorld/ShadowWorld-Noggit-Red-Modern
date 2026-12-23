@@ -129,8 +129,8 @@ int main(int argc, char** argv)
               << " expected red " << red << " got " << pixel[0] << ',' << pixel[1] << ',' << pixel[2] << '\n';
     return false;
   };
-  bool const ok = check(false, 0.f, 0.f, 0.8f) && check(true, 0.f, 0.f, 0.12f)
-               && check(true, 0.f, -0.75f, 0.8f) && check(true, 0.95f, 0.f, 0.46f)
+  bool const ok = check(false, 0.f, 0.f, 0.8f) && check(true, 0.f, 0.f, 0.8f * std::sqrt(0.15f))
+               && check(true, 0.f, -0.75f, 0.8f) && check(true, 0.95f, 0.f, 0.8f * std::sqrt(0.575f))
                && check(true, 1.1f, 0.f, 0.8f) && check(true, 0.f, 0.f, 1.f, true);
   g->glDeleteBuffers(1, &ubo);
   g->glDeleteTextures(1, &depth);

@@ -24,6 +24,13 @@ namespace Noggit::Ui
   VolumeSelect::VolumeSelect(MapView& view, QWidget* parent)
     : QWidget(parent), _view(view)
   {
+    _delay.setSingleShot(true);
+    _delay.setInterval(90);
+    connect(&_delay, &QTimer::timeout, this, [this] { recount(); });
+    connect(NOGGIT_ACTION_MGR, &ActionManager::currentActionChanged, this, [this](unsigned) {
+      _origins.reset();
+      if (isVisible() && _center && !_pick->isChecked()) preview();
+    });
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
@@ -68,7 +75,7 @@ namespace Noggit::Ui
     {
       auto* box = new QDoubleSpinBox(this);
       box->setObjectName(id);
-      box->setRange(minimum, 256.);
+      box->setRange(minimum, VolumeOrigins::maxRadius);
       box->setSingleStep(.5);
       box->setValue(value);
       box->setKeyboardTracking(false);
@@ -157,6 +164,7 @@ namespace Noggit::Ui
   {
     QWidget::showEvent(event);
     updateSelection();
+    preview();
   }
 
   void VolumeSelect::cancelPick()
@@ -187,6 +195,7 @@ namespace Noggit::Ui
     if (!hits.empty() && std::isfinite(hits.front().first) && hits.front().first >= 0.f)
     {
       // Take the point on the visible floor, even if it is inside a WMO.
+      _origins.reset();
       _center = _view.intersect_ray(mouse->pos()).position(hits.front().first);
       _pick->setChecked(false);
     }
@@ -197,6 +206,7 @@ namespace Noggit::Ui
 
   void VolumeSelect::reset()
   {
+    _origins.reset();
     _center.reset();
     if (_pick->isChecked()) _pick->setChecked(false);
     else preview();
@@ -204,12 +214,15 @@ namespace Noggit::Ui
 
   void VolumeSelect::hideEvent(QHideEvent* event)
   {
-    reset();
+    cancelPick();
+    _delay.stop();
+    _origins.reset();
     QWidget::hideEvent(event);
   }
 
   void VolumeSelect::preview()
   {
+    _delay.stop();
     _matches.clear();
     _outline.clear();
     _replace->setEnabled(false);
@@ -223,24 +236,40 @@ namespace Noggit::Ui
       return;
     }
     buildOutline();
-    VolumeRegion const region{*_center, float(_radius->value()), float(_below->value()),
-                               float(_above->value()), _m2->isChecked(), _wmo->isChecked()};
-    if (!region.models && !region.buildings)
+    if (!_m2->isChecked() && !_wmo->isChecked())
     {
       _status->setText(tr("Enable M2 or WMO to find objects."));
       return;
     }
+    // Draw the new outline immediately. A click before the timer fires
+    // performs a fresh search synchronously, never using the old results.
+    _status->setText(tr("Counting objects…"));
+    _replace->setEnabled(true);
+    _add->setEnabled(true);
+    _delay.start();
+  }
+
+  void VolumeSelect::recount(bool force)
+  {
+    _delay.stop();
+    if (!_center || _pick->isChecked()) return;
+    VolumeRegion const region{*_center, float(_radius->value()), float(_below->value()),
+                               float(_above->value()), _m2->isChecked(), _wmo->isChecked()};
     auto& world = *_view.getWorld();
-    for (auto* object : world.getObjectsInRange(region.center, region.radius, true, region.buildings, region.models))
+    if (force || !_origins || _age.hasExpired(1000))
     {
-      if (!region.contains(object->pos, object->which() == eWMO)) continue;
-      // A large WMO may be referenced by an adjacent tile while its own
-      // tile is still loading. Do not select it through that reference.
-      if (object->pos.x < 0.f || object->pos.z < 0.f) continue;
-      TileIndex const tile(object->pos);
-      if (tile.is_valid() && world.mapIndex.tileLoaded(tile)) _matches.push_back(object->uid);
+      _origins.emplace(*_center);
+      auto& storage = world.getModelInstanceStorage();
+      auto collect = [this](SceneObject const& object) {
+        _origins->add(object.pos, object.uid, object.which() == eWMO);
+      };
+      storage.for_each_m2_instance(collect);
+      storage.for_each_wmo_instance(collect);
+      _age.start();
     }
-    VolumeRegion::normalize(_matches);
+    _matches = _origins->matches(region, [&](int x, int z) {
+      return world.mapIndex.tileLoaded(TileIndex(x, z));
+    });
     auto count = _matches.size() == 1 ? tr("1 object found") : tr("%1 objects found").arg(_matches.size());
     _status->setText(count + tr("\nHeight %1 to %2 yd")
         .arg(region.center.y - region.below, 0, 'f', 2).arg(region.center.y + region.above, 0, 'f', 2));
@@ -250,14 +279,16 @@ namespace Noggit::Ui
 
   void VolumeSelect::apply(bool append)
   {
-    if (NOGGIT_CUR_ACTION || _matches.empty()) return;
+    if (NOGGIT_CUR_ACTION || !_center || _pick->isChecked()) return;
+    bool const pending = _delay.isActive();
     auto const expected = _matches;
-    preview();
-    if (_matches != expected)
+    recount(true);
+    if (!pending && _matches != expected)
     {
       _status->setText(tr("Area changed. %1 matches. Review and retry.").arg(_matches.size()));
       return;
     }
+    if (_matches.empty()) return;
     auto& world = *_view.getWorld();
     std::vector<selection_type> selection;
     for (auto uid : _matches)
@@ -265,6 +296,7 @@ namespace Noggit::Ui
       auto entry = world.get_model(uid);
       if (!entry)
       {
+        _origins.reset();
         preview();
         return;
       }
@@ -307,7 +339,7 @@ namespace Noggit::Ui
 
   void VolumeSelect::unload()
   {
-    cancelPick();
+    reset();
     _line.unload();
   }
 }

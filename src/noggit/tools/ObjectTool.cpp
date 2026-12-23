@@ -207,10 +207,7 @@ namespace Noggit
                 QSignalBlocker blocker{ _object_palette_dock };
                 hidePopups();
             }
-            if (!scatterActive())
-            {
-                _scatter->cancel();
-            }
+            _scatter->setActive(scatterActive() && mv->get_editing_mode() == editing_mode::object);
             if (mv->get_editing_mode() == editing_mode::object)
                 onSelected();
             mv->update();
@@ -658,8 +655,16 @@ namespace Noggit
                 });
     }
 
+    bool ObjectTool::draftKey(int key, Qt::KeyboardModifiers mods)
+    {
+        if (pathActive()) return _path->draftKey(key, mods);
+        if (scatterActive()) return _scatter->draftKey(key, mods);
+        return false;
+    }
+
     void ObjectTool::onSelected()
     {
+        _scatter->setActive(scatterActive());
         if (placementActive())
         {
             mapView()->disableGizmoBar();
@@ -673,7 +678,7 @@ namespace Noggit
 
     void ObjectTool::onDeselected()
     {
-      _scatter->cancel();
+      _scatter->setActive(false);
       _path->stopDrag();
       _volume->cancelPick();
       _hints->hide();
@@ -963,7 +968,7 @@ namespace Noggit
         if (pathActive())
         {
             if (params.button == Qt::LeftButton && !params.mod_space_down && !NOGGIT_CUR_ACTION)
-                _path->press(params.mouse_position, params.mod_ctrl_down);
+                _path->press(params.mouse_position, params.mod_ctrl_down, params.mod_alt_down);
             return;
         }
         if (params.button == Qt::MouseButton::LeftButton && !params.mod_ctrl_down)

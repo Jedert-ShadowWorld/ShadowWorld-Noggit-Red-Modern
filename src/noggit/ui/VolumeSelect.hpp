@@ -2,6 +2,9 @@
 #pragma once
 
 #include <noggit/rendering/Primitives.hpp>
+#include "VolumeRegion.hpp"
+#include <QElapsedTimer>
+#include <QTimer>
 #include <QWidget>
 #include <cstdint>
 #include <optional>
@@ -32,6 +35,7 @@ namespace Noggit::Ui
     void reset();
     void updateSelection();
     void preview();
+    void recount(bool force = false);
     void apply(bool append);
     void buildOutline();
 
@@ -47,6 +51,9 @@ namespace Noggit::Ui
     QDoubleSpinBox* _above;
     QCheckBox* _m2;
     QCheckBox* _wmo;
+    QTimer _delay;
+    QElapsedTimer _age;
+    std::optional<VolumeOrigins> _origins;
     bool _pressed = false;
     std::optional<glm::vec3> _center;
     std::vector<std::uint32_t> _matches;

@@ -4,6 +4,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
+#include <cstddef>
+#include <limits>
 #include <memory>
 
 class World;
@@ -13,6 +15,40 @@ namespace OpenGL { struct program; namespace Scoped { struct use_program; } }
 
 namespace Noggit::Rendering
 {
+  // Only for depth-only GL_TRIANGLES with the same mesh, placement and pose.
+  // Opaque passes ignore UVs. Flush before changing state or drawing a cutout.
+  struct OpaqueShadowRun
+  {
+    std::size_t first = 0, count = 0;
+
+    template<class Draw>
+    void flush(Draw const& draw)
+    {
+      if (count) draw(first, static_cast<int>(count));
+      count = 0;
+    }
+
+    template<class Draw>
+    void append(std::size_t start, std::size_t length, Draw const& draw)
+    {
+      // Ignore incomplete trailing triangles exactly as individual draws do.
+      length -= length % 3;
+      if (!length) return;
+      if (count && start >= first && start <= first + count && (start - first) % 3 == 0)
+      {
+        auto const end = start - first + length;
+        if (end <= (std::numeric_limits<int>::max)())
+        {
+          if (end > count) count = end;
+          return;
+        }
+      }
+      flush(draw);
+      first = start;
+      count = length;
+    }
+  };
+
   namespace ShadowProjection
   {
     inline constexpr int resolution = 3072;

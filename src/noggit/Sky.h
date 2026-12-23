@@ -430,21 +430,19 @@ public:
 
 private:
   bool _uploaded = false;
-  bool _need_color_buffer_update = true;
+  bool _need_band_update = true;
   bool _need_vao_update = true;
 
   int _indices_count;
 
   void upload();
-  void update_color_buffer();
   void update_vao(OpenGL::Scoped::use_program& shader);
 
   OpenGL::Scoped::deferred_upload_vertex_arrays<1> _vertex_array;
   GLuint const& _vao = _vertex_array[0];
-  OpenGL::Scoped::deferred_upload_buffers<3> _buffers;
+  OpenGL::Scoped::deferred_upload_buffers<2> _buffers;
   GLuint const& _vertices_vbo = _buffers[0];
-  GLuint const& _colors_vbo = _buffers[1];
-  GLuint const& _indices_vbo = _buffers[2];
+  GLuint const& _indices_vbo = _buffers[1];
 
   std::unique_ptr<OpenGL::program> _program;
 

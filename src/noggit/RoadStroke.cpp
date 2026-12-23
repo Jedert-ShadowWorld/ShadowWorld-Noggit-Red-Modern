@@ -29,6 +29,7 @@ namespace Noggit::Road
       MapChunk* chunk;
       std::vector<std::pair<int, Coverage>> texels;
       std::vector<std::pair<int, float>> vertices;
+      bool reused = false;
     };
 
     bool valid(float value, float low, float high)
@@ -80,8 +81,9 @@ namespace Noggit::Road
   {
     if (chunks.empty()) return;
     if (auto* world = view.getWorld())
-      for (auto [x,z] : chunks)
+      for (auto const& entry : chunks)
       {
+        auto const [x,z] = entry.first;
         auto* tile = world->mapIndex.getTile(TileIndex(x/16,z/16));
         if (tile && tile->finishedLoading() && !tile->loading_failed())
           if (auto* chunk = tile->getChunk(x%16,z%16))
@@ -99,8 +101,8 @@ namespace Noggit::Road
   Result edit(MapView& view, Stroke const& stroke, scoped_blp_texture_reference const* surface,
               scoped_blp_texture_reference const* shoulder, bool apply, Preview* preview)
   {
-    if (preview) preview->clear(view);
-    auto fail = [](std::string error) {
+    auto fail = [&](std::string error) {
+      if (!apply && preview) preview->clear(view);
       Result result;
       result.error = std::move(error);
       return result;
@@ -173,16 +175,21 @@ namespace Noggit::Road
     std::set<TileIndex> touched, conflicts;
     bool const separateShoulder = surface && shoulder && *surface != *shoulder
                                   && (stroke.leftShoulder > 0.f || stroke.rightShoulder > 0.f);
-    auto materialReady = [apply,preview](scoped_blp_texture_reference const* material) {
-      if (!material)
-        return true;
-      if (apply || preview)
-        material->get()->wait_until_loaded();
-      return !material->get()->loading_failed();
-    };
-    if (!materialReady(surface) || (separateShoulder && !materialReady(shoulder)))
-      return fail("A road material could not be loaded.");
-    std::map<TileIndex, std::map<std::uint32_t, texture_heightmapping_data>> tileSettings;
+    for (auto* material : {surface, separateShoulder ? shoulder : nullptr})
+    {
+      if (!material) continue;
+      if (apply && !preview) material->get()->wait_until_loaded();
+      if (material->get()->loading_failed())
+        return fail("A road material could not be loaded.");
+      if (preview && !material->get()->finishedLoading())
+      {
+        result.pending = true;
+        result.error = "Loading road textures. Please wait.";
+        return result;
+      }
+    }
+    Preview next;
+    std::map<TileIndex, TextureSet::MaterialSettings> tileSettings;
     for (auto const& [coordinate, segments] : candidates)
     {
       auto const [cx, cz] = coordinate;
@@ -199,7 +206,44 @@ namespace Noggit::Road
       if (surface)
       {
         auto const holes = chunk->getHighResHoleMask();
-        for (int z = 0; z < 64; ++z)
+        auto& textures = *chunk->texture_set;
+        int const surfaceLayer = textures.texture_id(*surface);
+        int const shoulderLayer = separateShoulder ? textures.texture_id(*shoulder) : 0;
+        auto settings = [&]() -> TextureSet::MaterialSettings const& {
+          auto [it, inserted] = tileSettings.try_emplace(index);
+          if (inserted) it->second = tile->textureMaterialSettings();
+          return it->second;
+        };
+        if (preview && !apply)
+        {
+          auto materialKey = [&](scoped_blp_texture_reference const& texture, int layer,
+                                 std::optional<texture_heightmapping_data> parameters) {
+            auto const& key = texture->file_key();
+            if (layer >= 0)
+              parameters = textures.effectiveHeightMappingData(layer);
+            else if (key.hasFileDataID())
+            {
+              auto const& table = settings();
+              if (auto it = table.find(key.fileDataID()); it != table.end())
+                parameters = it->second;
+              else if (!parameters && key.hasFilepath())
+                parameters = tile->GetTextureHeightMappingData(key.filepath());
+            }
+            Preview::Material identity{key.stringRepr(), {}};
+            if (parameters)
+              identity.settings = std::make_tuple(parameters->uvScale, parameters->heightScale, parameters->heightOffset);
+            return identity;
+          };
+          Preview::Chunk state{
+            {stroke.leftShoulder, stroke.rightShoulder, stroke.opacity, spray, holes, chunk->detailDoodadStamp(), segments},
+            materialKey(*surface, surfaceLayer, stroke.surfaceSettings),
+            separateShoulder ? materialKey(*shoulder, shoulderLayer, stroke.shoulderSettings) : Preview::Material{}
+          };
+          auto const old = preview->chunks.find(coordinate);
+          item.reused = old != preview->chunks.end() && textures.renderLayers() != &textures && old->second == state;
+          next.chunks.emplace(coordinate, std::move(state));
+        }
+        for (int z = 0; !item.reused && z < 64; ++z)
           for (int x = 0; x < 64; ++x)
           {
             if ((holes >> ((z / 8) * 8 + x / 8)) & 1)
@@ -209,11 +253,8 @@ namespace Noggit::Road
             if (mask.footprint > 0.f)
               item.texels.emplace_back(z * 64 + x, mask);
           }
-        if (!item.texels.empty())
+        if (item.reused || !item.texels.empty())
         {
-          auto& textures = *chunk->texture_set;
-          int const surfaceLayer = textures.texture_id(*surface);
-          int const shoulderLayer = separateShoulder ? textures.texture_id(*shoulder) : 0;
           auto const needed = static_cast<std::size_t>(surfaceLayer < 0) + (shoulderLayer < 0);
           auto const limit = textures.paintLayerLimit();
           if ((needed && textures.num() + needed > limit) ||
@@ -229,18 +270,20 @@ namespace Noggit::Road
             auto const& key = texture->file_key();
             if (!key.hasFileDataID())
               return false;
-            auto it = tileSettings.find(index);
-            if (it == tileSettings.end())
-              it = tileSettings.emplace(index, tile->textureMaterialSettings()).first;
-            auto const material = it->second.find(key.fileDataID());
-            return material != it->second.end() && material->second.uvScale != setting->uvScale;
+            auto const& table = settings();
+            auto const material = table.find(key.fileDataID());
+            return material != table.end() && material->second.uvScale != setting->uvScale;
           };
           if (differs(*surface, surfaceLayer, stroke.surfaceSettings)
               || (separateShoulder && differs(*shoulder, shoulderLayer, stroke.shoulderSettings)))
             conflicts.insert(index);
           if (textures.num() + needed == 1 && !needed)
             item.texels.clear();
+          else if (needed)
+            settings(); // One snapshot per tile for all new layers in this edit.
         }
+        if (!item.reused && item.texels.empty())
+          next.chunks.erase(coordinate);
       }
       if (stroke.grade)
       {
@@ -260,7 +303,7 @@ namespace Noggit::Road
           item.vertices.emplace_back(i, next);
         }
       }
-      if (!item.texels.empty() || !item.vertices.empty())
+      if (item.reused || !item.texels.empty() || !item.vertices.empty())
       {
         touched.insert(index);
         edits.push_back(std::move(item));
@@ -272,6 +315,7 @@ namespace Noggit::Road
       result.scaleConflicts.push_back({static_cast<int>(index.x), static_cast<int>(index.z)});
     result.ok = true;
     result.changedChunks = edits.size();
+    if (preview && (apply || edits.empty())) preview->clear(view);
     if ((!apply && !preview) || edits.empty())
       return result;
 
@@ -279,12 +323,12 @@ namespace Noggit::Road
     OpenGL::context::scoped_setter const glContext(::gl, view.context());
     auto paint = [&](TextureSet& textures, ChunkEdit const& item) {
       int body = textures.texture_id(*surface);
-      if (body < 0) body = textures.addTexture(*surface, stroke.surfaceSettings);
+      if (body < 0) body = textures.addTexture(*surface, stroke.surfaceSettings, &tileSettings.at(item.tile));
       int edge = body;
       if (separateShoulder)
       {
         edge = textures.texture_id(*shoulder);
-        if (edge < 0) edge = textures.addTexture(*shoulder, stroke.shoulderSettings);
+        if (edge < 0) edge = textures.addTexture(*shoulder, stroke.shoulderSettings, &tileSettings.at(item.tile));
       }
       textures.create_temporary_alphamaps_if_needed();
       if (auto& alpha = textures.getTempAlphamaps())
@@ -302,15 +346,16 @@ namespace Noggit::Road
     {
       // No actions or temporary paint buffers on the real terrain. Discarding
       // the render copies queues an upload of the original layers.
-      preview->chunks.reserve(edits.size());
+      for (auto const& entry : next.chunks)
+        preview->chunks.erase(entry.first);
+      preview->clear(view); // Only old coordinates no longer under the road.
+      preview->chunks.swap(next.chunks);
       for (auto const& item : edits)
       {
         if (item.texels.empty()) continue;
         auto& current = *item.chunk->texture_set;
         auto draft = current.makePaintPreview();
         paint(*draft,item);
-        preview->chunks.push_back({int(item.tile.x)*16 + int(item.chunk->px),
-                                   int(item.tile.z)*16 + int(item.chunk->py)});
         current.setPaintPreview(std::move(draft));
       }
       return result;

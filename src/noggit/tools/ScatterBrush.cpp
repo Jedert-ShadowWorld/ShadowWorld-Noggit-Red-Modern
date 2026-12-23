@@ -31,6 +31,7 @@
 #include <QOpenGLContext>
 #include <QPushButton>
 #include <QTimer>
+#include <QSettings>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -162,11 +163,23 @@ namespace Noggit
       _seed->setValue(_seed->value() == _seed->maximum() ? 0 : _seed->value() + 1);
     });
 
-    _models = new QCheckBox(tr("Preview models"), this);
+    auto* display = new QHBoxLayout;
+    _models = new QCheckBox(tr("Preview"), this);
     _models->setObjectName("scatterModels");
     _models->setChecked(true);
-    _models->setToolTip(tr("Show translucent M2 geometry in palette colors. Turn off to show placement flags."));
-    layout->addWidget(_models);
+    _models->setToolTip(tr("Show translucent M2 geometry in palette colors. Turn off and keep Guides on to show flags instead."));
+    _guides = new QCheckBox(tr("Guides"), this);
+    _guides->setObjectName("scatterGuides");
+    _guides->setChecked(true);
+    _guides->setToolTip(tr("Show the brush edge and flags for models without a preview."));
+    display->addWidget(_models);
+    display->addWidget(_guides);
+    layout->addLayout(display);
+    connect(_guides, &QCheckBox::toggled, this, [this] {
+      _rings.clear();
+      if (_guides->isChecked() && _center) buildRing(_dragging ? 40 : 96);
+      _view.update();
+    });
     connect(_models, &QCheckBox::toggled, this, [this] { _view.update(); });
 
     auto* actions = new QHBoxLayout;
@@ -174,6 +187,8 @@ namespace Noggit
     _apply->setObjectName("scatterApply");
     _cancel = new QPushButton(tr("Cancel"), this);
     _cancel->setObjectName("scatterCancel");
+    _apply->setToolTip(tr("Place the checked objects (Enter). Undo the group with Ctrl+Z."));
+    _cancel->setToolTip(tr("Discard the zone and its position history. Keep the palette and settings."));
     actions->addWidget(_apply);
     actions->addWidget(_cancel);
     layout->addLayout(actions);
@@ -190,7 +205,35 @@ namespace Noggit
 
     _refresh = new QTimer(this);
     _refresh->setSingleShot(true);
-    connect(_refresh, &QTimer::timeout, this, &ScatterBrush::preview);
+    connect(_refresh, &QTimer::timeout, this, [this] {
+      preview();
+      rememberPosition();
+    });
+    // Never persist map positions, cached placements or model paths across projects.
+    auto* settings = _view.settings();
+    auto key = [](QWidget* field) { return QStringLiteral("map_view/scatter/") + field->objectName(); };
+    for (auto* field : {_radius, _spacing, _slope, _sink, _minScale, _maxScale})
+    {
+      auto name = key(field);
+      field->setValue(settings->value(name, field->value()).toDouble());
+      connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+              [settings, name](double value) { settings->setValue(name, value); });
+    }
+    for (auto* field : {_count, _seed})
+    {
+      auto name = key(field);
+      field->setKeyboardTracking(false);
+      field->setValue(settings->value(name, field->value()).toInt());
+      connect(field, qOverload<int>(&QSpinBox::valueChanged), this,
+              [settings, name](int value) { settings->setValue(name, value); });
+    }
+    for (auto* field : {_yaw, _models, _guides})
+    {
+      auto name = key(field);
+      field->setChecked(settings->value(name, field->isChecked()).toBool());
+      connect(field, &QCheckBox::toggled, this,
+              [settings, name](bool value) { settings->setValue(name, value); });
+    }
     for (auto* field : {_radius, _spacing, _slope, _sink, _minScale, _maxScale})
       connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ScatterBrush::invalidatePreview);
     for (auto* field : {_count, _seed})
@@ -271,12 +314,17 @@ namespace Noggit
     _apply->setEnabled(false);
     _apply->setText(tr("Apply"));
     if (!_palette->count())
+    {
       _center.reset();
+      _accepted.reset();
+      _undo.clear();
+      _redo.clear();
+    }
     _cancel->setEnabled(_center.has_value());
     if (_center)
     {
       _status->setText(tr("Updating preview…"));
-      _refresh->start(200);
+      if (_active) _refresh->start(150);
     }
     else
       _status->setText(_palette->count() ? tr("Click or drag on terrain to preview. Release to check placement, then Apply.")
@@ -288,7 +336,80 @@ namespace Noggit
   {
     _sampling = _sampleOnRelease = false;
     _center.reset();
+    _accepted.reset();
+    _dragStart.reset();
+    _undo.clear();
+    _redo.clear();
     invalidatePreview();
+  }
+
+  void ScatterBrush::setActive(bool active)
+  {
+    if (_active == active) return;
+    _active = active;
+    _sampling = false;
+    stopDrag();
+    // Discard the cached plan, not the zone. Objects or terrain may have
+    // changed while another tool was using the map.
+    invalidatePreview();
+  }
+
+  void ScatterBrush::rememberPosition()
+  {
+    if (_commit.isEmpty() || !_center || _accepted == _center) return;
+    if (_undo.size() >= 128) _undo.erase(_undo.begin());
+    _undo.push_back(_accepted);
+    _redo.clear();
+    _accepted = _center;
+  }
+
+  void ScatterBrush::restorePosition(std::optional<glm::vec3> position)
+  {
+    _center = position;
+    invalidatePreview();
+  }
+
+  bool ScatterBrush::draftKey(int key, Qt::KeyboardModifiers mods)
+  {
+    if (!_active) return false;
+    mods &= ~Qt::KeypadModifier;
+    if (key == Qt::Key_Z && (mods == Qt::ControlModifier || mods == (Qt::ControlModifier | Qt::ShiftModifier)))
+    {
+      if (_dragging) { stopDrag(); return true; }
+      bool const redo = mods.testFlag(Qt::ShiftModifier);
+      auto& from = redo ? _redo : _undo;
+      auto& to = redo ? _undo : _redo;
+      if (_center != _accepted)
+      {
+        restorePosition(_accepted);
+        return true;
+      }
+      if (from.empty()) return _center.has_value() || !_redo.empty();
+      to.push_back(_accepted);
+      _accepted = from.back();
+      from.pop_back();
+      restorePosition(_accepted);
+      return true;
+    }
+    if (mods != Qt::NoModifier) return false;
+    if (key == Qt::Key_Escape && (_sampling || _sampleOnRelease || _dragging))
+    {
+      _sampling = _sampleOnRelease = false;
+      if (_dragging) stopDrag();
+      else invalidatePreview();
+      return true;
+    }
+    if (key == Qt::Key_Escape || key == Qt::Key_Delete)
+    {
+      cancel();
+      return true;
+    }
+    if (key == Qt::Key_Return || key == Qt::Key_Enter)
+    {
+      if (_apply->isEnabled()) apply();
+      return true;
+    }
+    return false;
   }
 
   float ScatterBrush::cursorRadius() const
@@ -325,6 +446,7 @@ namespace Noggit
       return;
     }
     _refresh->stop();
+    _dragStart = _accepted;
     auto const hit = terrainPoint(screen);
     if (hit && _commit.isEmpty())
     {
@@ -332,6 +454,7 @@ namespace Noggit
       _center = *hit;
       preview();
       if (!_center) return;
+      if (!_commit.isEmpty() && !_dragStart) _dragStart = _center;
     }
     else if (hit)
       moveOverlay(*hit);
@@ -353,7 +476,7 @@ namespace Noggit
 
   void ScatterBrush::moveOverlay(glm::vec3 const& position)
   {
-    if (_center && *_center == position && !_rings.empty()) return;
+    if (_center && *_center == position && (!_rings.empty() || !_guides->isChecked())) return;
     _center = position;
     buildRing(40);
   }
@@ -373,8 +496,9 @@ namespace Noggit
     auto const hit = terrainPoint(screen);
     if (!hit)
     {
-      cancel();
-      _status->setText(tr("Click loaded terrain to preview."));
+      restorePosition(_dragStart);
+      _status->setText(_center ? tr("Outside terrain. Rechecking the last valid zone…")
+                              : tr("Click loaded terrain to preview."));
       return;
     }
     moveOverlay(*hit);
@@ -382,6 +506,7 @@ namespace Noggit
     {
       _apply->setEnabled(true);
       _status->setText(_readyMessage);
+      rememberPosition();
     }
     else
     {
@@ -395,7 +520,7 @@ namespace Noggit
   void ScatterBrush::stopDrag()
   {
     _sampleOnRelease = false;
-    if (_dragging) cancel();
+    if (_dragging) restorePosition(_dragStart);
   }
 
   QJsonObject ScatterBrush::command(QJsonObject const& args)
@@ -409,7 +534,7 @@ namespace Noggit
 
   void ScatterBrush::preview()
   {
-    if (!_center || _dragging) return;
+    if (!_active || !_center || _dragging) return;
     if (_minScale->value() > _maxScale->value())
     {
       _status->setText(tr("Min scale must not exceed max scale."));
@@ -459,8 +584,12 @@ namespace Noggit
     }
     catch (std::exception const& error)
     {
-      cancel();
-      _status->setText(QString::fromUtf8(error.what()));
+      _commit = {};
+      _markers.clear();
+      _apply->setEnabled(false);
+      _apply->setText(tr("Apply"));
+      _status->setText(QString::fromUtf8(error.what()) + tr(" Click terrain to retry."));
+      _view.update();
     }
     _view.update();
   }
@@ -486,13 +615,18 @@ namespace Noggit
     }
     catch (std::exception const& error)
     {
-      cancel();
-      _status->setText(QString::fromUtf8(error.what()));
+      _commit = {};
+      _markers.clear();
+      _apply->setEnabled(false);
+      _apply->setText(tr("Apply"));
+      _status->setText(QString::fromUtf8(error.what()) + tr(" Click terrain to retry."));
+      _view.update();
     }
   }
 
   void ScatterBrush::buildRing(int steps)
   {
+    if (!_guides->isChecked()) return;
     auto const radius = static_cast<float>(_radius->value());
     std::size_t segment = 0;
     for (auto& ring : _rings) ring.clear();
@@ -563,6 +697,7 @@ namespace Noggit
         _status->setText(tr("Showing flags. %1").arg(QString::fromUtf8(error.what())));
       }
     }
+    if (!_guides->isChecked()) return;
     for (auto const& marker : _markers)
       if (!(drawn & marker.modelBit))
         _line.draw(matrix, marker.points, marker.color, false);
@@ -570,7 +705,8 @@ namespace Noggit
 
   void ScatterBrush::unload()
   {
-    if (_dragging || _refresh->isActive()) cancel();
+    stopDrag();
+    _refresh->stop();
     _ghosts.reset();
     _line.unload();
   }

@@ -298,7 +298,8 @@ void TextureSet::setPaintPreview(std::unique_ptr<TextureSet> preview)
   _chunk->requeueChunkUpdate(ChunkUpdateFlags::ALPHAMAP);
 }
 
-int TextureSet::addTexture(scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited)
+int TextureSet::addTexture(scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited,
+                           MaterialSettings const* tileSettings)
 {
   int texLevel = -1;
   auto* tile = _chunk->mt;
@@ -317,8 +318,13 @@ int TextureSet::addTexture(scoped_blp_texture_reference texture, std::optional<t
       _doodadMapping.refreshCells = 0; // A newly appended slot has zero weight.
     if (retail_edit && key.hasFileDataID())
     {
-      auto const tile_settings = tile->textureMaterialSettings();
-      if (auto const current = tile_settings.find(key.fileDataID()); current != tile_settings.end())
+      MaterialSettings local;
+      if (!tileSettings)
+      {
+        local = tile->textureMaterialSettings();
+        tileSettings = &local;
+      }
+      if (auto const current = tileSettings->find(key.fileDataID()); current != tileSettings->end())
         inherited = current->second;
       else if (!inherited)
         inherited = tile->GetTextureHeightMappingData(key.filepath());

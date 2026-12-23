@@ -312,8 +312,28 @@ int main(int argc, char** argv)
   ok = ok && probe("indoor crest", 4, {0.4f, 0.5f, 0.5f, 0.425f});
   water.setUniformValue("use_transform", 0);
   ok = ok && probe("oblique lake crest", 4, {0.25f, 0.5f, 0.5f, 0.425f});
+  lights[4] = lights[5] = lights[6] = 0.5f;
+  block(1, "lighting", lights.data(), size);
+  float const leg = 1.f - 0.5f * 0.5f * 0.75f;
+  float const dim = leg * leg;
+  ok = ok && probe("dim lake floor", 3, {0.25f, 0.125f * dim, 0.875f * dim, 0.75f})
+          && probe("dim lake without floor", 4, {0.25f, 0.5f, 0.5f, 0.425f});
+  lights[4] = lights[5] = lights[6] = 1.f;
+  block(1, "lighting", lights.data(), size);
   water.setUniformValue("eye", 0.f, 10.f, 0.f);
   ok = ok && probe("overhead lake crest", 4, {0.4f, 0.5f, 0.5f, 0.425f});
+  // Frame zero is black, so the highlight isolates the retained fraction
+  // of frame one. The indoor ocean keeps its own angular response.
+  water.setUniformValue("liquid_kind", 5);
+  water.setUniformValue("liquid_debug", 6);
+  ok = ok && probe("overhead ocean crest", 4, {0.22f, 0, 0, 1});
+  water.setUniformValue("eye", 0.f, 4.25f, std::sqrt(100.f - 4.25f * 4.25f));
+  ok = ok && probe("partially resolved ocean crest", 4, {0.16f, 0, 0, 1});
+  water.setUniformValue("eye", 0.f, 1.f, -10.f);
+  ok = ok && probe("grazing ocean crest", 4, {0.10f, 0, 0, 1});
+  water.setUniformValue("use_transform", 1);
+  ok = ok && probe("indoor ocean crest", 4, {0.04f, 0, 0, 1});
+  water.setUniformValue("liquid_debug", 0);
   water.setUniformValue("animtime", 0.f);
 
   // A flat normal isolates the angular change in ocean lighting. The light

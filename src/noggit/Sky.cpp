@@ -1399,7 +1399,7 @@ void Skies::update_sky_colors(glm::vec3 pos, int time, bool global_only)
   _last_pos = pos;
   _last_time = time;
 
-  _need_color_buffer_update = true;  
+  _need_band_update = true;
 }
 
 QString Skies::previewDescription()
@@ -1483,11 +1483,6 @@ bool Skies::draw(glm::mat4x4 const& model_view
     upload();
   }
 
-  if (_need_color_buffer_update)
-  {
-    update_color_buffer();
-  }
-
   Sky* const dominant = _retailLighting ? findDominantSky() : nullptr;
   SkyParam* const activeParam = dominant ? dominant->getCurrentParam().value_or(nullptr) : nullptr;
   int const flags = activeParam ? activeParam->skyboxFlags : 0;
@@ -1498,6 +1493,14 @@ bool Skies::draw(glm::mat4x4 const& model_view
   {
     OpenGL::Scoped::use_program shader {*_program.get()};
 
+    if (_need_band_update)
+    {
+      std::array<glm::vec3, cnum> bands;
+      for (int i = 0; i < cnum; ++i)
+        bands[i] = color_set[skycolors[i]];
+      shader.uniform("bands[0]", bands.data(), bands.size());
+      _need_band_update = false;
+    }
     if(_need_vao_update)
     {
       update_vao(shader);
@@ -1609,6 +1612,7 @@ bool Skies::draw(glm::mat4x4 const& model_view
     OpenGL::Scoped::bool_setter<GL_BLEND, GL_TRUE> const blend;
     gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     shader.uniform("fog_cone", true);
+    shader.uniform("combined_haze", false);
     shader.uniform("horizon_color", color_set[SKY_FOG_COLOR]);
     gl.drawElements(GL_TRIANGLES, _indices_count, GL_UNSIGNED_SHORT, nullptr);
   }
@@ -1667,6 +1671,27 @@ bool Skies::draw(glm::mat4x4 const& model_view
       visible |= drawModel(instance, opacity, false);
     }
     if (visible) _visibleScenes.push_back(scene.id);
+  }
+
+  // WDL clouds can cover the entire procedural gradient. Apply the local
+  // atmosphere once, after compositing the layers, only on combined skies
+  // requesting shafts. The explicit fog cone above remains independent.
+  if (draw_fog && hasSkybox && combine && !_visibleScenes.empty()
+      && (flags & LIGHT_SKYBOX_FORCE_SHAFTS) && !(flags & LIGHT_SKYBOX_FOG_BLEND)
+      && _retailFog.range.w > 0.f && _retailFog.density.x > 0.f)
+  {
+    OpenGL::Scoped::use_program shader{*_program};
+    OpenGL::Scoped::vao_binder const vao(_vao);
+    OpenGL::Scoped::bool_setter<GL_BLEND, GL_TRUE> const blend;
+    gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    shader.uniform("fog_cone", true);
+    shader.uniform("combined_haze", true);
+    shader.uniform("horizon_color", color_set[SKY_COLOR_SMOG]);
+    float const distance = std::max(0.f, fog_distance_end() - fog_distance_start());
+    shader.uniform("haze_strength", _retailFog.range.w * (1.f - std::exp(-0.0005f * _retailFog.density.x * distance)));
+    shader.uniform("sun_haze", _retailFog.sun);
+    shader.uniform("sun_limit", _retailFog.params.z);
+    gl.drawElements(GL_TRIANGLES, _indices_count, GL_UNSIGNED_SHORT, nullptr);
   }
   return true;
 }
@@ -1815,18 +1840,18 @@ void Skies::upload()
 uniform mat4 model_view_projection;
 uniform vec3 camera_pos;
 
-in vec3 position;
-in vec3 color;
+in vec4 position_band;
+uniform vec3 bands[7];
 
 out vec3 f_color;
 out vec3 sky_ray;
 
 void main()
 {
-  vec4 pos = vec4(position + camera_pos, 1.f);
+  vec4 pos = vec4(position_band.xyz + camera_pos, 1.f);
   gl_Position = model_view_projection * pos;
-  f_color = color;
-  sky_ray = position;
+  f_color = bands[int(position_band.w)];
+  sky_ray = position_band.xyz;
 }
 )code" }
         , {GL_FRAGMENT_SHADER, R"code(
@@ -1835,7 +1860,9 @@ void main()
 in vec3 f_color;
 in vec3 sky_ray;
 
-uniform bool procedural, show_bodies, fog_cone;
+uniform bool procedural, show_bodies, fog_cone, combined_haze;
+uniform float haze_strength, sun_limit;
+uniform vec4 sun_haze;
 uniform vec3 horizon_color, light_dir, sun_color, halo_color;
 uniform vec3 cloud_light, cloud_low, cloud_high;
 uniform float cloud_density, drift, night;
@@ -1860,6 +1887,20 @@ void main()
   vec3 ray = normalize(sky_ray);
   if (fog_cone)
   {
+    if (combined_haze)
+    {
+      float height = smoothstep(0.0, sin(radians(18.0)), ray.y);
+      vec3 tint = mix(horizon_color, f_color, height);
+      if (sun_haze.w > 0.0 && sun_limit < 1.0)
+      {
+        float cone = clamp((dot(ray, light_dir) - sun_limit) / (1.0 - sun_limit), 0.0, 1.0);
+        // Meet the distant surface at the smog colour before adding shaft light.
+        tint += sun_haze.rgb * sun_haze.w * height * cone * cone * cone;
+      }
+      float fade = 1.0 - smoothstep(sin(radians(18.0)), sin(radians(55.0)), ray.y);
+      out_color = vec4(tint, haze_strength * fade);
+      return;
+    }
     // Smog to the first sky band above the horizon (0 to 10 degrees).
     out_color = vec4(horizon_color, 1.0 - smoothstep(0.0, sin(radians(10.0)), ray.y));
     return;
@@ -1893,7 +1934,8 @@ void main()
       float field = mix(low, high, 0.35);
       float mask = smoothstep(1.0 - cloud_density, 1.0, field);
       vec3 cloud = mix(cloud_low, cloud_high, high) + cloud_light * (1.0 - field) + halo_color * halo;
-      sky = mix(sky, cloud, mask * smoothstep(0.0, sin(radians(10.0)), ray.y));
+      // Fade sparse layers into the underlying gradient instead of opaque dark clumps.
+      sky = mix(sky, cloud, cloud_density * mask * smoothstep(0.0, sin(radians(10.0)), ray.y));
     }
   }
   out_color = vec4(sky, 1.0);
@@ -1905,41 +1947,30 @@ void main()
   _vertex_array.upload();
   _buffers.upload();
 
-  std::vector<glm::vec3> vertices;
+  // Each meridian shares its vertices with both neighbours, including the seam.
+  static_assert(cnum == 7, "Keep the GLSL band array in sync");
+  std::vector<glm::vec4> vertices;
   std::vector<std::uint16_t> indices;
-
-  glm::vec3 basepos1[cnum], basepos2[cnum];
-
-  for (int h = 0; h < hseg; h++)
+  vertices.reserve(hseg * cnum);
+  indices.reserve(hseg * (cnum - 1) * 6);
+  for (int h = 0; h < hseg; ++h)
   {
-    for (int i = 0; i < cnum; ++i)
+    for (int v = 0; v < cnum; ++v)
     {
-      basepos1[i] = basepos2[i] = glm::vec3(glm::cos(math::radians(angles[i])._) * rad, glm::sin(math::radians(angles[i])._)*rad, 0);
-
-      math::rotate(0, 0, &basepos1[i].x, &basepos1[i].z, math::radians(glm::pi<float>() *2.0f / hseg * h));
-      math::rotate(0, 0, &basepos2[i].x, &basepos2[i].z, math::radians(glm::pi<float>() *2.0f / hseg * (h + 1)));
-    }
-
-    for (int v = 0; v < cnum - 1; v++)
-    {
-      int start = static_cast<int>(vertices.size());
-
-      vertices.push_back(basepos2[v]);
-      vertices.push_back(basepos1[v]);
-      vertices.push_back(basepos1[v + 1]);
-      vertices.push_back(basepos2[v + 1]);
-
-      indices.push_back(start+0);
-      indices.push_back(start+1);
-      indices.push_back(start+2);
-
-      indices.push_back(start+2);
-      indices.push_back(start+3);
-      indices.push_back(start+0);
+      float const angle = math::radians(angles[v])._;
+      glm::vec3 p(glm::cos(angle) * rad, glm::sin(angle) * rad, 0.f);
+      math::rotate(0, 0, &p.x, &p.z, math::radians(glm::pi<float>() * 2.f / hseg * h));
+      vertices.emplace_back(p, static_cast<float>(v));
+      if (v == cnum - 1) continue;
+      int const a = h * cnum + v;
+      int const b = ((h + 1) % hseg) * cnum + v;
+      for (int index : {b, a, a + 1, a + 1, b + 1, b})
+        indices.push_back(static_cast<std::uint16_t>(index));
     }
   }
 
-  gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_vertices_vbo, vertices, GL_STATIC_DRAW);
+  gl.bufferData<GL_ARRAY_BUFFER, glm::vec4>(_vertices_vbo, vertices, GL_STATIC_DRAW);
+  _need_band_update = true;
   gl.bufferData<GL_ELEMENT_ARRAY_BUFFER, std::uint16_t>(_indices_vbo, indices, GL_STATIC_DRAW);
 
   _indices_count = static_cast<int>(indices.size());
@@ -1956,36 +1987,14 @@ void Skies::update_vao(OpenGL::Scoped::use_program& shader)
     OpenGL::Scoped::vao_binder const _ (_vao);
 
     OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> vertices_buffer (_vertices_vbo);
-    shader.attrib("position", 3, GL_FLOAT, GL_FALSE, 0, 0);
-
-    OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> colors_buffer (_colors_vbo);
-    shader.attrib("color", 3, GL_FLOAT, GL_FALSE, 0, 0);
-
+    shader.attrib("position_band", 4, GL_FLOAT, GL_FALSE, 0, 0);
     indices_binder.bind();
   }
 
   _need_vao_update = false;
 }
 
-void Skies::update_color_buffer()
-{
-  std::vector<glm::vec3> colors;
 
-  for (int h = 0; h < hseg; h++)
-  {
-    for (int v = 0; v < cnum - 1; v++)
-    {
-      colors.push_back(color_set[skycolors[v]]);
-      colors.push_back(color_set[skycolors[v]]);
-      colors.push_back(color_set[skycolors[v + 1]]);
-      colors.push_back(color_set[skycolors[v + 1]]);
-    }
-  }
-
-  gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_colors_vbo, colors, GL_STATIC_DRAW);
-
-  _need_vao_update = true;
-}
 
 
 

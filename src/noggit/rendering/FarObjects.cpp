@@ -83,6 +83,40 @@ namespace Noggit::Rendering
       }
       std::optional<std::uint32_t> id;
       std::vector<Placement> placements;
+      // Placement bounds are immutable after loading. Cache only the geometric
+      // part of selection; edits, primary meshes, filters and residency can
+      // change between frames without moving the camera.
+      struct Visible
+      {
+        Placement const* object;
+        float priority;
+        bool retainedOnly;
+      };
+      std::vector<Visible> visible;
+      std::optional<glm::mat4> lastClip;
+      glm::vec3 lastEye{};
+      float lastProjectionY = 0.f;
+      float lastReach = 0.f;
+      void cull(glm::mat4 const& clip, math::frustum const& frustum,
+                glm::vec3 const& eye, float projectionY, float reach)
+      {
+        if (lastClip && *lastClip == clip && lastEye == eye && lastProjectionY == projectionY && lastReach == reach)
+          return;
+        visible.clear();
+        for (auto const& item : placements)
+        {
+          // Use the inclusive threshold first. Only the hysteresis band
+          // needs a UID lookup against the previous frame.
+          float const priority = item.priority(eye, projectionY, reach, true);
+          if (!priority || !frustum.intersects(item.high, item.low)) continue;
+          visible.push_back({&item, priority, !item.priority(eye, projectionY, reach, false)});
+        }
+        lastClip = clip;
+        lastEye = eye;
+        lastProjectionY = projectionY;
+        lastReach = reach;
+      }
+
       void finishLoading() override
       {
         namespace Resources = Formats::ADT::RetailResourceSave;
@@ -219,7 +253,8 @@ namespace Noggit::Rendering
     // consume hundreds of detailed assets even with the most distant skins.
     constexpr float reach = TILESIZE * 9.f;
     constexpr float margin = float(TILE_RADIUS) * .5f;
-    math::frustum const frustum(projection * view);
+    glm::mat4 const clip = projection * view;
+    math::frustum const frustum(clip);
     auto const columns = HorizonCoverage::axis(camera.x, reach + margin, TILESIZE);
     auto const rows = HorizonCoverage::axis(camera.z, reach + margin, TILESIZE);
     std::vector<std::pair<float, TileIndex>> queue;
@@ -258,14 +293,16 @@ namespace Noggit::Rendering
           continue;
         }
         if (!page->second->finishedLoading() || page->second->loading_failed()) continue;
-        for (auto const& item : page->second->placements)
+        page->second->cull(clip, frustum, camera, projection[1][1], reach);
+        for (auto const& candidate : page->second->visible)
         {
+          auto const& item = *candidate.object;
           if (!(item.wmo ? settings.draw_wmo : settings.draw_models)) continue;
-          float const priority = item.priority(camera, projection[1][1], reach, state.retained.contains(item.uid));
-          if (!priority || !frustum.intersects(item.high, item.low) || !seen.insert(item.uid).second) continue;
+          if (candidate.retainedOnly && !state.retained.contains(item.uid)) continue;
+          if (!seen.insert(item.uid).second) continue;
           if (settings.object_filter && !settings.object_filter->visible(item.uid)) continue;
           if (hasPrimary(world, item, mainFrustum, camera, cullDistance)) continue;
-          candidates.push_back({&item, priority});
+          candidates.push_back({&item, candidate.priority});
         }
       }
     std::sort(queue.begin(), queue.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
@@ -287,7 +324,13 @@ namespace Noggit::Rendering
     state.models.expire(state.frame, maxModels);
     state.wmos.expire(state.frame, maxWmos);
     unsigned requestModels = 3, requestWmos = 2;
-    std::vector<std::pair<WMO*, Placement const*>> buildings;
+    struct Building
+    {
+      WMO* model;
+      std::uint32_t uid;
+      glm::mat4 transform;
+    };
+    std::vector<Building> buildings;
     std::unordered_map<Model*, std::vector<glm::mat4>> groups;
     for (auto const& candidate : candidates)
     {
@@ -297,7 +340,7 @@ namespace Noggit::Rendering
         auto* ref = state.wmos.acquire(item.fileId, context, state.frame, requestWmos, maxWmos);
         if (!ref || (!settings.draw_hidden_models && ref->get()->is_hidden())) continue;
         auto* building = ref->get();
-        buildings.emplace_back(building, &item);
+        buildings.push_back({building, item.uid, item.transform()});
         // Some client trees store the trunk in the WMO and the entire
         // crown in a default MODD. Reuse resident children, without spawning
         // editable instances, lights, particles or per-object child loads.
@@ -305,7 +348,7 @@ namespace Noggit::Rendering
         {
           auto const& set = building->doodadsets.front();
           auto const& children = building->modelis;
-          auto const parent = item.transform();
+          auto const& parent = buildings.back().transform;
           if (set.start >= 0 && set.size > 0 && std::size_t(set.start) + set.size <= children.size())
           {
             for (int i = 0; i < set.size; ++i)
@@ -354,10 +397,9 @@ namespace Noggit::Rendering
       glGetIntegerv(GL_VIEWPORT, viewport);
       lod.viewportHeight = float(viewport[3]);
       lod.mode = WmoLodMode::distance;
-      for (auto const& [model, item] : buildings)
+      for (auto const& [model, uid, transform] : buildings)
       {
-        lod.instance(item->uid);
-        auto const transform = item->transform();
+        lod.instance(uid);
         shader.uniform("transform", transform);
         model->renderer()->draw(shader, view, projection, transform, false, frustum, reach, camera,
             false, settings.draw_fog, static_cast<int>(world.animtime), hasSkies,

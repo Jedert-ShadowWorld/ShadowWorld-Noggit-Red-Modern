@@ -59,7 +59,9 @@ public:
              , bool use_big_alphamaps, bool do_not_fix_alpha_map, bool do_not_convert_alphamaps
              , Noggit::NoggitRenderContext context, MapChunkHeader const& header);
 
-  int addTexture(scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited = {});
+  using MaterialSettings = std::map<std::uint32_t, texture_heightmapping_data>;
+  int addTexture(scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited = {},
+                 MaterialSettings const* tileSettings = nullptr);
   void replaceLayer(std::size_t layer, scoped_blp_texture_reference replacement);
   void eraseTexture(size_t id);
   void eraseTextures();

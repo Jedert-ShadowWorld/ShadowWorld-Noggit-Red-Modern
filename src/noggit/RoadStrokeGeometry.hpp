@@ -15,6 +15,7 @@ namespace Noggit::Road
 {
   struct Vertex
   {
+    bool operator==(Vertex const&) const = default;
     glm::vec3 position;
     // Zero uses the stroke width. All widths are full widths in world units.
     float width = 0.f;
@@ -106,6 +107,7 @@ namespace Noggit::Road
     float spread = 1.5f;
     float patchSize = 3.f;
     std::uint32_t seed = 1;
+    bool operator==(Spray const&) const = default;
   };
 
   // Stable world-space patches, independent of tile, branch and sample order.
@@ -131,6 +133,19 @@ namespace Noggit::Road
   {
     Vertex start;
     Vertex end;
+    bool operator==(Segment const&) const = default;
+  };
+
+  // Each segment already has its effective endpoint widths and sampled bends.
+  // Exact equality avoids a lossy hash or tolerance hiding a small edit.
+  struct PaintFootprint
+  {
+    float left, right, opacity;
+    Spray spray;
+    std::uint64_t holes;
+    std::uint32_t stamp;
+    std::vector<Segment> segments;
+    bool operator==(PaintFootprint const&) const = default;
   };
 
   struct Coverage

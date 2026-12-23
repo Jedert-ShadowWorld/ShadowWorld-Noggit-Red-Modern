@@ -79,6 +79,7 @@ namespace Noggit
         void onFocusLost() override;
         void postRender() override;
         void unload() override;
+        bool draftKey(int key, Qt::KeyboardModifiers mods);
         [[nodiscard]] bool placementActive() const;
         [[nodiscard]] bool scatterActive() const;
         [[nodiscard]] bool pathActive() const;

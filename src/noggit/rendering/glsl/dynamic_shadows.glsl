@@ -29,7 +29,10 @@ float dynamicShadow(vec3 worldPosition, float nDotL)
       textureLod(dynamic_shadow_map, coord + vec3(stepUV.xy, 0.0), 0.0) +
       textureLod(dynamic_shadow_map, coord + vec3(stepUV.yx, 0.0), 0.0) +
       textureLod(dynamic_shadow_map, coord + vec3(stepUV.yy, 0.0), 0.0));
-  return 1.0 - dynamic_shadow_params.w * (1.0 - light) * (1.0 - smoothstep(0.90, 1.0, edge));
+  // PCF averages linear light coverage. Receivers multiply gamma-encoded
+  // direct light, so convert transmission once, after filtering and fading.
+  float blocked = dynamic_shadow_params.w * (1.0 - light) * (1.0 - smoothstep(0.90, 1.0, edge));
+  return sqrt(max(1.0 - blocked, 0.0));
 }
 #else
 float dynamicShadow(vec3 worldPosition, float nDotL) { return 1.0; }
