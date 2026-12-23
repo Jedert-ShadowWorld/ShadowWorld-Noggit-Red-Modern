@@ -52,9 +52,66 @@ ones to move or remove explicitly.
 
 ## Workflow
 
+### Local object tools
+
+Press **9** for **Objects**. In the **Asset browser**, search by name or path.
+**Favorites** and the 40 most recent models are kept separately for each project.
+
+- **Scatter** — drag M2 files onto the brush, Ctrl+click a placed model,
+  paste copied M2s with **Ctrl+V** or choose **From → Selection**.
+  Drag on terrain to move the preview. Release to check slope and spacing.
+  Clear **Preview models**
+  to use colored flags instead.
+  Change spacing, slope, scale or seed, then **Apply**. The placed models
+  stay selected. **Ctrl+Z** removes the entire stamp.
+- **Objects → Prefabs** — name a selection and save it under the project's
+  `.noggit/prefabs`. Choose **Pick on map**, click the terrain and adjust
+  rotation, scale and vertical offset before **Place copies**.
+- In the gizmo bar, choose independent movement and rotation increments.
+  Use the center, first or last selected object as the pivot. Enable
+  **Rotate around pivot point** in **Movement Options** for group rotation.
+- **Path** — choose a wall in **Repeat**, then drag on the terrain.
+  Right-click a selected object in **Objects → Use selected in Path** or
+  open the slot menu for the current selection, clipboard or **Pick on map**.
+  **Ctrl+V** takes the file and scale from Noggit's object clipboard.
+  **Ctrl+click** samples a model on the map. If models overlap, pick one
+  from the list under the cursor.
+  Click to extend, click a segment to insert a node, drag nodes to adjust.
+  **Start** and **End** take optional towers. **Start → End** copies the first
+  tower. Use **Between** for intermediate towers at interior nodes, and
+  **Repeat after** for intervals of N sections within each segment. Select a
+  node to toggle its tower or press **Delete** to remove the node.
+  **Lock section size** keeps the chosen scale and snaps joints to whole
+  sections by default. Uncheck it to resize sections to reach exact nodes.
+  **Reuse matching fence posts** uses an embedded Between mesh at a joint
+  once. Disable it to force separate posts.
+  Under **Scale, rotation and joints**, use **Inset** to extend sections into
+  a support. **Fit to WMO foundations** uses centerline samples near the base.
+  **Place** creates the whole path as one undoable edit.
+- **Select / Join → Select objects by floor** — pick a surface or use the last selected
+  object. Filter loaded M2 and WMO origins by radius and vertical range.
+- **Select / Join → Join two objects** — select the fixed module first, then Shift-click
+  the moving one. Choose bounding-box faces, preview the joint and click **Join objects**.
+- **Show viewport hints** toggles the selection and transform readout.
+- **3 → Road → Place objects along line** — draw the path, pick one model and
+  choose **Space objects along line → Copy selected object → Fit model bounds**.
+  Set **Edge gap** and check the preview for possible overlaps in red.
+
 ### Latest release: KKOE 1.4.8
 
-Use **Texture Painter > Road / Line** to lay out roads with nodes or freehand strokes.
+Press **3** in Retail to switch between **Texture**, **Grass** and **Road**.
+In Road, select **Paint road**, **Shape terrain height** or **Place objects along line**.
+Click **Surface** or **Shoulder** to browse materials for that slot. **Use current**
+copies the painter selection. **Reset slot** restores the current texture for the
+surface or blends the shoulder into the terrain. Switching tabs keeps the draft.
+**Live preview** shows the painted road directly on the terrain. Turn off **Guides**
+to inspect the textures, or toggle the preview to compare with the original.
+**Spray** offers clean edges, worn cobbles and dirt trails. **Tune** adjusts the
+strength, spread, patch size and pattern without changing the materials.
+**Round corners** controls how early a bend starts. Select a node and use
+**Sharpen** or **Round** to override it. **Close loop** connects the ends.
+**Apply** paints the road as one undoable edit. **Esc** discards the draft.
+In height mode, **Check** reports the affected area and height changes.
 The Retail lighting editor now supports sky profiles, zone boundaries and map point lights.
 Thanks to Allen for contributing these tools and the split-ADT save improvements in [PR #10](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/pull/10).
 

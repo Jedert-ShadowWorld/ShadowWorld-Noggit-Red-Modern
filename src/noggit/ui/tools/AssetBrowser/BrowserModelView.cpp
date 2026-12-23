@@ -30,11 +30,7 @@ ModelViewer::ModelViewer(QWidget* parent, Noggit::NoggitRenderContext context)
   int _fps_calcul = (int)((1.f / (float)_fps_limit) * 1000.f);
 
   _update_every_event_loop.start (_fps_calcul);
-  connect (&_update_every_event_loop, &QTimer::timeout, [this]
-      { 
-          _needs_redraw = true;
-          update();
-      });
+  connect(&_update_every_event_loop, &QTimer::timeout, this, [this] { update(); });
 }
 
 void ModelViewer::initializeGL()
@@ -48,11 +44,8 @@ void ModelViewer::initializeGL()
 
 void ModelViewer::paintGL()
 {
-  if (!_needs_redraw)
-      return;
-  else
-      _needs_redraw = false;
-
+  // QOpenGLWidget can discard its color buffer between paints, including
+  // repaints requested by Qt independently of our animation timer.
   const qreal now(_startup_time.elapsed() / 1000.0);
 
   OpenGL::context::scoped_setter const _ (::gl, context());
@@ -64,7 +57,8 @@ void ModelViewer::paintGL()
 
   _last_update = now;
 
-  draw();
+  if (!_last_selected_model.empty())
+    draw();
 
 }
 
@@ -73,7 +67,6 @@ void ModelViewer::resizeGL(int w, int h)
   OpenGL::context::scoped_setter const _ (::gl, context());
   gl.viewport(0.0f, 0.0f, w, h);
   emit resized();
-  _needs_redraw = true;
 }
 
 void ModelViewer::tick(float dt)
@@ -108,8 +101,9 @@ void ModelViewer::setModel(std::string const& filename)
   OpenGL::context::scoped_setter const _ (::gl, context());
   makeCurrent();
   PreviewRenderer::setModel(filename);
-  emit model_set(filename);
   _last_selected_model = filename;
+  emit model_set(filename);
+  update();
 }
 
 void Noggit::Ui::Tools::AssetBrowser::ModelViewer::setMoveSensitivity(float s)

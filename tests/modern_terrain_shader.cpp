@@ -169,9 +169,14 @@ static int runTerrain(int argc, char** argv, bool legacy, bool singleBind)
   fragment.insert(fragment.indexOf('\n') + 1, "#define NOGGIT_TERRAIN_DEBUG\n");
   fragment.truncate(fragment.indexOf("void main()"));
   fragment += R"(uniform bool test_grass;
+  uniform int grass_flags;
   void main() {
     if (test_grass) {
       ivec4 maps = instances[0].ChunkDoodadsEnabled2_ChunksLayerEnabled2;
+      if (grass_flags != 0) {
+        out_color = vec4(grass_overlay(vec3(0.0), grass_flags, maps.rg, instances[0].ChunkGroundEffectColor), 1.0);
+        return;
+      }
       out_color = vec4(float(ground_effect_bit(maps.rg)), float(ground_effect_bit(maps.ba)),
                        float(skipped_grass_cell(instances[0].ChunkGroundEffectColor)), 1.0);
       return;
@@ -329,10 +334,20 @@ void main() {
     blend.setUniformValue("test_uv_offset", x - 0.5f, z - 0.5f);
     return check_pixel(excluded, active, skipped);
   };
-  bool const grass_ok = grass_pixel(-0.001f, 0.f, 1, 0) && grass_pixel(0.f, 1.f, 0, 1)
+  bool grass_ok = grass_pixel(-0.001f, 0.f, 1, 0) && grass_pixel(0.f, 1.f, 0, 1)
       && grass_pixel(1.f, 0.f, 0, 0) && grass_pixel(8.f, 3.5f, 1, 0, 1)
       && grass_pixel(0.f, 4.f, 1, 0, 1) && grass_pixel(8.f, 8.f, 0, 1);
   blend.setUniformValue("test_uv_offset", 0.f, 0.f);
+  blend.setUniformValue("grass_flags", 2);
+  grass_ok &= grass_pixel(0.5f, 4.5f, .56f, .0336f, .056f) // blocked wins over skipped
+           && grass_pixel(1.5f, .5f, .0168f, .2408f, .1008f);
+  set_float(54, 3.f);
+  grass_ok &= grass_pixel(1.5f, 4.5f, .65f, .3445f, .026f);
+  set_float(54, 1.f);
+  blend.setUniformValue("grass_flags", 4);
+  grass_ok &= grass_pixel(.5f, .5f, 0, 0) && grass_pixel(1.f, .5f, .817f, .8428f, .86f);
+  blend.setUniformValue("grass_flags", 6);
+  grass_ok &= grass_pixel(.5f, .5f, .56f, .0336f, .056f);
   blend.setUniformValue("test_grass", false);
   blend.setUniformValue("draw_cursor_circle", 1);
   blend.setUniformValue("cursor_color", 1.f, 1.f, 1.f, 1.f);

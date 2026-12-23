@@ -4,6 +4,7 @@
 #include <ui_AssetBrowserOverlay.h>
 
 #include <noggit/application/NoggitApplication.hpp>
+#include <noggit/AsyncLoader.h>
 #include <noggit/ContextObject.hpp>
 #include <noggit/Log.h>
 #include <noggit/MapView.h>
@@ -21,12 +22,19 @@
 #include <QDir>
 #include <QIcon>
 #include <QItemSelectionModel>
-#include <QKeyEvent>
+#include <QEvent>
+#include <QLabel>
+#include <QMimeData>
+#include <QTabBar>
+#include <QTimer>
+#include <QUrl>
+#include <QStringListModel>
 #include <QPixmap>
 #include <QSettings>
 #include <QSlider>
 #include <QStandardItemModel>
 
+#include <algorithm>
 #include <exception>
 #include <string>
 
@@ -35,24 +43,72 @@ using namespace Noggit::Ui;
 
 namespace
 {
-  void filterAssets(QSortFilterProxyModel& model, QString const& search)
-  {
-    auto const name = search.trimmed();
-    QString suffix;
-    if (name.compare("skycutter", Qt::CaseInsensitive) == 0)
-      suffix = "/21(?:133|134)[.]wmo$";
-    else if (name.compare("dalaran skycutter", Qt::CaseInsensitive) == 0)
-      suffix = "/21134[.]wmo$";
-    else if (name.compare("mulgore skycutter", Qt::CaseInsensitive) == 0)
-      suffix = "/21133[.]wmo$";
+  enum Collection { Library, Favorites, Recent };
 
-    if (suffix.isEmpty())
-      model.setFilterFixedString(search);
-    else
-      model.setFilterRegularExpression(QRegularExpression(
-        QStringLiteral("world/wmo/autogen-names/unknown") + suffix,
-        QRegularExpression::CaseInsensitiveOption));
+  bool isAsset(QString const& path)
+  {
+    return path.endsWith(".m2") || path.endsWith(".wmo");
   }
+
+  QStringList searchAssets(QStringList const& paths, QString const& search)
+  {
+    auto const name = search.trimmed().toLower();
+    if (name.isEmpty())
+      return paths;
+    if (name == "skycutter" || name == "dalaran skycutter" || name == "mulgore skycutter")
+    {
+      QStringList result;
+      for (auto const& path : paths)
+        if ((name != "mulgore skycutter" && path.endsWith("world/wmo/autogen-names/unknown/21134.wmo")) ||
+            (name != "dalaran skycutter" && path.endsWith("world/wmo/autogen-names/unknown/21133.wmo")))
+          result.append(path);
+      return result;
+    }
+    return paths.filter(QDir::fromNativeSeparators(name));
+  }
+}
+
+namespace Noggit::Ui::Tools::AssetBrowser::Ui::Model
+{
+  // Both the folder tree and the flat collections keep the original file path
+  // in UserRole. Existing drag, palette and viewport handlers use that role.
+  class CatalogProxy final : public QSortFilterProxyModel
+  {
+  public:
+    explicit CatalogProxy(QObject* owner) : QSortFilterProxyModel(owner) {}
+
+    QVariant data(QModelIndex const& index, int role) const override
+    {
+      bool const flat = qobject_cast<QStringListModel*>(sourceModel()) != nullptr;
+      if (role == Qt::DecorationRole && showPreviews)
+      {
+        auto path = data(index, Qt::UserRole).toString();
+        if (isAsset(path))
+          return previews.value(path);
+      }
+      if (flat && (role == Qt::DisplayRole || role == Qt::ToolTipRole || role == Qt::UserRole))
+      {
+        auto path = QSortFilterProxyModel::data(index, Qt::DisplayRole).toString();
+        return role == Qt::DisplayRole ? path.section('/', -1) : path;
+      }
+      return QSortFilterProxyModel::data(index, role);
+    }
+
+    QMimeData* mimeData(QModelIndexList const& indexes) const override
+    {
+      auto* data = QSortFilterProxyModel::mimeData(indexes);
+      if (data && indexes.size() == 1)
+      {
+        auto const path = indexes.first().data(Qt::UserRole).toString();
+        if (isAsset(path))
+          data->setText(path);
+      }
+      return data;
+    }
+
+    bool showPreviews = false;
+    QHash<QString, QIcon> previews;
+  };
 }
 
 AssetBrowserWidget::AssetBrowserWidget(MapView* map_view, QWidget *parent)
@@ -100,11 +156,8 @@ AssetBrowserWidget::AssetBrowserWidget(MapView* map_view, QWidget *parent)
   );
 
   _model = new QStandardItemModel(this);
-  // _sort_model = new QSortFilterProxyModel(this);
-  _sort_model = new NoggitExpendableFilterProxyModel;
-  _sort_model->setFilterCaseSensitivity(Qt::CaseInsensitive);
-  _sort_model->setFilterRole(Qt::UserRole);
-  _sort_model->setRecursiveFilteringEnabled(true);
+  _sort_model = new Model::CatalogProxy(this);
+  _results = new QStringListModel(this);
 
   auto overlay = new QWidget(ui->viewport);
   viewport_overlay_ui = new ::Ui::AssetBrowserOverlay();
@@ -143,6 +196,8 @@ AssetBrowserWidget::AssetBrowserWidget(MapView* map_view, QWidget *parent)
 
   ui->listfileTree->setIconSize(QSize(90, 90));
 
+  ui->listfileTree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  ui->listfileTree->setSortingEnabled(false);
   _sort_model->setSourceModel(_model);
   ui->listfileTree->setModel(_sort_model);
 
@@ -150,38 +205,32 @@ AssetBrowserWidget::AssetBrowserWidget(MapView* map_view, QWidget *parent)
       Noggit::NoggitRenderContext::ASSET_BROWSER_PREVIEW, this);
   _preview_renderer->setVisible(false);
 
-  // just to initialize context, ugly-ish
-  auto const preview_model = std::string("world/wmo/azeroth/buildings/human_farm/farm.wmo");
-
-  try
-  {
-    _preview_renderer->setModelOffscreen(preview_model);
-    _preview_renderer->renderToPixmap();
-  }
-  catch (std::exception const& e)
-  {
-    LogError << "The asset browser could not render its startup preview for "
-      << preview_model << ": " << e.what() << std::endl;
-  }
-  catch (...)
-  {
-    LogError << "The asset browser could not render its startup preview for "
-      << preview_model << " because of an unknown error." << std::endl;
-  }
+  setupCatalog();
 
   connect(ui->listfileTree->selectionModel(), &QItemSelectionModel::selectionChanged
       ,[=] (const QItemSelection& selected, const QItemSelection& deselected)
         {
+            updateFavoriteButton();
             for (auto const& index : selected.indexes())
             {
               auto path = index.data(Qt::UserRole).toString();
-              if (path.endsWith(".m2") || path.endsWith(".wmo"))
+              if (isAsset(path))
               {
                 auto str_path = path.toStdString();
 
                 ui->viewport->setModel(str_path);
                 _selected_path = str_path;
 
+                // Keep the list stable while navigating Recent with the arrow keys.
+                // Its newest-first order is restored the next time it is opened.
+                if (_recent.isEmpty() || _recent.first() != path)
+                {
+                  _recent.removeAll(path);
+                  _recent.prepend(path);
+                  if (_recent.size() > 40)
+                    _recent.removeLast();
+                  QSettings().setValue(_settingsKey + "recent", _recent);
+                }
                 emit selectionChanged(str_path);
               }
             }
@@ -204,49 +253,6 @@ AssetBrowserWidget::AssetBrowserWidget(MapView* map_view, QWidget *parent)
 
   connect(ui->viewport, &ModelViewer::gl_data_unloaded,[=] () { emit gl_data_unloaded(); });
 
-  // Handle preview rendering and drag
-  connect(ui->listfileTree, &QTreeView::expanded
-      ,[this] (const QModelIndex& index)
-      {
-        QSettings settings;
-        bool render_preview = settings.value("assetBrowser/render_asset_preview").toBool();
-
-        if (!render_preview)
-          return;
-
-        for (int i = 0; i != _sort_model->rowCount(index); ++i)
-        {
-          auto child = _sort_model->index(i, 0, index);
-          // auto child = index.child(i, 0);
-          auto path = child.data(Qt::UserRole).toString();
-          if (path.endsWith(".wmo") || path.endsWith(".m2"))
-          {
-            try
-            {
-              _preview_renderer->setModelOffscreen(path.toStdString());
-
-              auto preview_pixmap = _preview_renderer->renderToPixmap();
-              auto item = _model->itemFromIndex(_sort_model->mapToSource(child));
-              item->setIcon(QIcon(*preview_pixmap));
-              item->setDragEnabled(true);
-              item->setFlags(item->flags() | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
-            }
-            catch (std::exception const& e)
-            {
-              LogError << "The asset browser could not render a preview for "
-                << path.toStdString() << ": " << e.what() << std::endl;
-            }
-            catch (...)
-            {
-              LogError << "The asset browser could not render a preview for "
-                << path.toStdString() << " because of an unknown error." << std::endl;
-            }
-          }
-        }
-      }
-
-  );
-
   setupConnectsCommon();
 
   _wmo_group_and_lod_regex = QRegularExpression(".+_\\d{3}(_lod.+)*.wmo");
@@ -258,14 +264,6 @@ AssetBrowserWidget::AssetBrowserWidget(MapView* map_view, QWidget *parent)
 
 void AssetBrowserWidget::setupConnectsCommon()
 {
-  connect(ui->searchButton, &QPushButton::clicked
-      ,[this]()
-          {
-              filterAssets(*_sort_model, ui->searchField->text());
-          }
-
-  );
-
   connect(viewport_overlay_ui->lightDirY, &QDial::valueChanged
       ,[this]()
           {
@@ -459,8 +457,8 @@ void AssetBrowserWidget::recurseDirectory(Model::TreeManager& tree_mgr, const QS
     }
     else
     {
-      if (!((q_path.endsWith(".wmo") && !_wmo_group_and_lod_regex.match(q_path).hasMatch())
-      || q_path.endsWith(".m2")))
+      if (!((ui->checkBox_WMOs->isChecked() && q_path.endsWith(".wmo") && !_wmo_group_and_lod_regex.match(q_path).hasMatch())
+          || (ui->checkBox_M2s->isChecked() && q_path.endsWith(".m2"))))
         continue;
 
       QString rel_path = QDir(project_dir).relativeFilePath(q_path.toStdString().c_str());
@@ -468,13 +466,14 @@ void AssetBrowserWidget::recurseDirectory(Model::TreeManager& tree_mgr, const QS
       if (!validateBrowseMode(rel_path))
           continue;
 
-      tree_mgr.addItem(rel_path);
+      _paths.append(tree_mgr.addItem(rel_path)->data(Qt::UserRole).toString());
     }
   }
 }
 
 void AssetBrowserWidget::updateModelData()
 {
+  _paths.clear();
   _model->clear();
   Model::TreeManager tree_mgr =  Model::TreeManager(_model);
   auto* client_data = Noggit::Application::NoggitApplication::instance()->clientData();
@@ -504,37 +503,21 @@ void AssetBrowserWidget::updateModelData()
         continue;
     }
 
-    tree_mgr.addItem(q_path);
+    _paths.append(tree_mgr.addItem(q_path)->data(Qt::UserRole).toString());
   }
 
 
-  QSettings settings;
-  QString project_dir = QString(Noggit::Project::CurrentProject::get()->ProjectPath.c_str());
+  QString project_dir = QString::fromStdString(Noggit::Project::CurrentProject::get()->ProjectPath);
   recurseDirectory(tree_mgr, project_dir, project_dir);
-
-  _sort_model->setSortRole(Qt::UserRole);
-  _sort_model->sort(0, Qt::AscendingOrder);
-
-  // TODO : set default layout(base folder) for the modes
-  if (_browse_mode != asset_browse_mode::ALL)
-  {
-      // expend base directories
-      // ui->listfileTree->expand();
-  }
-
-  // those modes don't have subfolders, can auto expend without it becoming a mess
-  if (_browse_mode == asset_browse_mode::detail_doodads
-      || _browse_mode == asset_browse_mode::spells
-      || _browse_mode == asset_browse_mode::skybox
-      || _browse_mode == asset_browse_mode::cameras
-      || _browse_mode == asset_browse_mode::particles)
-  {
-      ui->listfileTree->expandAll();
-  }
+  _paths.sort();
+  _paths.erase(std::unique(_paths.begin(), _paths.end()), _paths.end());
+  updateResults();
 }
 
 AssetBrowserWidget::~AssetBrowserWidget()
 {
+  _previewDelay->stop();
+  ui->listfileTree->viewport()->removeEventFilter(this);
   if (ui && ui->viewport)
   {
     ui->viewport->unloadOpenglData();
@@ -547,6 +530,7 @@ AssetBrowserWidget::~AssetBrowserWidget()
     _preview_renderer = nullptr;
   }
 
+  delete viewport_overlay_ui;
   delete ui;
 }
 
@@ -580,74 +564,188 @@ void AssetBrowserWidget::set_browse_mode(asset_browse_mode browse_mode)
     updateModelData();
 }
 
-void AssetBrowserWidget::keyPressEvent(QKeyEvent *event)
+void AssetBrowserWidget::setupCatalog()
 {
-  if (event->key() == Qt::Key_Enter || event->key() == Qt::Key_Return)
+  QDir const project(QString::fromStdString(Noggit::Project::CurrentProject::get()->ProjectPath));
+  auto path = project.canonicalPath();
+  if (path.isEmpty())
+    path = project.absolutePath();
+#ifdef Q_OS_WIN
+  path = path.toCaseFolded();
+#endif
+  _settingsKey = "assetBrowser/projects/" + QString::fromLatin1(QUrl::toPercentEncoding(path)) + "/";
+  QSettings settings;
+  _favorites = settings.value(_settingsKey + "favorites").toStringList();
+  _recent = settings.value(_settingsKey + "recent").toStringList();
+
+  auto* actions = new QHBoxLayout();
+  _collections = new QTabBar(this);
+  _collections->setObjectName("assetCollections");
+  _collections->addTab(tr("Library"));
+  _collections->addTab(tr("Favorites"));
+  _collections->addTab(tr("Recent"));
+  actions->addWidget(_collections, 1);
+  _favorite = new QPushButton(tr("Add favorite"), this);
+  _favorite->setObjectName("assetFavorite");
+  _favorite->setEnabled(false);
+  actions->addWidget(_favorite);
+  ui->verticalLayout_6->insertLayout(0, actions);
+
+  _summary = new QLabel(this);
+  _summary->setObjectName("assetResultCount");
+  _summary->setWordWrap(true);
+  ui->verticalLayout_6->insertWidget(2, _summary);
+  _thumbnails = new QCheckBox(tr("Thumbnails"), this);
+  _thumbnails->setObjectName("assetThumbnails");
+  _thumbnails->setChecked(settings.value("assetBrowser/render_asset_preview", false).toBool());
+  _sort_model->showPreviews = _thumbnails->isChecked();
+  ui->horizontalLayout_5->addWidget(_thumbnails);
+
+  _searchDelay = new QTimer(this);
+  _searchDelay->setSingleShot(true);
+  _searchDelay->setInterval(230);
+  ui->searchField->setPlaceholderText(tr("Search names or paths"));
+  ui->searchField->setClearButtonEnabled(true);
+  connect(ui->searchField, &QLineEdit::textChanged, this, [this] { _searchDelay->start(); });
+  connect(_searchDelay, &QTimer::timeout, this, &AssetBrowserWidget::updateResults);
+  connect(ui->searchField, &QLineEdit::returnPressed, this, &AssetBrowserWidget::updateResults);
+  connect(ui->searchButton, &QPushButton::clicked, this, &AssetBrowserWidget::updateResults);
+  connect(_collections, &QTabBar::currentChanged, this, &AssetBrowserWidget::updateResults);
+  connect(_favorite, &QPushButton::clicked, this, [this]
   {
-    QString text = ui->searchField->text();
-    filterAssets(*_sort_model, ui->searchField->text());
-        ui->listfileTree->collapseAll();
-    if (text.isEmpty() || text.length() < 3) // too few characters is too performance expensive, require 3
-    {
-        return;
-    }
+    auto const rows = ui->listfileTree->selectionModel()->selectedRows();
+    if (rows.size() != 1)
+      return;
+    auto const path = rows.first().data(Qt::UserRole).toString();
+    if (!isAsset(path))
+      return;
+    if (!_favorites.removeAll(path))
+      _favorites.prepend(path);
+    QSettings().setValue(_settingsKey + "favorites", _favorites);
+    if (_collections->currentIndex() == Favorites)
+      updateResults();
+    else
+      updateFavoriteButton();
+  });
 
-    // todo : crashes when typics something like creature
-
-    ui->listfileTree->expandAll();
-
-    // QList<QModelIndex> acceptedIndices = _sort_model->findIndices();
-    // for (auto& index : acceptedIndices)
-    // {
-    //     if (!index.isValid())
-    //         continue;
-    //     ui->listfileTree->expand(index);
-    // 
-    //     auto expanderIndex = index.parent();
-    //     while (expanderIndex.isValid())
-    //     {
-    //         if (!ui->listfileTree->isExpanded(expanderIndex))
-    //         {
-    //             ui->listfileTree->expand(expanderIndex);
-    //             expanderIndex = expanderIndex.parent();
-    //         }
-    //         else
-    //             break;
-    //     }
-    // }
-
-  }
+  // Painting or scrolling only schedules work. Resolve the visible rows again
+  // on every tick, so filtering cannot deliver thumbnails to stale indices.
+  _previewDelay = new QTimer(this);
+  _previewDelay->setSingleShot(true);
+  _previewDelay->setInterval(40);
+  connect(_previewDelay, &QTimer::timeout, this, &AssetBrowserWidget::renderNextVisibleAsset);
+  ui->listfileTree->viewport()->installEventFilter(this);
+  connect(_thumbnails, &QCheckBox::toggled, this, [this](bool on)
+  {
+    QSettings().setValue("assetBrowser/render_asset_preview", on);
+    _sort_model->showPreviews = on;
+    ui->listfileTree->doItemsLayout();
+    ui->listfileTree->viewport()->update();
+  });
 }
 
-QList<QModelIndex> NoggitExpendableFilterProxyModel::findIndices() const
+void AssetBrowserWidget::updateFavoriteButton()
 {
-  QList<QModelIndex> ret;
-  for (auto iter = 0; iter < rowCount(); iter++)
-  {
-    auto childIndex = index(iter, 0, QModelIndex());
-    ret << recursivelyFindIndices(childIndex);
-  }
-  return ret;
+  auto const rows = ui->listfileTree->selectionModel()->selectedRows();
+  auto const path = rows.size() == 1 ? rows.first().data(Qt::UserRole).toString() : QString();
+  _favorite->setEnabled(isAsset(path));
+  _favorite->setText(_favorites.contains(path) ? tr("Remove favorite") : tr("Add favorite"));
 }
 
-bool NoggitExpendableFilterProxyModel::rowAccepted(int source_row, const QModelIndex& source_parent) const
+void AssetBrowserWidget::updateResults()
 {
-  return filterAcceptsRow(source_row, source_parent);
-}
-
-QList<QModelIndex> NoggitExpendableFilterProxyModel::recursivelyFindIndices(const QModelIndex& ind) const
-{
-  QList<QModelIndex> ret;
-  if (rowAccepted(ind.row(), ind.parent()))
+  _searchDelay->stop();
+  auto* tree = ui->listfileTree;
+  auto const query = ui->searchField->text().trimmed();
+  auto const tab = _collections->currentIndex();
+  bool const folders = tab == Library && query.isEmpty();
+  tree->setRootIsDecorated(folders);
+  tree->setItemsExpandable(folders);
+  if (folders)
   {
-    ret << ind;
+    _sort_model->setSourceModel(_model);
+    _results->setStringList({});
+    _sort_model->setSortRole(Qt::UserRole);
+    _sort_model->sort(0);
+    if (_browse_mode == asset_browse_mode::detail_doodads || _browse_mode == asset_browse_mode::spells
+        || _browse_mode == asset_browse_mode::skybox || _browse_mode == asset_browse_mode::cameras
+        || _browse_mode == asset_browse_mode::particles)
+      tree->expandAll();
   }
   else
   {
-    for (auto iter = 0; iter < rowCount(ind); iter++)
+    QStringList matches;
+    if (tab == Library)
+      matches = searchAssets(_paths, query);
+    else
     {
-      ret << recursivelyFindIndices(index(iter, 0, ind));
+      // Only offer paths still present in this project's filtered model.
+      for (auto const& path : searchAssets(tab == Favorites ? _favorites : _recent, query))
+        if (std::binary_search(_paths.cbegin(), _paths.cend(), path))
+          matches.append(path);
     }
+    _sort_model->sort(-1);
+    _results->setStringList(matches);
+    _sort_model->setSourceModel(_results);
   }
-  return ret;
+  int count = folders ? _paths.size() : _results->rowCount();
+  if (tab == Favorites && _favorites.isEmpty())
+    _summary->setText(tr("Select an asset in Library and click Add favorite."));
+  else if (tab == Recent && _recent.isEmpty())
+    _summary->setText(tr("The last 40 assets you select in this project will appear here."));
+  else if (count == 1)
+    _summary->setText(tr("1 asset"));
+  else
+    _summary->setText(count ? tr("%1 assets").arg(count) : tr("No matches. Check search, category and file types."));
+  updateFavoriteButton();
+  tree->scrollToTop();
+}
+
+bool AssetBrowserWidget::eventFilter(QObject* object, QEvent* event)
+{
+  if (event->type() == QEvent::Paint && object == ui->listfileTree->viewport()
+      && _sort_model->showPreviews && !_previewDelay->isActive())
+    _previewDelay->start();
+  return QMainWindow::eventFilter(object, event);
+}
+
+void AssetBrowserWidget::renderNextVisibleAsset()
+{
+  auto* tree = ui->listfileTree;
+  if (!_sort_model->showPreviews || !tree->isVisible() || _searchDelay->isActive())
+    return;
+  auto const rect = tree->viewport()->rect();
+  for (auto index = tree->indexAt(QPoint(rect.center().x(), 0)); index.isValid(); index = tree->indexBelow(index))
+  {
+    if (tree->visualRect(index).top() > rect.bottom())
+      break;
+    auto const path = index.data(Qt::UserRole).toString();
+    if (!isAsset(path) || _sort_model->previews.contains(path))
+      continue;
+
+    if (AsyncLoader::instance && AsyncLoader::instance->is_loading())
+    {
+      _previewDelay->start();
+      return;
+    }
+    QIcon thumbnail;
+    try
+    {
+      _preview_renderer->setModelOffscreen(path.toStdString());
+      thumbnail = QIcon(*_preview_renderer->renderToPixmap());
+    }
+    catch (std::exception const& error)
+    {
+      LogError << "Asset preview failed for " << path.toStdString() << ": " << error.what() << std::endl;
+    }
+    catch (...)
+    {
+      LogError << "Asset preview failed for " << path.toStdString() << std::endl;
+    }
+    // A failed asset is remembered too. Do not retry every frame.
+    _sort_model->previews.insert(path, thumbnail);
+    emit _sort_model->dataChanged(index, index, {Qt::DecorationRole});
+    _previewDelay->start();
+    return;
+  }
 }

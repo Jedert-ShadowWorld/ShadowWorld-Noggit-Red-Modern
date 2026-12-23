@@ -27,7 +27,7 @@ class WMOGroup;
 class WMOInstance;
 class WMOManager;
 class Model;
-namespace Noggit::Rendering { struct WmoLodStats; }
+namespace Noggit::Rendering { struct WmoLodStats; class ScatterPreview; }
 
 namespace math
 {
@@ -168,6 +168,7 @@ class WMOGroup
 {
   friend class Noggit::Rendering::DynamicShadows;
   friend class Noggit::Rendering::WMOGroupRender;
+  friend class Noggit::Rendering::ScatterPreview;
 
 public:
   WMOGroup(WMO *wmo, BlizzardArchive::ClientFile* f, int num, char const* names);

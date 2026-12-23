@@ -20,17 +20,12 @@ class MapView;
 
 class QStandardItemModel;
 
-// custom model that makes the searched children expend, credit to https://stackoverflow.com/questions/56781145/expand-specific-items-in-a-treeview-during-filtering
-class NoggitExpendableFilterProxyModel : public QSortFilterProxyModel
-{
-    Q_OBJECT
-public:
-    QList<QModelIndex> findIndices() const;
-
-    bool rowAccepted(int source_row, const QModelIndex& source_parent) const;
-private:
-    QList<QModelIndex> recursivelyFindIndices(const QModelIndex& ind) const;
-};
+class QCheckBox;
+class QLabel;
+class QPushButton;
+class QStringListModel;
+class QTabBar;
+class QTimer;
 
 namespace Noggit::Ui::Tools::AssetBrowser
 {
@@ -59,6 +54,7 @@ namespace Noggit
     namespace Model
     {
       class TreeManager;
+      class CatalogProxy;
     }
 
     class AssetBrowserWidget : public QMainWindow
@@ -80,13 +76,28 @@ namespace Noggit
       ::Ui::AssetBrowser* ui;
       ::Ui::AssetBrowserOverlay* viewport_overlay_ui;
       QStandardItemModel* _model;
-      NoggitExpendableFilterProxyModel* _sort_model;
+      Model::CatalogProxy* _sort_model;
+      QStringListModel* _results;
+      QTabBar* _collections;
+      QPushButton* _favorite;
+      QCheckBox* _thumbnails;
+      QLabel* _summary;
+      QTimer* _searchDelay;
+      QTimer* _previewDelay;
+      QString _settingsKey;
+      QStringList _favorites;
+      QStringList _recent;
+      QStringList _paths;
       PreviewRenderer* _preview_renderer;
       QRegularExpression _wmo_group_and_lod_regex;
       MapView* _map_view;
       std::string _selected_path;
       std::unordered_map<std::uint32_t, bool> _available_client_assets;
 
+      void setupCatalog();
+      void updateResults();
+      void updateFavoriteButton();
+      void renderNextVisibleAsset();
       void updateModelData();
       void recurseDirectory(Model::TreeManager& tree_mgr, const QString& s_dir, const QString& project_dir);
       bool validateBrowseMode(const QString& wow_file_path);
@@ -106,7 +117,7 @@ namespace Noggit
       };
 
     protected:
-      void keyPressEvent(QKeyEvent* event) override;
+      bool eventFilter(QObject* object, QEvent* event) override;
 
       void setupConnectsCommon();
 

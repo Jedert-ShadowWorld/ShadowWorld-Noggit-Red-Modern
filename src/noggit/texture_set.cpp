@@ -276,6 +276,28 @@ void TextureSet::copyHeightMapping(std::size_t target, std::size_t source)
   heightMappingDataOverrides[target] = heightMappingDataOverrides[source];
 }
 
+std::unique_ptr<TextureSet> TextureSet::makePaintPreview() const
+{
+  auto copy = std::make_unique<TextureSet>(_chunk, nullptr, 0, true, true, _do_not_convert_alphamaps,
+                                           _context, MapChunkHeader{});
+  copy->_renderOnly = true;
+  for (auto const& texture : textures) copy->textures.emplace_back(texture);
+  copy->nTextures = nTextures;
+  std::copy_n(_layers_info, nTextures, copy->_layers_info);
+  copy->restoreHeightMappingState(heightMappingState());
+  copy->setAlphamaps(alphamaps);
+  if (tmp_edit_values)
+    copy->tmp_edit_values = std::make_unique<tmp_edit_alpha_values>(*tmp_edit_values);
+  return copy;
+}
+
+void TextureSet::setPaintPreview(std::unique_ptr<TextureSet> preview)
+{
+  if (!preview && !_paintPreview) return;
+  _paintPreview = std::move(preview);
+  _chunk->requeueChunkUpdate(ChunkUpdateFlags::ALPHAMAP);
+}
+
 int TextureSet::addTexture(scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited)
 {
   int texLevel = -1;
@@ -325,6 +347,7 @@ int TextureSet::addTexture(scoped_blp_texture_reference texture, std::optional<t
     }
   }
 
+  if (_renderOnly) return texLevel;
   if (tile->finishedLoading())
     _chunk->registerChunkUpdate(ChunkUpdateFlags::ALPHAMAP);
   else

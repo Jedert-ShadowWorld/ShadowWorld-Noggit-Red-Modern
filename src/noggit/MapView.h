@@ -469,6 +469,8 @@ private:
   void setupMainToolbar();
 
   QWidget* _overlay_widget;
+  QWidget* _objectSteps = nullptr;
+  bool objectPlacementActive() const;
 
   std::vector<std::unique_ptr<Noggit::Tool>> _tools;
   size_t _activeToolIndex = 0;

@@ -76,32 +76,18 @@ namespace Noggit::Road
     vertices.resize(dest);
   }
 
-  void smoothCorner(Branch& branch, std::size_t corner, float reach, float defaultWidth)
+  void Preview::clear(MapView& view)
   {
-    auto& vertices = branch.vertices;
-    if (corner == 0 || corner + 1 >= vertices.size() || reach <= 0.f)
-      return;
-    Vertex middle = vertices[corner], first = vertices[corner - 1], last = vertices[corner + 1];
-    if (middle.width || first.width || last.width)
-      for (auto* point : {&middle, &first, &last})
-        if (point->width == 0.f)
-          point->width = defaultWidth;
-    auto tangentPoint = [&](Vertex end) {
-      float const length = glm::length(horizontal(end.position - middle.position));
-      float const fraction = length > 0.f ? std::min(.45f, reach / length) : 0.f;
-      return Vertex{glm::mix(middle.position, end.position, fraction), std::lerp(middle.width, end.width, fraction)};
-    };
-    auto const before = tangentPoint(first), after = tangentPoint(last);
-    std::array<Vertex, 5> curve;
-    for (std::size_t i = 0; i < curve.size(); ++i)
-    {
-      float const t = static_cast<float>(i) / (curve.size() - 1);
-      curve[i] = {glm::mix(glm::mix(before.position, middle.position, t),
-                          glm::mix(middle.position, after.position, t), t),
-                  std::lerp(std::lerp(before.width, middle.width, t), std::lerp(middle.width, after.width, t), t)};
-    }
-    vertices.erase(vertices.begin() + corner);
-    vertices.insert(vertices.begin() + corner, curve.begin(), curve.end());
+    if (chunks.empty()) return;
+    if (auto* world = view.getWorld())
+      for (auto [x,z] : chunks)
+      {
+        auto* tile = world->mapIndex.getTile(TileIndex(x/16,z/16));
+        if (tile && tile->finishedLoading() && !tile->loading_failed())
+          if (auto* chunk = tile->getChunk(x%16,z%16))
+            chunk->texture_set->setPaintPreview(nullptr);
+      }
+    chunks.clear();
   }
 
   bool available()
@@ -111,8 +97,9 @@ namespace Noggit::Road
   }
 
   Result edit(MapView& view, Stroke const& stroke, scoped_blp_texture_reference const* surface,
-              scoped_blp_texture_reference const* shoulder, bool apply)
+              scoped_blp_texture_reference const* shoulder, bool apply, Preview* preview)
   {
+    if (preview) preview->clear(view);
     auto fail = [](std::string error) {
       Result result;
       result.error = std::move(error);
@@ -128,6 +115,10 @@ namespace Noggit::Road
         || !valid(stroke.rightShoulder, 0.f, 80.f) || !valid(stroke.opacity, .01f, 1.f))
       return fail("The road width, shoulders, or opacity are outside the supported ranges.");
 
+    auto const& spray = stroke.spray;
+    if (!valid(stroke.cornerReach,0.f,80.f) || !valid(spray.amount,0.f,1.f)
+        || !valid(spray.spread,0.f,12.f) || !valid(spray.patchSize,.5f,32.f))
+      return fail("Invalid corner rounding or spray settings.");
     std::map<std::pair<int, int>, std::vector<Segment>> candidates;
     std::size_t vertexCount = 0;
     for (auto const& branch : stroke.branches)
@@ -138,18 +129,24 @@ namespace Noggit::Road
       for (auto const& vertex : branch.vertices)
         if (!valid(vertex.position.x, 0.f, TILESIZE * 64.f) || !valid(vertex.position.z, 0.f, TILESIZE * 64.f)
             || !valid(vertex.position.y, -10000.f, 10000.f)
+            || !valid(vertex.rounding, -1.f, 160.f)
             || (vertex.width != 0.f && !valid(vertex.width, .25f, 160.f)))
           return fail("A road point or its width is outside the supported ranges.");
-      for (std::size_t i = 1; i < branch.vertices.size(); ++i)
+    }
+    for (std::size_t branch = 0; branch < stroke.branches.size(); ++branch)
+    {
+      auto const curve = rounded(stroke.branches,branch,stroke.width,stroke.cornerReach);
+      for (std::size_t i = 1; i < curve.vertices.size(); ++i)
       {
-        Segment segment{branch.vertices[i - 1], branch.vertices[i]};
+        Segment segment{curve.vertices[i - 1], curve.vertices[i]};
         auto const a = horizontal(segment.start.position), b = horizontal(segment.end.position);
         if (glm::length(b - a) < .01f)
           continue;
         if (segment.start.width == 0.f) segment.start.width = stroke.width;
         if (segment.end.width == 0.f) segment.end.width = stroke.width;
         float const pad = .5f * std::max(segment.start.width, segment.end.width)
-                        + std::max({stroke.leftShoulder, stroke.rightShoulder, TEXDETAILSIZE});
+                        + std::max({stroke.leftShoulder, stroke.rightShoulder, TEXDETAILSIZE})
+                        + 1.55f * spray.spread * spray.amount;
         int const startX = static_cast<int>(std::floor((std::min(a.x, b.x) - pad) / CHUNKSIZE));
         int const startZ = static_cast<int>(std::floor((std::min(a.y, b.y) - pad) / CHUNKSIZE));
         int const endX = static_cast<int>(std::floor((std::max(a.x, b.x) + pad) / CHUNKSIZE));
@@ -176,10 +173,10 @@ namespace Noggit::Road
     std::set<TileIndex> touched, conflicts;
     bool const separateShoulder = surface && shoulder && *surface != *shoulder
                                   && (stroke.leftShoulder > 0.f || stroke.rightShoulder > 0.f);
-    auto materialReady = [apply](scoped_blp_texture_reference const* material) {
+    auto materialReady = [apply,preview](scoped_blp_texture_reference const* material) {
       if (!material)
         return true;
-      if (apply)
+      if (apply || preview)
         material->get()->wait_until_loaded();
       return !material->get()->loading_failed();
     };
@@ -208,7 +205,7 @@ namespace Noggit::Road
             if ((holes >> ((z / 8) * 8 + x / 8)) & 1)
               continue;
             auto mask = coverage({chunk->xbase + (x + .5f) * TEXDETAILSIZE,
-                                  chunk->zbase + (z + .5f) * TEXDETAILSIZE}, segments, stroke.leftShoulder, stroke.rightShoulder);
+                                  chunk->zbase + (z + .5f) * TEXDETAILSIZE}, segments, stroke.leftShoulder, stroke.rightShoulder, spray);
             if (mask.footprint > 0.f)
               item.texels.emplace_back(z * 64 + x, mask);
           }
@@ -275,11 +272,50 @@ namespace Noggit::Road
       result.scaleConflicts.push_back({static_cast<int>(index.x), static_cast<int>(index.z)});
     result.ok = true;
     result.changedChunks = edits.size();
-    if (!apply || edits.empty())
+    if ((!apply && !preview) || edits.empty())
       return result;
 
     view.makeCurrent();
     OpenGL::context::scoped_setter const glContext(::gl, view.context());
+    auto paint = [&](TextureSet& textures, ChunkEdit const& item) {
+      int body = textures.texture_id(*surface);
+      if (body < 0) body = textures.addTexture(*surface, stroke.surfaceSettings);
+      int edge = body;
+      if (separateShoulder)
+      {
+        edge = textures.texture_id(*shoulder);
+        if (edge < 0) edge = textures.addTexture(*shoulder, stroke.shoulderSettings);
+      }
+      textures.create_temporary_alphamaps_if_needed();
+      if (auto& alpha = textures.getTempAlphamaps())
+        for (auto const& [index, mask] : item.texels)
+        {
+          float const weight = mask.footprint * stroke.opacity;
+          float const centre = std::min(mask.surface, mask.footprint) * stroke.opacity;
+          for (std::size_t i = 0; i < textures.num(); ++i)
+            (*alpha)[i][index] *= 1.f - weight;
+          (*alpha)[body][index] += centre * 255.f;
+          (*alpha)[edge][index] += (weight - centre) * 255.f;
+        }
+    };
+    if (!apply)
+    {
+      // No actions or temporary paint buffers on the real terrain. Discarding
+      // the render copies queues an upload of the original layers.
+      preview->chunks.reserve(edits.size());
+      for (auto const& item : edits)
+      {
+        if (item.texels.empty()) continue;
+        auto& current = *item.chunk->texture_set;
+        auto draft = current.makePaintPreview();
+        paint(*draft,item);
+        preview->chunks.push_back({int(item.tile.x)*16 + int(item.chunk->px),
+                                   int(item.tile.z)*16 + int(item.chunk->py)});
+        current.setPaintPreview(std::move(draft));
+      }
+      return result;
+    }
+
     NOGGIT_ACTION_MGR->beginAction(&view, (surface ? eCHUNKS_TEXTURE : 0) | (stroke.grade ? eCHUNKS_TERRAIN : 0));
     std::vector<MapChunk*> graded;
     for (auto const& item : edits)
@@ -289,25 +325,7 @@ namespace Noggit::Road
       {
         NOGGIT_CUR_ACTION->registerChunkTextureChange(chunk);
         auto& textures = *chunk->texture_set;
-        int body = textures.texture_id(*surface);
-        if (body < 0) body = textures.addTexture(*surface, stroke.surfaceSettings);
-        int edge = body;
-        if (separateShoulder)
-        {
-          edge = textures.texture_id(*shoulder);
-          if (edge < 0) edge = textures.addTexture(*shoulder, stroke.shoulderSettings);
-        }
-        textures.create_temporary_alphamaps_if_needed();
-        if (auto& alpha = textures.getTempAlphamaps())
-          for (auto const& [index, mask] : item.texels)
-          {
-            float const weight = mask.footprint * stroke.opacity;
-            float const centre = std::min(mask.surface, mask.footprint) * stroke.opacity;
-            for (std::size_t i = 0; i < textures.num(); ++i)
-              (*alpha)[i][index] *= 1.f - weight;
-            (*alpha)[body][index] += centre * 255.f;
-            (*alpha)[edge][index] += (weight - centre) * 255.f;
-          }
+        paint(textures,item);
         textures.markDirty();
       }
       if (!item.vertices.empty())

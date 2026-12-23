@@ -341,12 +341,21 @@ void World::update_selection_pivot()
     {
       if (entry.index() == eEntry_Object)
       {
-        pivot += std::get<selected_object_type>(entry)->pos;
+        auto const& position = std::get<selected_object_type>(entry)->pos;
+        if (_pivotMode == PivotMode::First)
+        {
+          _multi_select_pivot = position;
+          return;
+        }
+        if (_pivotMode == PivotMode::Last)
+          pivot = position;
+        else
+          pivot += position;
         model_count++;
       }
     }
 
-    _multi_select_pivot = pivot / static_cast<float>(model_count);
+    _multi_select_pivot = _pivotMode == PivotMode::Last ? pivot : pivot / static_cast<float>(model_count);
   }
   else
   {
@@ -919,17 +928,16 @@ void World::delete_selected_models()
 
 glm::vec3 World::get_ground_height(glm::vec3 pos)
 {
+  // Projection is a read. for_chunk_at() flags the tile for saving, even
+  // when the caller only wants to draw a guide over the terrain.
+  auto* chunk = for_maybe_chunk_at(pos, [](MapChunk* c) { return c; }).value_or(nullptr);
+  if (!chunk)
+    return pos;
+
   selection_result hits;
-    
-  for_chunk_at(pos, [&](MapChunk* chunk)
-  {
-      {
-        // ray origin should be independent of the object's current y 
-        glm::vec3 ray_pos(pos.x, chunk->getMaxHeight() + 1.0f, pos.z);
-        math::ray intersect_ray(ray_pos, glm::vec3(0.f, -1.f, 0.f));
-        chunk->intersect(intersect_ray, &hits, true);
-      }
-  });
+  glm::vec3 ray_pos(pos.x, chunk->getMaxHeight() + 1.0f, pos.z);
+  math::ray intersect_ray(ray_pos, glm::vec3(0.f, -1.f, 0.f));
+  chunk->intersect(intersect_ray, &hits, true);
 
   if (hits.empty())
   {

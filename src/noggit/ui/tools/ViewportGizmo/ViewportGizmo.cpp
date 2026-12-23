@@ -1,4 +1,5 @@
 #include "ViewportGizmo.hpp"
+#include "GroupTransform.hpp"
 
 #include <noggit/Action.hpp>
 #include <noggit/ActionManager.hpp>
@@ -72,7 +73,10 @@ void ViewportGizmo::handleTransformGizmo(MapView* map_view
                                                    {_multiselection_pivot.x,
                                                     _multiselection_pivot.y,
                                                     _multiselection_pivot.z });
-  float last_pivot_scale = 1.f;
+  float const step = _gizmo_operation == ImGuizmo::TRANSLATE ? _moveStep
+                   : _gizmo_operation == ImGuizmo::ROTATE ? _rotationStep : 0.f;
+  float const increments[] = { step, step, step };
+  auto const* snap = step > 0.f ? increments : nullptr;
 
   switch (gizmo_selection_type)
   {
@@ -82,7 +86,7 @@ void ViewportGizmo::handleTransformGizmo(MapView* map_view
       obj_instance = std::get<selected_object_type>(selection[0]);
       obj_instance->ensureExtents();
       object_matrix = obj_instance->transformMatrix();
-      ImGuizmo::Manipulate(glm::value_ptr(model_view_trs), glm::value_ptr(projection_trs), _gizmo_operation, _gizmo_mode, glm::value_ptr(object_matrix), glm::value_ptr(delta_matrix), nullptr);
+      ImGuizmo::Manipulate(glm::value_ptr(model_view_trs), glm::value_ptr(projection_trs), _gizmo_operation, _gizmo_mode, glm::value_ptr(object_matrix), glm::value_ptr(delta_matrix), snap);
       break;
     }
     case MULTISELECTION:
@@ -90,7 +94,7 @@ void ViewportGizmo::handleTransformGizmo(MapView* map_view
       if (isUsing())
         _last_pivot_scale = ImGuizmo::GetOperationScaleLast();
 
-      ImGuizmo::Manipulate(glm::value_ptr(model_view_trs), glm::value_ptr(projection_trs), _gizmo_operation, _gizmo_mode, glm::value_ptr(pivot_matrix), glm::value_ptr(delta_matrix), nullptr);
+      ImGuizmo::Manipulate(glm::value_ptr(model_view_trs), glm::value_ptr(projection_trs), _gizmo_operation, _gizmo_mode, glm::value_ptr(pivot_matrix), glm::value_ptr(delta_matrix), snap);
       break;
     }
   }
@@ -194,73 +198,9 @@ void ViewportGizmo::handleTransformGizmo(MapView* map_view
         }
         case ImGuizmo::ROTATE:
         {
-          auto rot_euler = glm::degrees(glm::eulerAngles(new_orientation).operator*=(-1.f));
-          auto rot_euler_pivot = glm::eulerAngles(new_orientation);
-
-          if (!_use_multiselection_pivot)
-          {
-            rotation += glm::vec3(math::degrees(rot_euler.x)._, math::degrees(rot_euler.y)._, math::degrees(rot_euler.z)._);
-          }
-          else
-          {
-            //LogDebug << rot_euler.x << " " << rot_euler.y << " " << rot_euler.z << std::endl;
-
-            /*float alpha = math::degrees(rot_euler.x)._;
-            float beta = math::degrees(rot_euler.y)._;
-            float gamma = math::degrees(rot_euler.z)._;
-
-            glm::mat3 rotation_matrix = glm::mat3(
-                        cos(beta)*cos(gamma),                                    -cos(beta)*sin(gamma),                                   sin(beta),
-                        cos(alpha)*sin(gamma) + cos(gamma)*sin(alpha)*sin(beta), cos(alpha)*cos(gamma) - sin(alpha)*sin(beta)*sin(gamma), -cos(beta)*sin(alpha),
-                        sin(alpha)*sin(gamma) - cos(alpha)*cos(gamma)*sin(beta), cos(gamma)*sin(alpha) + cos(alpha)*sin(beta)*sin(gamma), cos(alpha)*cos(beta)
-                        );
-
-            rotation.x += atan(-rotation_matrix[1].z / rotation_matrix[2].z);
-            rotation.z += atan(-rotation_matrix[0].y / rotation_matrix[0].x);*/
-
-            float beta = math::degrees(rot_euler.y)._;
-            rotation.y += atan(sin(beta) / (sqrt(1 - pow(sin(beta), 2))));
-
-            // building model matrix
-            glm::mat4 model_transform = object_matrix;
-
-            // only translation of pivot
-            glm::mat4 transformed_pivot = pivot_matrix;
-
-            // model matrix relative to translated pivot
-            glm::mat4 model_transform_rel = glm::inverse(transformed_pivot) * model_transform;
-
-            // rotate multiselection in same direction as user want
-            glm::mat4 gizmo_rotation = glm::mat4_cast(glm::quat(new_orientation.w, glm::eulerAngles(new_orientation).operator*=(-1.f)));
-
-            glm::mat4 _transformed_pivot_rot = transformed_pivot * gizmo_rotation;
-
-            // apply transform to model matrix
-            glm::mat4 result_matrix = _transformed_pivot_rot * model_transform_rel;
-
-            glm::vec3 rot_result_scale;
-            glm::quat rot_result_orientation;
-            glm::vec3 rot_result_translation;
-            glm::vec3 rot_result_skew_;
-            glm::vec4 rot_result_perspective_;
-
-            glm::decompose(result_matrix,
-                           rot_result_scale,
-                           rot_result_orientation,
-                           rot_result_translation,
-                           rot_result_skew_,
-                           rot_result_perspective_
-            );
-
-            rot_result_orientation = glm::conjugate(rot_result_orientation);
-
-            auto rot_result_orientation_euler = glm::degrees(glm::eulerAngles(rot_result_orientation));
-
-            pos = {rot_result_translation.x, rot_result_translation.y, rot_result_translation.z};
-            //rotation = {rot_result_orientation_euler.x, rot_result_orientation_euler.y, rot_result_orientation_euler.z};
-
-          }
-
+          auto const pivot = _use_multiselection_pivot ? _multiselection_pivot : pos;
+          rotateGroupMember(pos, rotation, pivot, glm::mat3(delta_matrix));
+          obj_instance->normalizeDirection();
           break;
         }
         case ImGuizmo::SCALE:
@@ -347,9 +287,10 @@ void ViewportGizmo::handleTransformGizmo(MapView* map_view
     }
   }
   if (_world)
+  {
     _world->update_selected_model_groups();
-
-  _world->update_selection_pivot();
+    _world->update_selection_pivot();
+  }
 }
 
 void ViewportGizmo::ViewportGizmo::setCurrentGizmoOperation(ImGuizmo::OPERATION operation)

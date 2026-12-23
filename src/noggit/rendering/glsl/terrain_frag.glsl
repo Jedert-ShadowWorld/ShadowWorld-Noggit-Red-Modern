@@ -560,6 +560,30 @@ bool skipped_grass_cell(vec4 rows)
   return (uint(rows[bit / 16u]) & (1u << (bit % 16u))) != 0u;
 }
 
+vec3 grass_overlay(vec3 base, int flags, ivec2 exclusions, vec4 skipped)
+{
+  if ((flags & 2) != 0)
+  {
+    bool blocked = ground_effect_bit(exclusions);
+    if (blocked)
+      base = mix(base, vec3(1.0, 0.06, 0.10), 0.56);
+    else if (skipped_grass_cell(skipped))
+      base = mix(base, vec3(1.0, 0.53, 0.04), 0.65);
+    else
+      base = mix(base, vec3(0.06, 0.86, 0.36), 0.28);
+  }
+  if ((flags & 4) != 0)
+  {
+    // Same chunk-local coordinates as the ADT mask. Fade subpixel cells.
+    vec2 width = max(fwidth(vary_texcoord), vec2(0.00001));
+    vec2 edge = abs(fract(vary_texcoord + 0.5) - 0.5) / width;
+    vec2 line = (1.0 - smoothstep(vec2(0.15), vec2(1.1), edge))
+              * (1.0 - smoothstep(vec2(0.08), vec2(0.25), width));
+    base = mix(base, vec3(0.95, 0.98, 1.0), 0.86 * max(line.x, line.y));
+  }
+  return base;
+}
+
 void main()
 {
   float dist_from_camera = distance(camera, vary_position);
@@ -661,21 +685,16 @@ void main()
     }
   }
 
-  // render mode for ge doodads enabled on chunk unit. no_render set = white
-  if(draw_noeffectdoodad_overlay != 0)
+  if (draw_noeffectdoodad_overlay == 1)
   {
-    if (draw_noeffectdoodad_overlay == 2 && skipped_grass_cell(instances[instanceID].ChunkGroundEffectColor))
-      out_color.rgb = mix(out_color.rgb, vec3(1.0, 0.53, 0.04), 0.65);
-    else if (ground_effect_bit(instances[instanceID].ChunkDoodadsEnabled2_ChunksLayerEnabled2.rg))
-    {
-      // if set, draw chunk in white
-      out_color.rgb = mix(vec3(1.0), out_color.rgb, 0.5);
-    }
-    else
-    {
-      // else, draw in black(default)
-      out_color.rgb = mix(vec3(0.0), out_color.rgb, 0.5);
-    }
+    bool blocked = ground_effect_bit(instances[instanceID].ChunkDoodadsEnabled2_ChunksLayerEnabled2.rg);
+    out_color.rgb = mix(out_color.rgb, vec3(float(blocked)), 0.5);
+  }
+  else if (draw_noeffectdoodad_overlay != 0)
+  {
+    out_color.rgb = grass_overlay(out_color.rgb, draw_noeffectdoodad_overlay,
+        instances[instanceID].ChunkDoodadsEnabled2_ChunksLayerEnabled2.rg,
+        instances[instanceID].ChunkGroundEffectColor);
   }
 
   if(draw_impass_overlay != 0 && instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.g != 0)

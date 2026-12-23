@@ -14,6 +14,7 @@
 #include <QtGui/QStandardItemModel>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
+#include <QLineEdit>
 #include <QtWidgets/QVBoxLayout>
 
 #include <string>
@@ -160,7 +161,7 @@ namespace Noggit
       search_filter->sort (0, Qt::AscendingOrder);
 
 
-      auto filter (new QComboBox);
+      auto filter = _search = new QComboBox(this);
       filter->setEditable (true);
       filter->addItems ( { "", "base", "brick", "brush", "bush", "cobblestone"
                          , "crack", "creep", "crop", "crystal", "dark", "dead"
@@ -171,12 +172,22 @@ namespace Noggit
                          , "smooth", "snow", "water", "waves", "web", "weed"
                          }
                        );
-      connect ( filter, &QComboBox::currentTextChanged
-              , [=] (QString text)
-                {
-                  search_filter->setFilterRegExp (text);
-                }
-              );
+      // Preserve the painter's search when looking for road materials.
+      _roadSearch = new QComboBox(this);
+      _roadSearch->setEditable(true);
+      _roadSearch->setObjectName("roadMaterialSearch");
+      _roadSearch->setInsertPolicy(QComboBox::NoInsert);
+      _roadSearch->addItems({"", "road", "path", "pavement", "cobble", "brick", "stone", "gravel", "dirt", "sand", "mud", "grass"});
+      _roadSearch->lineEdit()->setPlaceholderText(tr("Search road materials"));
+      _roadSearch->lineEdit()->setClearButtonEnabled(true);
+      _roadSearch->setMinimumContentsLength(20);
+      _roadSearch->hide();
+      for (auto* search : {_search, _roadSearch})
+        connect(search, &QComboBox::currentTextChanged, this, [this, search_filter, search](QString const& text)
+        {
+          if (!search->isHidden())
+            search_filter->setFilterRegExp(text);
+        });
 
       auto texture_filter_box(new QCheckBox("only with specular texture variant"));
 
@@ -193,6 +204,7 @@ namespace Noggit
       texture_filter_box->setChecked(true);
 
       auto list = new TextureList(this);
+      _textures = list;
       list->setEditTriggers (QAbstractItemView::NoEditTriggers);
       list->setViewMode (QListView::IconMode);
       list->setMovement (QListView::Static);
@@ -231,9 +243,23 @@ namespace Noggit
       top_bar->addStretch();
       top_bar->addWidget (texture_filter_box);
       top_bar->addWidget (filter);
+      top_bar->addWidget(_roadSearch);
       layout->addWidget (list);
 
       resize(155 * 5 + 35, height());
+    }
+
+    void tileset_chooser::setRoadMode(bool enabled)
+    {
+      if (enabled == !_roadSearch->isHidden())
+        return;
+      _textures->clearSelection();
+      _search->setVisible(!enabled);
+      _roadSearch->setVisible(enabled);
+      setMinimumHeight(enabled ? 220 : 490);
+      auto* proxy = qobject_cast<QSortFilterProxyModel*>(_textures->model());
+      proxy->setFilterCaseSensitivity(enabled ? Qt::CaseInsensitive : Qt::CaseSensitive);
+      proxy->setFilterRegExp((enabled ? _roadSearch : _search)->currentText());
     }
 
     // selected_texture:

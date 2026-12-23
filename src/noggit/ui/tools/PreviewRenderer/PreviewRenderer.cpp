@@ -704,7 +704,10 @@ void PreviewRenderer::upload()
 
   }
 
-  setModel("world/wmo/azeroth/buildings/human_farm/farm.wmo");
+  // renderToPixmap already keyed this frame by the requested asset. Never
+  // replace a loaded model while initializing its GL programs.
+  if (_model_instances.empty() && _wmo_instances.empty())
+    setModel(_filename.empty() ? "world/wmo/azeroth/buildings/human_farm/farm.wmo" : _filename);
 
   auto background_color = _settings->value("assetBrowser/background_color",
     QVariant::fromValue(QColor(127, 127, 127))).value<QColor>();

@@ -21,7 +21,8 @@ foreach(name IN ITEMS
     retail_skin wmo_group_ids map_preview_quality retail_m2_animation particle_uv
     retail_world_tables retail_map_texture retail_root_layout
     retail_object_tables retail_object_transfer terrain_holes modern_texture_metadata terrain_mask_weights
-    road_stroke_geometry retail_terrain_patch mapping_masks mapping_batch_edit
+    road_stroke_geometry group_transform row_fit path_layout volume_select module_snap
+    retail_terrain_patch mapping_masks mapping_batch_edit
     mapping_mask_painter mapping_height_audit)
   noggit_test(${name} ${name}.cpp)
 endforeach()
@@ -37,7 +38,7 @@ noggit_test(retail_map_lights retail_map_lights.cpp
 
 find_package(Qt5 QUIET COMPONENTS Core Widgets)
 if(Qt5_FOUND)
-  foreach(name IN ITEMS project_bookmark render_preview_settings)
+  foreach(name IN ITEMS project_bookmark render_preview_settings scatter_brush prefab_data)
     noggit_test(${name} ${name}.cpp)
     target_link_libraries(${name} PRIVATE Qt5::Core)
   endforeach()
@@ -144,6 +145,8 @@ if(WIN32)
       VERBATIM)
     noggit_test(${name} "${output}")
   endfunction()
+  noggit_method_test(m2_placement_move m2-placement
+    "${NOGGIT_SOURCE}/noggit/ModelInstance.cpp")
   noggit_method_test(m2_texture_lifecycle m2-lifecycle
     "${NOGGIT_SOURCE}/noggit/rendering/ModelRender.cpp" "${NOGGIT_SOURCE}/noggit/Model.cpp")
   noggit_method_test(line_render_lifecycle line-render

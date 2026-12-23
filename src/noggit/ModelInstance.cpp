@@ -55,6 +55,10 @@ ModelInstance::ModelInstance(ModelInstance&& other) noexcept
   scale = other.scale;
   extents[0] = other.extents[0];
   extents[1] = other.extents[1];
+  // A freshly placed model can already have clean extents. In that case
+  // ensureExtents() will not rebuild either transform after this move.
+  bounding_radius = other.bounding_radius;
+  _transform_mat = other._transform_mat;
   _transform_mat_inverted = other._transform_mat_inverted;
   _context = other._context;
   uid = other.uid;
@@ -73,6 +77,8 @@ ModelInstance& ModelInstance::operator= (ModelInstance&& other) noexcept
   std::swap(size_cat, other.size_cat);
   std::swap(_need_recalc_extents, other._need_recalc_extents);
   std::swap(extents, other.extents);
+  std::swap(bounding_radius, other.bounding_radius);
+  std::swap(_transform_mat, other._transform_mat);
   std::swap(_transform_mat_inverted, other._transform_mat_inverted);
   std::swap(_context, other._context);
   return *this;

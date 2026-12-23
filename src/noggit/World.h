@@ -119,8 +119,19 @@ public:
 
   Noggit::Rendering::WorldRender* renderer();
 
+  enum class PivotMode { Center, First, Last };
+  void setPivotMode(PivotMode mode)
+  {
+    _pivotMode = mode;
+    update_selection_pivot();
+  }
+
   void update_selection_pivot();
   std::optional<glm::vec3> const& multi_select_pivot() const;
+
+private:
+  PivotMode _pivotMode = PivotMode::Center;
+public:
 
   // Selection related methods.
   bool is_selected(selection_type selection);

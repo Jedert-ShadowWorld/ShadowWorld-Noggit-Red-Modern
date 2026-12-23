@@ -302,14 +302,17 @@ namespace Noggit
           tool_layout->addWidget(_heightmapping_group);
       }
       
-      auto geffect_tools_btn(new QPushButton(retail ? tr("Grass brush") : tr("Ground effects"), this));
-      geffect_tools_btn->setObjectName("openGroundEffectsTool");
-      // Brush stack instances route their mouse input to the stamp tool.
-      geffect_tools_btn->setVisible(!retail || parent == map_view);
-      if (retail)
-        geffect_tools_btn->setToolTip(tr("Block or restore grass and pick a grass layer from the map."));
-      tool_layout->addWidget(geffect_tools_btn);
-      tool_layout->setAlignment(geffect_tools_btn, Qt::AlignTop);
+      if (!retail)
+      {
+        auto* button = new QPushButton(tr("Ground effects"), this);
+        button->setObjectName("openGroundEffectsTool");
+        tool_layout->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this]
+        {
+          _ground_effect_tool->show();
+          _ground_effect_tool->raise();
+        });
+      }
 
       auto anim_widget (new QWidget (this));
       auto anim_layout (new QFormLayout (anim_widget));
@@ -471,14 +474,6 @@ namespace Noggit
                   emit texturePaletteToggled();
                 }
               );
-
-      connect(geffect_tools_btn, &QPushButton::clicked
-          , [=]()
-          {
-              _ground_effect_tool->show();
-              _ground_effect_tool->raise();
-          }
-      );
 
       connect ( _radius_slider, &Noggit::Ui::Tools::UiCommon::ExtendedSlider::valueChanged
           , [&] (double v)
@@ -1138,7 +1133,7 @@ namespace Noggit
 
     texturing_mode texturing_tool::getTexturingMode() const
     {
-      if (_ground_effect_tool->isVisible())
+      if (_ground_effect_tool->usesCellBrush() ? !_ground_effect_tool->isHidden() : _ground_effect_tool->isVisible())
         return texturing_mode::ground_effect;
       else
         return _texturing_mode;

@@ -106,6 +106,8 @@
 #include <QtWidgets/QDockWidget>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QMenuBar>
+#include <QComboBox>
+#include <QHBoxLayout>
 #include <QtWidgets/QOpenGLWidget>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QStatusBar>
@@ -402,16 +404,24 @@ editing_mode MapView::get_editing_mode() const
   return terrainMode;
 }
 
+bool MapView::objectPlacementActive() const
+{
+  auto const index = static_cast<std::size_t>(editing_mode::object);
+  return index < _tools.size() && _tools[index]
+      && static_cast<Noggit::ObjectTool const*>(_tools[index].get())->placementActive();
+}
+
 void MapView::setToolPropertyWidgetVisibility(editing_mode mode)
 {
   _tool_panel_dock->setCurrentTool(mode);
+  _objectSteps->setVisible(mode == editing_mode::object);
 
   switch (mode)
   {
 
   case editing_mode::object:
     _asset_browser_dock->setVisible(!ui_hidden && _settings->value("map_view/asset_browser", false).toBool());
-    _viewport_overlay_ui->gizmoBar->setVisible(!ui_hidden);
+    _viewport_overlay_ui->gizmoBar->setVisible(!ui_hidden && !objectPlacementActive());
     break;
   default:
     break;
@@ -519,6 +529,47 @@ void MapView::setupViewportOverlay()
   _viewport_overlay_ui->gizmoRotateButton->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::Icons::GIZMO_ROTATE));
   _viewport_overlay_ui->gizmoScaleButton->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::Icons::GIZMO_SCALE));
   _viewport_overlay_ui->gizmoTranslateButton->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::Icons::GIZMO_TRANSLATE));
+
+  _objectSteps = new QWidget(_viewport_overlay_ui->gizmoBar);
+  _objectSteps->setObjectName("objectSteps");
+  auto* steps = new QHBoxLayout(_objectSteps);
+  steps->setContentsMargins(4, 0, 0, 0);
+  steps->setSpacing(3);
+  auto addStep = [this, steps](QString const& name, QString const& off, QString const& unit,
+                               std::initializer_list<float> values, auto setter)
+  {
+    auto* box = new QComboBox(_objectSteps);
+    box->setObjectName(name);
+    box->setFocusPolicy(Qt::ClickFocus);
+    box->addItem(off, 0.f);
+    for (float value : values)
+      box->addItem(QString::number(value) + unit, value);
+    connect(box, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, box, setter](int)
+    {
+      (_transform_gizmo.*setter)(box->currentData().toFloat());
+    });
+    steps->addWidget(box);
+    return box;
+  };
+  using Gizmo = Noggit::Ui::Tools::ViewportGizmo::ViewportGizmo;
+  addStep("objectMoveStep", tr("Move: free"), tr(" yd"), {0.05f, 0.1f, 0.25f, 0.5f, 1.f, 2.f, 5.f},
+          &Gizmo::setMoveStep)->setToolTip(tr("Move in steps from the start of the gizmo drag."));
+  addStep("objectTurnStep", tr("Turn: free"), tr("°"), {1.f, 5.f, 15.f, 30.f, 45.f, 90.f},
+          &Gizmo::setRotationStep)->setToolTip(tr("Snap gizmo rotation to an angle."));
+  auto* pivot = new QComboBox(_objectSteps);
+  pivot->setObjectName("groupPivot");
+  pivot->setFocusPolicy(Qt::ClickFocus);
+  pivot->addItems({tr("Pivot: center"), tr("Pivot: first"), tr("Pivot: last")});
+  pivot->setToolTip(tr("Use the group center or the first or last selected object. Enable Rotate around pivot point for group rotation."));
+  connect(pivot, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index)
+  {
+    _world->setPivotMode(static_cast<World::PivotMode>(index));
+    emit rotationChanged();
+    update();
+  });
+  steps->addWidget(pivot);
+  _viewport_overlay_ui->gizmoBar->layout()->addWidget(_objectSteps);
+  _objectSteps->hide();
 
   connect(this, &MapView::resized
     ,[this]()
@@ -1056,7 +1107,7 @@ void MapView::setupEditMenu()
   edit_menu->addSeparator();
   ADD_ACTION(edit_menu, "Delete", Qt::Key_Delete, [this]
     {
-      if (get_editing_mode() == editing_mode::object)
+      if (get_editing_mode() == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION)
       {
         NOGGIT_ACTION_MGR->beginAction(this, Noggit::ActionFlags::eOBJECTS_REMOVED);
         DeleteSelectedObjects();
@@ -1082,12 +1133,14 @@ void MapView::setupEditMenu()
   ADD_ACTION (edit_menu, "Reset rotation", "Ctrl+R",
               [this]
               {
+                if (NOGGIT_CUR_ACTION || (terrainMode == editing_mode::object && objectPlacementActive())) return;
                 NOGGIT_ACTION_MGR->beginAction(this, Noggit::ActionFlags::eOBJECTS_TRANSFORMED);
                 ResetSelectedObjectRotation();
                 NOGGIT_ACTION_MGR->endAction();
               });
   ADD_ACTION (edit_menu, "Set to ground", Qt::Key_PageDown,
               [this] {
+                if (NOGGIT_CUR_ACTION || (terrainMode == editing_mode::object && objectPlacementActive())) return;
                 NOGGIT_ACTION_MGR->beginAction(this, Noggit::ActionFlags::eOBJECTS_TRANSFORMED);
                 snap_selected_models_to_the_ground();
                 NOGGIT_ACTION_MGR->endAction();
@@ -2472,7 +2525,7 @@ void MapView::setupHotkeys()
                   }
                 }
               }
-    , [&] { return terrainMode == editing_mode::object && !NOGGIT_CUR_ACTION; }
+    , [&] { return terrainMode == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION; }
   );
 
   addHotkey ( Qt::Key_H
@@ -2481,7 +2534,7 @@ void MapView::setupHotkeys()
               {
                 _draw_hidden_models.toggle();
               }
-    , [&] { return terrainMode == editing_mode::object && !NOGGIT_CUR_ACTION; }
+    , [&] { return terrainMode == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION; }
   );
 
   addHotkey(Qt::Key_R, MOD_space, "setBrushLevelMinMax"_hash);
@@ -2493,7 +2546,7 @@ void MapView::setupHotkeys()
                 ModelManager::clear_hidden_models();
                 WMOManager::clear_hidden_wmos();
               }
-    , [&] { return terrainMode == editing_mode::object && !NOGGIT_CUR_ACTION; }
+    , [&] { return terrainMode == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION; }
   );
 
   addHotkey(Qt::Key_F, MOD_space, "toggleLock"_hash);
@@ -2510,7 +2563,7 @@ void MapView::setupHotkeys()
                 emit rotationChanged();
                 NOGGIT_ACTION_MGR->endAction();
               }
-    , [&] { return terrainMode == editing_mode::object && !NOGGIT_CUR_ACTION; }
+    , [&] { return terrainMode == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION; }
   );
 
   addHotkey(Qt::Key_Plus, MOD_alt, "increaseRadius"_hash);
@@ -3155,7 +3208,8 @@ void MapView::paintGL()
   if (!assistantCapture) _last_update = now;
 
   bool const toolGizmo = _gizmo_on.get() && activeTool()->hasIndependentGizmo();
-  if (_gizmo_on.get() && (toolGizmo || _world->has_selection()))
+  bool const placement = terrainMode == editing_mode::object && objectPlacementActive();
+  if (!placement && _gizmo_on.get() && (toolGizmo || _world->has_selection()))
   {
     ImGui::SetCurrentContext(_imgui_context);
     QtImGui::newFrame();
@@ -3295,6 +3349,10 @@ MapView::~MapView()
       if (_tools[static_cast<int>(editing_mode::paint)])
       {
         _tools[static_cast<int>(editing_mode::paint)]->unload();
+      }
+      if (_tools.size() > static_cast<std::size_t>(editing_mode::object) && _tools[static_cast<int>(editing_mode::object)])
+      {
+        _tools[static_cast<int>(editing_mode::object)]->unload();
       }
     }
 
@@ -4386,12 +4444,18 @@ void MapView::mousePressEvent(QMouseEvent* event)
   makeCurrent();
   OpenGL::context::scoped_setter const _(::gl, context());
 
-  activeTool()->onMousePress({
+  // A modifier can change between ticks. Use the actual click for branching,
+  // inserting a road node and sampling a placement model.
+  auto* tool = activeTool().get();
+  auto* painter = dynamic_cast<Noggit::TexturingTool*>(tool);
+  bool const road = painter && painter->roadActive();
+  tool->onMousePress({
       .button = event->button(),
       .mouse_position = event->pos(),
-      .mod_shift_down = _mod_shift_down,
-      .mod_ctrl_down = _mod_ctrl_down,
-      .mod_alt_down = _mod_alt_down,
+      .mod_shift_down = road ? event->modifiers().testFlag(Qt::ShiftModifier) : _mod_shift_down,
+      .mod_ctrl_down = road || (terrainMode == editing_mode::object && objectPlacementActive())
+                     ? event->modifiers().testFlag(Qt::ControlModifier) : _mod_ctrl_down,
+      .mod_alt_down = road ? event->modifiers().testFlag(Qt::AltModifier) : _mod_alt_down,
       .mod_num_down = _mod_num_down,
       .mod_space_down = _mod_space_down,
       });

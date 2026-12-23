@@ -115,6 +115,12 @@ public:
 
   void uploadAlphamapData(bool upload_ext_layers);
 
+  // Only terrain drawing reads the draft. Save, history and ground effects
+  // always use this chunk's real layers.
+  std::unique_ptr<TextureSet> makePaintPreview() const;
+  void setPaintPreview(std::unique_ptr<TextureSet> preview);
+  TextureSet* renderLayers() { return _paintPreview ? _paintPreview.get() : this; }
+
   bool apply_alpha_changes();
 
   void create_temporary_alphamaps_if_needed();
@@ -187,6 +193,8 @@ private:
 
 
   MapChunk* _chunk;
+  std::unique_ptr<TextureSet> _paintPreview;
+  bool _renderOnly = false;
 
   std::vector<scoped_blp_texture_reference> textures;
   std::array<std::unique_ptr<Alphamap>, MAX_ALPHAMAPS> alphamaps;

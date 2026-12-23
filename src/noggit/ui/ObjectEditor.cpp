@@ -15,6 +15,7 @@
 #include <noggit/ui/HelperModels.h>
 #include <noggit/ui/ModelImport.h>
 #include <noggit/ui/ObjectEditor.h>
+#include <noggit/ui/PrefabLibrary.hpp>
 #include <noggit/ui/RotationEditor.h>
 #include <noggit/ui/FontNoggit.hpp>
 #include <noggit/ui/tools/AssetBrowser/Ui/AssetBrowser.hpp>
@@ -121,6 +122,10 @@ namespace Noggit
       QPushButton* object_palette_btn = new QPushButton("Object palette", this);
       object_palette_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::palette));
       layout->addWidget(object_palette_btn);
+      auto* prefabs = new QPushButton(tr("Prefabs"), this);
+      prefabs->setObjectName("openPrefabLibrary");
+      layout->addWidget(prefabs);
+      connect(prefabs, &QPushButton::clicked, this, [this] { Noggit::Ui::showPrefabLibrary(*_map_view); });
 
       _wmo_group = new QGroupBox("Selected WMO Options");
       auto wmo_layout = new QFormLayout(_wmo_group);

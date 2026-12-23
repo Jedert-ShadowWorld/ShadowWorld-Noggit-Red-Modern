@@ -59,6 +59,7 @@ namespace Noggit
         {
             QRadioButton* restore = nullptr;
             QComboBox* layers = nullptr;
+            QCheckBox* grid = nullptr;
             QCheckBox* mask = nullptr;
             QCheckBox* details = nullptr;
             QLabel* hover = nullptr;
@@ -99,20 +100,33 @@ namespace Noggit
                 return label;
             };
 
-            _brush_grup_box = new QGroupBox(tr("Shift + left click to paint"), this);
+            _brush_grup_box = new QGroupBox(tr("Grass · Shift + left drag"), this);
             auto* actions = new QVBoxLayout(_brush_grup_box);
-            _paint_exclusion = new QRadioButton(tr("Paint Exclusion"), _brush_grup_box);
+            _paint_exclusion = new QRadioButton(tr("Remove grass and block regrowth"), _brush_grup_box);
             _paint_exclusion->setObjectName("grassExclude");
-            brush.restore = new QRadioButton(tr("Restore grass"), _brush_grup_box);
+            brush.restore = new QRadioButton(tr("Allow grass again"), _brush_grup_box);
             brush.restore->setObjectName("grassRestore");
             brush.restore->setToolTip(tr("Clear the exclusion. Grass appears where the active layer has a grass set."));
-            _paint_effect = new QRadioButton(tr("Paint grass from layer"), _brush_grup_box);
+            _paint_effect = new QRadioButton(tr("Add or replace grass from a layer"), _brush_grup_box);
             _paint_effect->setObjectName("grassPaint");
             _paint_exclusion->setChecked(true);
             actions->addWidget(_paint_exclusion);
             actions->addWidget(brush.restore);
             actions->addWidget(_paint_effect);
-            addNote(actions, tr("Ctrl + left click restores grass in Paint Exclusion. Painting a layer keeps exclusions."));
+            auto* hint = addNote(actions, {});
+            hint->setMinimumHeight(fontMetrics().lineSpacing() * 3);
+            auto describeAction = [this, hint]
+            {
+                if (_paint_exclusion->isChecked())
+                    hint->setText(tr("Blocks growth until restored. Ctrl + left click removes the block."));
+                else if (_cellBrush->restore->isChecked())
+                    hint->setText(tr("Removes the block. Grass grows if the layer has a grass set."));
+                else
+                    hint->setText(tr("Left click terrain to sample a layer. Paint where it exists. Blocks stay in place."));
+            };
+            for (auto* mode : {_paint_exclusion, brush.restore, _paint_effect})
+                connect(mode, &QRadioButton::toggled, this, describeAction);
+            describeAction();
 
             brush.layers = new QComboBox(_brush_grup_box);
             brush.layers->setObjectName("grassSource");
@@ -121,7 +135,6 @@ namespace Noggit
             brush.layers->addItem(tr("Left click terrain to pick a layer"));
             brush.layers->setEnabled(false);
             actions->addWidget(brush.layers);
-            addNote(actions, tr("Left click terrain to sample existing layers. Drag with Alt + left click to resize."));
             connect(brush.layers, qOverload<int>(&QComboBox::activated), this, [this](int)
             {
                 _paint_effect->setChecked(true);
@@ -138,21 +151,33 @@ namespace Noggit
             _effect_radius_slider->setValue(0);
             _effect_radius_slider->setPrefix(tr("Radius (yd)"));
             layout->addWidget(_effect_radius_slider);
-            auto* single = new QPushButton(tr("One cell (radius 0)"), this);
+            auto* single = new QPushButton(tr("Paint one cell (reset radius)"), this);
             single->setObjectName("grassSingleCell");
             connect(single, &QPushButton::clicked, this, [this] { _effect_radius_slider->setValue(0); });
             layout->addWidget(single);
 
             auto* preview = new QGroupBox(tr("Preview"), this);
             auto* previewLayout = new QVBoxLayout(preview);
-            brush.mask = new QCheckBox(tr("White: excluded   ·   Amber: skipped by brush"), preview);
+            brush.grid = new QCheckBox(tr("Show grass grid (8 × 8 per chunk)"), preview);
+            brush.grid->setObjectName("grassGrid");
+            brush.grid->setChecked(true);
+            previewLayout->addWidget(brush.grid);
+            brush.mask = new QCheckBox(tr("Show blocked and allowed cells"), preview);
             brush.mask->setObjectName("grassMask");
             brush.mask->setChecked(true);
             brush.details = new QCheckBox(tr("Show grass models"), preview);
             brush.details->setObjectName("grassDetails");
             brush.details->setChecked(_map_view->getWorld()->renderer()->_draw_detail_doodads);
             previewLayout->addWidget(brush.mask);
+            auto* legend = addNote(previewLayout, tr("Red = blocked · Green = allowed · Amber = skipped by brush. Allowed cells need a grass set to grow."));
+            legend->setMinimumHeight(fontMetrics().lineSpacing() * 3);
+            connect(brush.mask, &QCheckBox::toggled, legend, &QWidget::setVisible);
             previewLayout->addWidget(brush.details);
+            connect(brush.grid, &QCheckBox::toggled, this, [this]
+            {
+                updateTerrainUniformParams();
+                _map_view->update();
+            });
             connect(brush.mask, &QCheckBox::toggled, this, [this]
             {
                 _cellBrush->clearHighlights(_map_view->getWorld());
@@ -170,7 +195,7 @@ namespace Noggit
             layout->addWidget(preview);
             brush.result = addNote(layout, tr("Changes affect cells only. Undo with Ctrl + Z."));
             brush.result->setObjectName("grassResult");
-            brush.result->setMinimumHeight(fontMetrics().lineSpacing() * 3);
+            brush.result->setMinimumHeight(fontMetrics().lineSpacing() * 4);
             layout->addStretch();
         }
 
@@ -700,26 +725,26 @@ namespace Noggit
         {
             auto& brush = *_cellBrush;
             auto cell = _map_view->getWorld()->groundEffectCellAt(position);
-            brush.layers->clear();
-            brush.samples.clear();
+            decltype(brush.samples) samples;
             GroundEffectBrush::Source active;
             if (cell)
             {
                 auto* textures = cell->chunk->getTextureSet();
-                brush.samples = textures->groundEffectSources(cell->x, cell->z);
+                samples = textures->groundEffectSources(cell->x, cell->z);
                 auto slot = textures->getDoodadActiveLayerIdAt(cell->x, cell->z);
                 if (slot < textures->num())
                     active = textures->groundEffectSource(slot);
             }
-            brush.layers->setEnabled(!brush.samples.empty());
-            _paint_effect->setChecked(true);
-            if (brush.samples.empty())
+            if (samples.empty())
             {
-                brush.layers->addItem(tr("No usable layer"));
                 brush.result->setText(tr("No unique grass layer with coverage here. Pick another cell."));
                 return;
             }
 
+            brush.samples = std::move(samples);
+            brush.layers->clear();
+            brush.layers->setEnabled(true);
+            _paint_effect->setChecked(true);
             for (auto const& source : brush.samples)
             {
                 auto path = QString::fromStdString(source.texture).replace('\\', '/');
@@ -780,7 +805,7 @@ namespace Noggit
 
             if (ctrl && !_paint_exclusion->isChecked())
             {
-                feedback->setText(tr("Use Shift + left click for this mode. Ctrl restores only in Paint Exclusion."));
+                feedback->setText(tr("Use Shift + left click for this mode. Ctrl restores only in Remove mode."));
                 return;
             }
             Mode const mode = _paint_effect->isChecked() ? Mode::Source
@@ -882,7 +907,10 @@ namespace Noggit
                 _map_view->getWorld()->renderer()->getTerrainParamsUniformBlock()->draw_groundeffect_layerid_overlay = render_placement_map_overlay();
                 _map_view->getWorld()->renderer()->markTerrainParamsUniformBlockDirty();
             }
-            int const overlay = render_exclusion_map_overlay() ? (_cellBrush ? 2 : 1) : 0;
+            // Terrain overlay bits: legacy 1, Retail permissions 2, cell boundaries 4.
+            int overlay = render_exclusion_map_overlay() ? (_cellBrush ? 2 : 1) : 0;
+            if (_cellBrush && isVisible() && _cellBrush->grid->isChecked())
+                overlay |= 4;
             if (_map_view->getWorld()->renderer()->getTerrainParamsUniformBlock()->draw_noeffectdoodad_overlay != overlay)
             {
                 _map_view->getWorld()->renderer()->getTerrainParamsUniformBlock()->draw_noeffectdoodad_overlay = overlay;
@@ -1355,7 +1383,7 @@ namespace Noggit
 
         bool GroundEffectsTool::render_mode() const
         {
-          return _cellBrush ? _cellBrush->mask->isChecked() : _render_group_box->isChecked();
+          return _cellBrush ? (_cellBrush->grid->isChecked() || _cellBrush->mask->isChecked()) : _render_group_box->isChecked();
         }
 
         void GroundEffectsTool::delete_renderer()

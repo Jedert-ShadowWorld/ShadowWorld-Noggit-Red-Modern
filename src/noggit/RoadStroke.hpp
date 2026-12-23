@@ -16,6 +16,8 @@ namespace Noggit::Road
     float leftShoulder = 1.5f;
     float rightShoulder = 1.5f;
     float opacity = 1.f;
+    float cornerReach = 0.f;
+    Spray spray;
     bool grade = false;
     std::optional<texture_heightmapping_data> surfaceSettings;
     std::optional<texture_heightmapping_data> shoulderSettings;
@@ -33,10 +35,16 @@ namespace Noggit::Road
     std::vector<std::array<int, 2>> scaleConflicts;
   };
 
+  struct Preview
+  {
+    // Tile streaming can destroy a chunk while a draft is open.
+    std::vector<std::array<int, 2>> chunks;
+    void clear(MapView& view);
+  };
+
   bool available();
   Result edit(MapView& view, Stroke const& stroke, scoped_blp_texture_reference const* surface,
-              scoped_blp_texture_reference const* shoulder, bool apply);
+              scoped_blp_texture_reference const* shoulder, bool apply, Preview* preview = nullptr);
 
   void simplify(Branch& branch, float tolerance);
-  void smoothCorner(Branch& branch, std::size_t corner, float reach, float defaultWidth);
 }

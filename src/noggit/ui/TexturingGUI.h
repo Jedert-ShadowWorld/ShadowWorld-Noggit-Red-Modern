@@ -7,6 +7,7 @@
 
 class QMouseEvent;
 class QListView;
+class QComboBox;
 
 namespace Noggit
 {
@@ -21,8 +22,15 @@ namespace Noggit
     public:
       tileset_chooser (QWidget* parent = nullptr);
 
+      void setRoadMode(bool enabled);
+
     signals:
       void selected (std::string);
+
+    private:
+      QComboBox* _search = nullptr;
+      QComboBox* _roadSearch = nullptr;
+      QListView* _textures = nullptr;
 
     };
 

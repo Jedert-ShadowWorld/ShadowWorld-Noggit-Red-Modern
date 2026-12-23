@@ -7,6 +7,7 @@
 #include <memory>
 
 class QDockWidget;
+class QTabBar;
 
 namespace Noggit
 {
@@ -59,8 +60,13 @@ namespace Noggit
         void postRender() override;
 
         void hidePopups() override;
+        bool roadActive() const;
 
     private:
+        enum Page { Texture, Grass, RoadPage };
+        QTabBar* _pages = nullptr;
+        bool grassActive() const;
+        void setupPages(MapView* mv);
         std::unique_ptr<RoadEditor> _roadEditor;
         Ui::texturing_tool* _texturingTool = nullptr;
         QDockWidget* _textureBrowserDock = nullptr;

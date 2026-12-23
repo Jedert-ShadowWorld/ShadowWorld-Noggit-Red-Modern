@@ -178,7 +178,7 @@ void TileRender::draw (OpenGL::Scoped::use_program& mcnk_shader
     {
       for (int i = 0; i < 256; ++i)
       {
-        if (static_cast<int>(_map_tile->mChunks[i % 16][i / 16]->texture_set->num()) <= BASE_RENDER_TEXTURE_LAYERS)
+        if (static_cast<int>(_map_tile->mChunks[i % 16][i / 16]->texture_set->renderLayers()->num()) <= BASE_RENDER_TEXTURE_LAYERS)
           continue;
 
         constexpr int n_slices = 256 + 256 * EXT_ALPHAMAP_SLICES;
@@ -235,7 +235,7 @@ void TileRender::draw (OpenGL::Scoped::use_program& mcnk_shader
         gl.activeTexture(GL_TEXTURE0 + 3);
         gl.bindTexture(GL_TEXTURE_2D_ARRAY, _alphamap_tex);
         alphamap_bound = true;
-        chunk->texture_set->uploadAlphamapData(_alphamap_extended);
+        chunk->texture_set->renderLayers()->uploadAlphamapData(_alphamap_extended);
 
         _uploaded_alphamap_last_frame = true;
         _num_uploaded_chunk_alphamaps++;
@@ -583,7 +583,7 @@ void TileRender::pruneUnusedSamplers(bool skip_upload_alphamap)
 
     for (unsigned i = draw_call.start_chunk; i < draw_call.start_chunk + draw_call.n_chunks; ++i)
     {
-      auto const& texture_set = _map_tile->mChunks[i % 16][i / 16]->texture_set;
+      auto* texture_set = _map_tile->mChunks[i % 16][i / 16]->texture_set->renderLayers();
       auto const& textures = *texture_set->getTextures();
       auto const& instance = _chunk_instance_data[i];
       if (skip_upload_alphamap && instance.ChunkHoles_DrawImpass_TexLayerCount_CantPaint[2] != texture_set->num())
@@ -658,7 +658,7 @@ void TileRender::updateTextureAnimation(MapChunk* chunk, unsigned chunk_index)
 {
   for (int layer = 0; layer < BASE_RENDER_TEXTURE_LAYERS + EXT_RENDER_TEXTURE_LAYERS; ++layer)
   {
-    unsigned const flags = layer < chunk->texture_set->num() ? chunk->texture_set->flag(layer) : 0;
+    unsigned const flags = layer < chunk->texture_set->renderLayers()->num() ? chunk->texture_set->renderLayers()->flag(layer) : 0;
     unsigned const enabled = (flags >> 6) & 1;
     unsigned const speed = (flags >> 3) & 7;
     unsigned const direction = flags & 7;
@@ -728,9 +728,10 @@ void TileRender::rebuildDrawCalls()
 bool TileRender::fillSamplers(MapChunk* chunk, unsigned chunk_index,  unsigned draw_call_index)
 {
   MapTileDrawCall& draw_call = _draw_calls[draw_call_index];
+  auto* layers = chunk->texture_set->renderLayers();
   auto samplers = draw_call.samplers;
 
-  _chunk_instance_data[chunk_index].ChunkHoles_DrawImpass_TexLayerCount_CantPaint[2] = static_cast<int>(chunk->texture_set->num());
+  _chunk_instance_data[chunk_index].ChunkHoles_DrawImpass_TexLayerCount_CantPaint[2] = static_cast<int>(layers->num());
 
   auto sampler_for = [&](GLuint texture_array) -> int
   {
@@ -770,12 +771,12 @@ bool TileRender::fillSamplers(MapChunk* chunk, unsigned chunk_index,  unsigned d
   // animation metadata together with the sampler mapping, clearing unused slots.
   updateTextureAnimation(chunk, chunk_index);
 
-  auto& chunk_textures = (*chunk->texture_set->getTextures());
+  auto& chunk_textures = (*layers->getTextures());
   bool const modern_features = Noggit::Application::NoggitApplication::instance()->getConfiguration()->modern_features;
   bool const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version()
     == BlizzardArchive::ClientVersion::RETAIL;
 
-  for (int k = 0; k < chunk->texture_set->num(); ++k)
+  for (int k = 0; k < layers->num(); ++k)
   {
     chunk_textures[k]->upload();
 
@@ -790,7 +791,7 @@ bool TileRender::fillSamplers(MapChunk* chunk, unsigned chunk_index,  unsigned d
     // tools are disabled. An absent MHID keeps the neutral (0,1) mapping.
     bool const height_mapping = retail || (modern_features && base_layer);
 
-    auto* heightRef = height_mapping ? chunk->texture_set->heightTexture(k) : nullptr;
+    auto* heightRef = height_mapping ? layers->heightTexture(k) : nullptr;
     if (heightRef)
     {
         heightRef->upload();
@@ -804,8 +805,8 @@ bool TileRender::fillSamplers(MapChunk* chunk, unsigned chunk_index,  unsigned d
 
     if (height_mapping) {
         // Upload Retail UV scale independently of the optional height sampler.
-        auto const hData = chunk->texture_set->hasHeightMappingData(k)
-          ? chunk->texture_set->getHeightMappingData(k)
+        auto const hData = layers->hasHeightMappingData(k)
+          ? layers->getHeightMappingData(k)
           : chunk->mt->GetTextureHeightMappingData(chunk_textures[k]->file_key().filepath());
         if (base_layer)
         {
@@ -822,8 +823,8 @@ bool TileRender::fillSamplers(MapChunk* chunk, unsigned chunk_index,  unsigned d
         }
     }
 
-    GLuint tex_array = (*chunk->texture_set->getTextures())[k]->texture_array();
-    int tex_index = (*chunk->texture_set->getTextures())[k]->array_index();
+    GLuint tex_array = (*layers->getTextures())[k]->texture_array();
+    int tex_index = (*layers->getTextures())[k]->array_index();
 
     int sampler_id = sampler_for(tex_array);
 
@@ -913,7 +914,7 @@ void TileRender::initChunkData(MapChunk* chunk)
 
   chunk_render_instance.ChunkHoles_DrawImpass_TexLayerCount_CantPaint[0] = chunk->holes;
   chunk_render_instance.ChunkHoles_DrawImpass_TexLayerCount_CantPaint[1] = chunk->header_flags.flags.impass;
-  chunk_render_instance.ChunkHoles_DrawImpass_TexLayerCount_CantPaint[2] = static_cast<int>(chunk->texture_set->num());
+  chunk_render_instance.ChunkHoles_DrawImpass_TexLayerCount_CantPaint[2] = static_cast<int>(chunk->texture_set->renderLayers()->num());
   chunk_render_instance.ChunkHoles_DrawImpass_TexLayerCount_CantPaint[3] = 0;
   chunk_render_instance.AreaIDColor_Pad2_DrawSelection[0] = chunk->areaID;
   auto const fine_holes = chunk->getHighResHoleMask();
