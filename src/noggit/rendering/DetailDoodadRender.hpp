@@ -3,6 +3,7 @@
 #pragma once
 
 #include <noggit/DetailDoodads.hpp>
+#include <noggit/rendering/DetailDoodadBounds.hpp>
 
 #include <opengl/scoped.hpp>
 
@@ -22,8 +23,9 @@ namespace Noggit::Rendering
   {
   public:
     // builds/rebuilds the chunk's batches when its placements changed, then
-    // draws them; a chunk whose models are still loading draws next frame
-    void drawChunk(OpenGL::Scoped::use_program& shader, MapChunk* chunk, ChunkDetailDoodads* cache, int frame);
+    // draws them, keeping the already loaded subset while other models stream
+    void drawChunk(OpenGL::Scoped::use_program& shader, MapChunk* chunk, ChunkDetailDoodads* cache, int frame,
+                   math::frustum const& view);
 
     // deletes buffers of chunks that stopped being drawn
     void endFrame(int frame);
@@ -35,8 +37,11 @@ namespace Noggit::Rendering
     {
       Model* model; // texture lookup at draw; guarded by the revision check
       unsigned int texture_id;
+      std::uint32_t placements;
       int index_count;
       std::size_t index_offset_bytes;
+      DetailDoodadBounds bounds;
+      std::uint16_t blend;
     };
 
     struct ChunkGL
@@ -47,11 +52,12 @@ namespace Noggit::Rendering
       unsigned int vbo = 0;
       unsigned int ibo = 0;
       std::vector<Batch> batches;
+      std::vector<std::size_t> pending_models;
       int last_frame = 0;
     };
 
     void deleteBuffers(ChunkGL& gl_data);
-    bool build(ChunkGL& gl_data, ChunkDetailDoodads* cache);
+    void build(ChunkGL& gl_data, ChunkDetailDoodads* cache);
 
     std::unordered_map<MapChunk*, ChunkGL> _chunks;
   };

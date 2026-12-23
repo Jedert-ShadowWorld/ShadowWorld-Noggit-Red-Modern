@@ -6,12 +6,16 @@
 #include <noggit/rendering/BaseRender.hpp>
 #include <noggit/rendering/MapPreviewQuality.hpp>
 #include <noggit/formats/wdt/RetailMapLights.hpp>
+#include <noggit/rendering/MapLightGrid.hpp>
 
 #include <external/glm/glm.hpp>
 
 #include <noggit/tool_enums.hpp>
 #include <noggit/rendering/CursorRender.hpp>
 #include <noggit/rendering/DetailDoodadRender.hpp>
+#include <noggit/rendering/DynamicShadows.hpp>
+#include <noggit/rendering/FarObjects.hpp>
+#include <noggit/rendering/RetailParticulateRender.hpp>
 #include <noggit/rendering/LiquidTextureManager.hpp>
 #include <noggit/map_horizon.h>
 #include <noggit/Sky.h>
@@ -102,6 +106,8 @@ struct WorldRenderParams
   bool render_select_wmo_groups_bounds;
   WorldRenderCoverage* secondary_view = nullptr;
   WorldObjectFilter const* object_filter = nullptr;
+  bool draw_dynamic_shadows = false;
+  int water_optics = 0; // 1 refraction, 2 reflection. Base transparency and shores are unconditional.
 };
 
 namespace Noggit::Rendering
@@ -115,6 +121,7 @@ namespace Noggit::Rendering
 
     void upload() override;
     void unload() override;
+    void unloadPreviewEffects();
 
     void draw (glm::mat4x4 const& model_view
         , glm::mat4x4 const& projection
@@ -167,7 +174,11 @@ namespace Noggit::Rendering
     bool local_lightning;
     bool previewMapLights = true;
     bool previewSelectedMapLightOnly = false;
+    bool showAllMapLightRadii = false;
+    std::optional<glm::vec2> mapLightCursor;
+    glm::vec2 mapLightViewport{0.f};
     bool previewLocalDb2Lights = true;
+    unsigned initialPreviewCondition = 0;
 
   private:
 
@@ -185,7 +196,7 @@ namespace Noggit::Rendering
     void updateMVPUniformBlock(const glm::mat4x4& model_view, const glm::mat4x4& projection);
     void updateLightingUniformBlock(bool draw_fog, glm::vec3 const& camera_pos);
     void updateLightingUniformBlockMinimap(MinimapRenderSettings* settings);
-    void updateMapLightPreview(glm::vec3 const& camera_pos, glm::mat4 const& mvp, math::frustum const& frustum, bool enabled);
+    void updateMapLightPreview(glm::vec3 const& camera_pos, glm::mat4 const& mvp, math::frustum const& frustum, bool enabled, WorldRenderParams const& settings);
 
     void setupChunkVAO(OpenGL::Scoped::use_program& mcnk_shader);
     void setupLiquidChunkVAO(OpenGL::Scoped::use_program& water_shader);
@@ -200,6 +211,10 @@ namespace Noggit::Rendering
     ModelPreviewClock _model_preview_clock;
     int _model_preview_time = 0;
     std::chrono::steady_clock::time_point _last_fx_update = std::chrono::steady_clock::now();
+
+    DynamicShadows _dynamicShadows;
+    FarObjects _farObjects;
+    RetailParticulateRender _particulates;
 
     // shaders
     std::unique_ptr<OpenGL::program> _mcnk_program;;
@@ -224,7 +239,10 @@ namespace Noggit::Rendering
     bool _map_light_editor_active = false;
     std::optional<std::uint32_t> _selected_map_light;
     std::optional<int> _selected_atmosphere;
-    std::array<Formats::RetailMapLights::PointLight, OpenGL::MapLightSlots> _map_light_preview;
+    bool _storage_lights = false;
+    MapLightGrid::Layout _light_grid;
+    std::vector<glm::vec4> _light_upload;
+    std::vector<Formats::RetailMapLights::PointLight> _map_light_preview;
     std::vector<Formats::RetailMapLights::PointLight> _map_light_handles;
 
     // cursor
@@ -235,7 +253,8 @@ namespace Noggit::Rendering
     Noggit::Rendering::Primitives::WireBox _wirebox_render;
 
     // buffers
-    OpenGL::Scoped::deferred_upload_buffers<8> _buffers;
+    OpenGL::Scoped::deferred_upload_buffers<9> _buffers;
+    GLuint const& _light_storage = _buffers[8];
     GLuint const& _mvp_ubo = _buffers[0];
     GLuint const& _lighting_ubo = _buffers[1];
     GLuint const& _terrain_params_ubo = _buffers[2];

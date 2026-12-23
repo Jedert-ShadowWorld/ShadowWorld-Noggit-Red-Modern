@@ -3,6 +3,8 @@
 #pragma once
 
 #include <noggit/Animated.h> // Animation::M2Value
+#include <noggit/formats/ParticleUV.hpp>
+#include <noggit/formats/ParticleExtension.hpp>
 #include <opengl/scoped.hpp>
 
 #include <algorithm>
@@ -50,10 +52,11 @@ struct Particle {
   float spin_angle;     // current cumulative rotation (radians), integrated per frame
   float spin_rate;
   unsigned int tile;
+  std::uint32_t slot = 0;
   glm::vec4 color;
 };
 
-typedef std::list<Particle> ParticleList;
+using ParticleList = std::vector<Particle>;
 
 // M2 particle lifetime track (FBlock): fixed 1/32767 time axis sampled at life ratio,
 // endpoints pinned for 2-3 key tracks (CParticleEmitter2::FBlockKeyframeLookup)
@@ -163,6 +166,7 @@ public:
 struct ParticleEmitterInstance
 {
   ParticleList particles;
+  std::uint32_t next_slot = 0;
   float rem = 0.0f;
   glm::vec3 prev_emit_pos = glm::vec3(0.0f);
   bool prev_emit_valid = false;
@@ -177,7 +181,9 @@ class ParticleSystem
   Model *model;
   int emitter_type;
   std::unique_ptr<ParticleEmitter> emitter;
-  Animation::M2Value<float> speed, variation, spread, lat, gravity, lifespan, rate, areal, areaw, z_source;
+  Animation::M2Value<float> speed, variation, spread, lat;
+  Animation::M2Value<glm::vec3, float> gravity;
+  Animation::M2Value<float> lifespan, rate, areal, areaw, z_source;
   Animation::M2Value<uint8_t> enabled;
   FBlockTrack<glm::vec3> color_track;
   FBlockTrack<float> alpha_track;
@@ -197,6 +203,7 @@ class ParticleSystem
   float follow_slope, follow_intercept;
   glm::vec3 pos;
   uint16_t _texture_id;
+  Noggit::Format::ParticleUV detail_uv;
   int blend, order, type;
   int manim, mtime;
   int manimtime;
@@ -213,10 +220,11 @@ class ParticleSystem
 public:
   float tofs;
 
+  Noggit::Format::ParticleExtension extension;
   ParticleSystem(Model*, const BlizzardArchive::ClientFile& f, const ModelParticleEmitterDef &mta,
                  int *globals,
                  const std::vector<std::unique_ptr<BlizzardArchive::ClientFile>>& animation_files,
-                 Noggit::NoggitRenderContext context);
+                 Noggit::NoggitRenderContext context, Noggit::Format::ParticleUV const& detail);
 
   ParticleSystem(ParticleSystem const& other);
   ParticleSystem(ParticleSystem&&);

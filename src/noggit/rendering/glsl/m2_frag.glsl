@@ -4,11 +4,17 @@
 in vec2 uv1;
 in vec2 uv2;
 in vec2 uv3;
+in vec2 uv4;
 in float edge_fade;
-in float camera_dist;
+in vec3 view_position;
 in vec3 norm;
-#ifdef instanced
 in vec3 world_position;
+#ifdef instanced
+uniform vec4 doodad_ambient; // w selects MODD lighting for this instance group.
+uniform vec3 doodad_direct;
+uniform vec3 doodad_direction;
+uniform bool projected_decal;
+in vec3 decal_domain;
 #endif
 
 out vec4 out_color;
@@ -23,6 +29,17 @@ layout (std140) uniform lighting
     vec4 OceanColorDark;
     vec4 RiverColorLight;
     vec4 RiverColorDark;
+    vec4 FogDensity_Height;
+    vec4 FogRange_Weight;
+    vec4 FogFar_CameraY;
+    vec4 FogGround;
+    vec4 FogGroundFar;
+    vec4 FogHeightCurve;
+    vec4 FogMainCurve;
+    vec4 FogDensityCurve;
+    vec4 FogSun;
+    vec4 FogParams;
+    vec4 FogSunDir_Weight;
 #ifdef instanced
     vec4 MapLightPosition_Outer[448];
     vec4 MapLightColor_Inner[448];
@@ -35,6 +52,7 @@ uniform vec4 mesh_color;
 uniform int blend_mode;
 // Retail foliage alpha-key coverage uses the midpoint cutoff.
 uniform bool retail_alpha_key;
+uniform int alpha_to_coverage;
 uniform bool retail_materials;
 // Preview sampling only; shared texture storage and saved materials stay unchanged.
 uniform float preview_texture_lod_bias;
@@ -46,41 +64,55 @@ uniform sampler2DArray tex3;
 uniform int tex1_index;
 uniform int tex2_index;
 uniform int tex3_index;
+uniform sampler2DArray tex4;
+uniform int tex4_index;
+uniform vec3 crossfade;
 
 uniform int unfogged;
 uniform int unlit;
 
 uniform int pixel_shader;
+#ifdef MATERIAL_BATCH
+flat in int materialId;
+#define mesh_color (materialId >= 0 ? records[materialId].color : mesh_color)
+#define blend_mode (materialId >= 0 ? records[materialId].info.y : blend_mode)
+#define pixel_shader (materialId >= 0 ? records[materialId].info.z : pixel_shader)
+#define retail_alpha_key (materialId >= 0 ? true : retail_alpha_key)
+#define retail_materials (materialId >= 0 ? true : retail_materials)
+#define preview_decal_lod_bias (materialId >= 0 ? 0.0 : preview_decal_lod_bias)
+#define tex1_index (materialId >= 0 ? records[materialId].layer.x : tex1_index)
+#define unlit (materialId >= 0 ? records[materialId].layer.y : unlit)
+#define unfogged (materialId >= 0 ? records[materialId].layer.z : unfogged)
+#endif
+
+vec4 firstStage(vec3 coord, float bias)
+{
+#ifdef MATERIAL_BATCH
+  if (materialId >= 0)
+  {
+    uint slot = records[materialId].remap[0].x;
+    if (slot == 1u) return texture(tex2, coord, bias);
+    if (slot == 2u) return texture(tex3, coord, bias);
+  }
+#endif
+  return texture(tex1, coord, bias);
+}
 
 #ifdef instanced
-vec3 map_point_lighting(vec3 position, vec3 normal)
-{
-  vec3 light = vec3(0.0);
-  vec2 uv = (gl_FragCoord.xy - MapLightViewport.xy) * MapLightViewport.zw;
-  ivec2 tile = clamp(ivec2(uv * vec2(7, 4)), ivec2(0), ivec2(6, 3));
-  int cell = tile.y * 7 + tile.x;
-  ivec2 range = MapLightRanges[cell].xy;
-  for (int slot = 0; slot < range.y; ++slot)
-  {
-    int i = range.x + slot;
-    vec4 emitter = MapLightPosition_Outer[i];
-    vec3 offset = emitter.xyz - position;
-    float distance_squared = dot(offset, offset);
-    if (distance_squared > 0.0 && distance_squared < emitter.w * emitter.w)
-    {
-      vec4 color_inner = MapLightColor_Inner[i];
-      float distance_to_light = sqrt(distance_squared);
-      float attenuation = clamp((emitter.w - distance_to_light) / max(emitter.w - color_inner.w, 0.0001), 0.0, 1.0);
-      light += color_inner.rgb * attenuation * max(dot(normal, offset) / distance_to_light, 0.0);
-    }
-  }
-  return light;
-}
+#include "map_lighting.glsl"
+#include "dynamic_shadows.glsl"
 #endif
+
+#include "fog.glsl"
 
 void main()
 {
 
+#ifdef instanced
+  // Reject the portion of a terrain triangle outside the unanimated footprint.
+  if (projected_decal && (abs(decal_domain.z) > 1.0
+      || any(greaterThan(abs(decal_domain.xy - 0.5), vec2(0.5))))) discard;
+#endif
   float alpha_test;
   int fog_mode;
 
@@ -124,7 +156,7 @@ void main()
           fog_mode = 4;
           break;
       }
-      case 7: // InvSrcAlphaAdd
+      case 7: // BlendAdd
       {
           alpha_test = -1.0;
           fog_mode = 2;
@@ -133,6 +165,7 @@ void main()
   }
 
   vec4 color = vec4(0.0);
+  bool useCoverage = retail_alpha_key && blend_mode == 1 && alpha_to_coverage != 0;
 
   if(mesh_color.a < alpha_test)
   {
@@ -142,36 +175,36 @@ void main()
   // code from Deamon87 and https://wowdev.wiki/M2/Rendering#Pixel_Shaders
   if (pixel_shader == 0) //Combiners_Opaque
   {
-      vec4 texture1 = texture(tex1, vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
+      vec4 texture1 = firstStage(vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
       color.rgb = texture1.rgb * mesh_color.rgb;
       color.a = mesh_color.a;
   } 
   else if (pixel_shader == 1) // Combiners_Decal
   {
-      vec4 texture1 = texture(tex1, vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
+      vec4 texture1 = firstStage(vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
       color.rgb = mix(mesh_color.rgb, texture1.rgb, mesh_color.a);
       color.a = mesh_color.a;
   } 
   else if (pixel_shader == 2) // Combiners_Add
   {
-      vec4 texture1 = texture(tex1, vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
+      vec4 texture1 = firstStage(vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
       color.rgba = texture1.rgba + mesh_color.rgba;
   } 
   else if (pixel_shader == 3) // Combiners_Mod2x
   {
-      vec4 texture1 = texture(tex1, vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
+      vec4 texture1 = firstStage(vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
       color.rgb = texture1.rgb * mesh_color.rgb * vec3(2.0);
       color.a = texture1.a * mesh_color.a * 2.0;
   } 
   else if (pixel_shader == 4) // Combiners_Fade
   {
-      vec4 texture1 = texture(tex1, vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
+      vec4 texture1 = firstStage(vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
       color.rgb = mix(texture1.rgb, mesh_color.rgb, mesh_color.a);
       color.a = mesh_color.a;
   } 
   else if (pixel_shader == 5) // Combiners_Mod
   {
-      vec4 texture1 = texture(tex1, vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
+      vec4 texture1 = firstStage(vec3(uv1, tex1_index), preview_texture_lod_bias + preview_decal_lod_bias);
       color.rgba = texture1.rgba * mesh_color.rgba;
   } 
   else if (pixel_shader == 6) // Combiners_Opaque_Opaque
@@ -290,6 +323,15 @@ void main()
     color.a = mesh_color.a;
   }
 
+  else if (retail_materials && pixel_shader == 23)
+  {
+    float bias = preview_texture_lod_bias + preview_decal_lod_bias;
+    vec4 a = texture(tex1, vec3(uv1, tex1_index), bias);
+    vec4 b = texture(tex2, vec3(uv2, tex2_index), bias);
+    vec4 mask = texture(tex3, vec3(uv3, tex3_index), bias);
+    color = mesh_color * a * b * 2.0 * mask;
+  }
+
   // Authored Retail SKIN combiners: diffuse receives lighting; additive glow does not.
   // Contracts follow wow.export ShaderMapper and mpv_m2.fragment.shader.
   // Attribution/license: docs/third-party/wow.export-MIT.txt.
@@ -341,7 +383,15 @@ void main()
     {
       diffuse = mix(a.rgb, b.rgb, b.a); retail_emission = a.rgb * a.a;
     }
-    else if (id == 21)
+    else if (id == 18 || id == 22)
+    {
+      vec4 blended = a * crossfade.x + b * crossfade.y + c * crossfade.z;
+      diffuse = blended.rgb;
+      opacity = blended.a;
+      if (id == 22) opacity *= texture(tex4, vec3(uv4, tex4_index), bias).a;
+      has_alpha = true;
+    }
+    else if (id == 21 || id == 35)
     {
       diffuse = a.rgb * b.rgb; opacity = a.a * b.a; has_alpha = true;
     }
@@ -364,26 +414,39 @@ void main()
     {
       diffuse = a.rgb * b.rgb * 2.0; opacity = a.a * b.a * 2.0; has_alpha = true;
     }
-    else if (id == 34)
+    else if (id == 19 || id == 34)
     {
       opacity = a.a; has_alpha = true;
     }
     // Alpha-key discards authored coverage, then emits mesh opacity; ordinary alpha
     // uses texture opacity. Both include the optional view-dependent edge fade.
-    if (has_alpha && blend_mode == 1 && opacity < 128.0 / 255.0) discard;
+    if (has_alpha && blend_mode == 1 && !useCoverage && opacity < 128.0 / 255.0) discard;
     color.rgb = mesh_color.rgb * diffuse;
-    color.a = mesh_color.a * edge_fade * ((blend_mode == 0 || blend_mode == 1) ? 1.0 : opacity);
+    color.a = mesh_color.a * edge_fade * ((blend_mode == 0 || (blend_mode == 1 && !useCoverage)) ? 1.0 : opacity);
     alpha_test = -1.0;
   }
 
-  if(color.a < alpha_test)
+  if (useCoverage)
+  {
+    // Keep the cutout boundary independent of instance opacity, as in the
+    // single-sample alpha test. Only partial texels need a footprint estimate.
+    float opacity = color.a / max(mesh_color.a, 1e-6);
+    float width = max(fwidth(opacity), 1.0 / 255.0);
+    if (opacity <= 0.0) discard;
+    color.a = opacity >= 1.0 ? 1.0 : clamp((opacity - 128.0 / 255.0) / width + 0.5, 0.0, 1.0);
+  }
+  else if(color.a < alpha_test)
   {
     discard;
   }
+#ifdef MATERIAL_BATCH
+  if (materialId >= 0 && blend_mode == 0 && alpha_to_coverage != 0) color.a = 1.0;
+#endif
 
   // apply world lighting
   vec3 currColor;
   vec3 lDiffuse = vec3(0.0, 0.0, 0.0);
+  vec3 localLight = vec3(0.0);
   vec3 accumlatedLight = vec3(1.0, 1.0, 1.0);
 
   if(unlit == 0)
@@ -404,7 +467,14 @@ void main()
       currColor = mix(groundColor, skyColor, 0.5 + (0.5 * nDotL));
       lDiffuse = DiffuseColor_FogStart.xyz * nDotL;
 #ifdef instanced
-      lDiffuse += map_point_lighting(world_position, normal);
+      if (doodad_ambient.w > 0.0)
+      {
+        currColor = doodad_ambient.rgb;
+        lDiffuse = doodad_direct * max(dot(normal, doodad_direction), 0.0);
+      }
+      else
+        lDiffuse *= dynamicShadow(world_position, nDotL);
+      localLight = map_point_lighting(world_position, normal);
 #endif
   }
   else
@@ -414,30 +484,29 @@ void main()
       accumlatedLight = vec3(0.0f, 0.0f, 0.0f);
   }
 
-  color.rgb = clamp(color.rgb * (currColor + lDiffuse) + retail_emission, 0.0, 1.0);
+  vec3 worldDiffuse = color.rgb * (currColor + lDiffuse);
+#ifdef instanced
+  color.rgb = apply_map_lighting(color.rgb, worldDiffuse, localLight, retail_emission);
+#else
+  color.rgb = clamp(worldDiffuse + retail_emission, 0.0, 1.0);
+#endif
+
+  // BlendAdd uses ONE, ONE_MINUS_SRC_ALPHA. Its absorption is independent
+  // of emitted RGB, and both must be faded before compositing with haze.
+  if (blend_mode == 7)
+    color.rgb *= mesh_color.a * edge_fade;
 
   if(FogColor_FogOn.w != 0 && unfogged == 0)
   {
-    float start = AmbientColor_FogEnd.w * DiffuseColor_FogStart.w;
+    // Both endpoints are world distances, including in the preview UBO.
+    vec4 haze = sampleFog(length(view_position), world_position - fogEye());
 
-    vec3 fogParams;
-    fogParams.x = -(1.0 / (AmbientColor_FogEnd.w - start));
-    fogParams.y = (1.0 / (AmbientColor_FogEnd.w - start)) * AmbientColor_FogEnd.w;
-    fogParams.z = LightDir_FogRate.w;
-
-    float f1 = (camera_dist * fogParams.x) + fogParams.y;
-    float f2 = max(f1, 0.0);
-    float f3 = pow(f2, fogParams.z);
-    float f4 = min(f3, 1.0);
-
-    float fogFactor = 1.0 - f4;
-
-    vec3 fog;
+    vec3 fog = haze.rgb;
 
     // see https://wowdev.wiki/M2/Rendering#Fog_Modes
-    if(fog_mode == 1)
+    if (retail_materials && blend_mode == 7)
     {
-      fog = FogColor_FogOn.rgb;
+      fog *= clamp(color.a, 0.0, 1.0);
     }
     else if(fog_mode == 2)
     {
@@ -452,7 +521,7 @@ void main()
       fog = vec3(0.5);
     }
 
-    color.rgb = mix(color.rgb, FogColor_FogOn.rgb, fogFactor);
+    color.rgb = mix(color.rgb, fog, haze.a);
   }
 
   out_color = color;

@@ -1,10 +1,13 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include "ModelRender.hpp"
+#include <noggit/rendering/MaterialBatch.hpp>
 #include <noggit/rendering/RetailM2Shader.hpp>
 #include <noggit/rendering/SurfaceDecalPreview.hpp>
 #include <noggit/formats/RetailSkin.hpp>
 #include <noggit/Model.h>
+#include <noggit/MapChunk.h>
+#include <noggit/World.h>
 #include <noggit/ModelInstance.h>
 #include <noggit/Misc.h>
 #include <noggit/Particle.h>
@@ -14,6 +17,8 @@
 #include <math/bounding_box.hpp>
 #include <math/frustum.hpp>
 
+#include <noggit/rendering/IndirectFrame.hpp>
+#include <noggit/rendering/SharedGeometry.hpp>
 #include <opengl/shader.hpp>
 
 #include <Listfile.hpp>
@@ -28,6 +33,16 @@ using namespace Noggit::Rendering;
 
 namespace
 {
+  float passOpacity(float alpha, uint16_t combo, auto const& lookup, auto& tracks,
+                    auto animTime, auto globalTime)
+  {
+    if (combo == 0xffff || combo >= lookup.size()) return alpha;
+    auto const index = lookup[combo];
+    if (index < 0 || static_cast<std::size_t>(index) >= tracks.size()) return alpha;
+    auto& track = tracks[index].trans;
+    return track.uses(0) ? alpha * track.getValue(0, animTime, globalTime) : alpha;
+  }
+
   bool isRetailProject()
   {
     auto const* project = Noggit::Project::CurrentProject::get();
@@ -43,6 +58,126 @@ namespace
           || project->projectVersion == Noggit::Project::ProjectVersion::FOREVER);
   }
 }
+
+// Geometry is per pass and per GL context, never written to the source M2 or ADT.
+// Rebuild only when visible transforms or sampled chunk revisions change.
+struct Noggit::Rendering::TerrainDecal
+{
+  struct Sample
+  {
+    glm::vec3 probe;
+    MapChunk const* identity;
+    std::uint32_t stamp;
+  };
+
+  std::array<glm::vec3, 4> corners{};
+  std::optional<unsigned> rigidBone;
+  glm::mat4 lastPose{1.f};
+  std::vector<glm::mat4> transforms;
+  std::vector<Sample> samples;
+  OpenGL::Scoped::deferred_upload_buffers<1> vbo;
+  OpenGL::Scoped::deferred_upload_vertex_arrays<1> vao;
+  GLsizei count = 0;
+
+  bool readQuad(ModelRenderPass const& pass, Model const& model, bool skinned)
+  {
+    auto const& indices = model.indexData();
+    auto const& vertices = model.vertexData();
+    if (pass.index_count != 6 || pass.vertex_end - pass.vertex_start != 4
+        || pass.index_start > indices.size() || indices.size() - pass.index_start < 6)
+      return false;
+    unsigned seen = 0;
+    for (unsigned j = 0; j < 6; ++j)
+    {
+      unsigned const index = indices[pass.index_start + j];
+      if (index >= vertices.size()) return false;
+      auto const& v = vertices[index];
+      if (skinned)
+      {
+        if (v.weights[0] != 255 || (rigidBone && *rigidBone != v.bones[0])) return false;
+        rigidBone = v.bones[0];
+      }
+      glm::vec2 const uv = v.texcoords[0];
+      unsigned const slot = unsigned(uv.x > .5f) + 2u * unsigned(uv.y > .5f);
+      // A missing second UV on a surface stamp uses its primary footprint.
+      if (!(glm::distance(uv, glm::vec2(slot & 1u, slot >> 1)) < .001f)
+          || (glm::length(v.texcoords[1]) > .001f && glm::distance(v.texcoords[1], uv) > .001f))
+        return false;
+      corners[slot] = v.position;
+      seen |= 1u << slot;
+    }
+    return seen == 15 && std::all_of(corners.begin(), corners.end(), [&](glm::vec3 p) {
+      return std::abs(p.y - corners[0].y) < .01f;
+    }) && glm::distance(corners[0] + corners[3], corners[1] + corners[2]) < .02f;
+  }
+
+  bool draw(World& world, std::vector<glm::mat4> const& instances, OpenGL::Scoped::use_program& shader,
+            std::vector<glm::mat4> const& bones, bool animated)
+  {
+    if (rigidBone && *rigidBone >= bones.size()) return false;
+    glm::mat4 const pose = rigidBone && animated ? bones[*rigidBone] : glm::mat4(1.f);
+    bool const dirty = pose != lastPose || instances != transforms || std::any_of(samples.begin(), samples.end(), [&](Sample const& sample) {
+      auto const* chunk = world.getChunkAt(sample.probe);
+      return chunk != sample.identity || (chunk && chunk->detailDoodadStamp() != sample.stamp);
+    });
+
+    if (dirty)
+    {
+      std::vector<DecalVertex> mesh;
+      samples.clear();
+      transforms.clear();
+      for (auto const& matrix : instances)
+      {
+        auto const stamp = DecalFootprint::make(corners, matrix * pose);
+        if (!stamp) return false;
+        int const x0 = int(std::clamp(stamp->lower.x / CHUNKSIZE, 0.f, 1024.f));
+        int const z0 = int(std::clamp(stamp->lower.y / CHUNKSIZE, 0.f, 1024.f));
+        int const x1 = int(std::ceil(std::clamp(stamp->upper.x / CHUNKSIZE, 0.f, 1024.f)));
+        int const z1 = int(std::ceil(std::clamp(stamp->upper.y / CHUNKSIZE, 0.f, 1024.f)));
+        for (int z = z0; z < z1; ++z)
+        for (int x = x0; x < x1; ++x)
+        {
+          glm::vec3 const probe((x + .5f) * CHUNKSIZE, 0, (z + .5f) * CHUNKSIZE);
+          auto const* chunk = world.getChunkAt(probe);
+          samples.push_back({probe, chunk, chunk ? chunk->detailDoodadStamp() : 0u});
+          if (!chunk) continue;
+          stamp->appendChunk(mesh, {x, z}, UNITSIZE, chunk->mVertices, chunk->getHighResHoleMask());
+        }
+      }
+      lastPose = pose;
+      transforms = instances;
+      count = static_cast<GLsizei>(mesh.size());
+      if (!count) return true;
+      if (!vao.buffer_generated())
+      {
+        vao.upload();
+        vbo.upload();
+      }
+      OpenGL::Scoped::vao_binder const binding(vao[0]);
+      OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const buffer(vbo[0]);
+      gl.bufferData(GL_ARRAY_BUFFER, mesh.size() * sizeof(DecalVertex), mesh.data(), GL_DYNAMIC_DRAW);
+      shader.attrib("pos", 3, GL_FLOAT, GL_FALSE, sizeof(DecalVertex), 0);
+      shader.attrib("texcoord1", 2, GL_FLOAT, GL_FALSE, sizeof(DecalVertex),
+                    reinterpret_cast<void*>(offsetof(DecalVertex, uv)));
+      shader.attrib("texcoord2", 3, GL_FLOAT, GL_FALSE, sizeof(DecalVertex),
+                    reinterpret_cast<void*>(offsetof(DecalVertex, offset)));
+    }
+    if (count)
+    {
+      OpenGL::Scoped::vao_binder const binding(vao[0]);
+      OpenGL::Scoped::bool_setter<GL_POLYGON_OFFSET_FILL, GL_TRUE> offset;
+      GLfloat factor, units;
+      gl.getFloatv(GL_POLYGON_OFFSET_FACTOR, &factor);
+      gl.getFloatv(GL_POLYGON_OFFSET_UNITS, &units);
+      gl.polygonOffset(-0.5f, -1.f);
+      shader.uniform("projected_decal", 1);
+      gl.drawArraysInstanced(GL_TRIANGLES, 0, count, 1);
+      shader.uniform("projected_decal", 0);
+      gl.polygonOffset(factor, units);
+    }
+    return true;
+  }
+};
 
 ModelRender::ModelRender(Model* model)
 : _model(model)
@@ -102,7 +237,7 @@ void ModelRender::upload()
   OpenGL::Scoped::buffer_binder<GL_ELEMENT_ARRAY_BUFFER> box_indices_binder(_box_indices_buffer);
   gl.bufferData (GL_ELEMENT_ARRAY_BUFFER, _box_indices.size() * sizeof(uint16_t), _box_indices.data(), GL_STATIC_DRAW);
 
-  if (isRetailProject()) classifyPreviewDecals(_render_passes);
+  if (isRetailProject()) classifyPreviewDecals(_render_passes, true);
   // Texture keys are kept for the next context upload; unload releases the handles.
 
   _model->anim_calculated = false;
@@ -113,6 +248,8 @@ void ModelRender::upload()
 
 void ModelRender::unload()
 {
+  for (auto& pass : _render_passes) pass.terrain_decal.reset();
+  _shared_mesh.reset();
   _model->_textures.clear();
   _buffers.unload();
   _preview_index_buffers.unload();
@@ -196,7 +333,7 @@ void ModelRender::draw(glm::mat4x4 const& model_view
   }
 
   updateBoneMatrices();
-  m2_shader.uniform("anim_bones", _model->animBones);
+  m2_shader.uniform_cached("anim_bones", _model->animBones);
   if (_model->animBones)
   {
     gl.activeTexture(GL_TEXTURE0);
@@ -209,16 +346,17 @@ void ModelRender::draw(glm::mat4x4 const& model_view
     if (p.prepareDraw(m2_shader, _model, model_render_state))
     {
       gl.drawElements(GL_TRIANGLES, p.index_count, GL_UNSIGNED_SHORT, reinterpret_cast<void*>(p.index_start * sizeof(GLushort)));
-      p.afterDraw();
     }
   }
 
+  // Keep the blend function and the pass cache in sync until the last skybox layer.
+  gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   gl.disable(GL_BLEND);
   gl.enable(GL_CULL_FACE);
   gl.depthMask(GL_TRUE);
 }
 
-void ModelRender::draw(glm::mat4x4 const& model_view
+bool ModelRender::draw(glm::mat4x4 const& model_view
     , std::vector<glm::mat4x4> const& instances
     , OpenGL::Scoped::use_program& m2_shader
     , OpenGL::M2RenderState& model_render_state
@@ -236,6 +374,8 @@ void ModelRender::draw(glm::mat4x4 const& model_view
     , int preview_lod
     , bool preview_animation
     , int preview_decals
+    , World* decalWorld
+    , DrawPhase phase
 )
 {
   ZoneScopedN(NOGGIT_CURRENT_FUNCTION);
@@ -245,7 +385,7 @@ void ModelRender::draw(glm::mat4x4 const& model_view
 
     if (!_model->finishedLoading() || _model->loading_failed())
     {
-      return;
+      return false;
     }
 
     if (!_uploaded)
@@ -261,13 +401,15 @@ void ModelRender::draw(glm::mat4x4 const& model_view
 
   if (instances.empty())
   {
-    return;
+    return false;
   }
 
+  bool deferred = false;
+  bool const prepare = phase != DrawPhase::Transparent;
   {
     ZoneScopedN("Model::draw() : drawing")
 
-    if (_model->animated && animate
+    if (prepare && _model->animated && animate
         && (preview_animation ? (_last_preview_animtime != animtime || _model->_global_animtime != animtime || _model->_per_instance_animation)
                               : (!_model->anim_calculated || _model->_per_instance_animation)))
     {
@@ -275,15 +417,15 @@ void ModelRender::draw(glm::mat4x4 const& model_view
       _model->anim_calculated = true;
       _last_preview_animtime = preview_animation ? animtime : -1;
     }
-    else if (_model->animated && animate && preview_animation)
+    else if (prepare && _model->animated && animate && preview_animation)
     {
       // ModelManager::resetAnim clears this for every renderer; a held preview pose stays valid.
       _model->anim_calculated = true;
     }
 
-    updateBoneMatrices();
+    if (prepare) updateBoneMatrices();
 
-    if (all_boxes || _model->_hidden )
+    if (prepare && (all_boxes || _model->_hidden))
     {
       model_boxes_to_draw.emplace(_model, instances.size());
 
@@ -292,33 +434,19 @@ void ModelRender::draw(glm::mat4x4 const& model_view
       }
 
     }
-    else if (draw_fake_geometry_box && _model->use_fake_geometry())
+    else if (prepare && draw_fake_geometry_box && _model->use_fake_geometry())
     {
       model_boxes_to_draw.emplace(_model, instances.size());
     }
 
-    OpenGL::Scoped::vao_binder const _ (_vao);
-
-    {
-      OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const transform_binder (_transform_buffer);
-      gl.bufferData(GL_ARRAY_BUFFER, instances.size() * sizeof(::glm::mat4x4), instances.data(), GL_DYNAMIC_DRAW);
-    }
-
-    if (_model->animBones)
-    {
-      gl.activeTexture(GL_TEXTURE0);
-      gl.bindTexture(GL_TEXTURE_BUFFER, _bone_matrices_buf_tex);
-      m2_shader.uniform("anim_bones", true);
-    }
-    else
-    {
-      m2_shader.uniform("anim_bones", false);
-    }
-
     int const lod = preview_lod >= 1 && preview_lod <= 2 ? preview_lod - 1 : -1;
     if (lod >= 0)
+    {
+      OpenGL::Scoped::vao_binder const lodVao(_vao);
       loadPreviewSkin(lod);
-    bool useLod = lod >= 0 && _preview_skins[lod].valid;
+    }
+    bool useLod = lod >= 0 && _preview_skins[lod].valid
+        && !(decalWorld && !_render_passes.empty() && _render_passes.front().terrain_decal);
     // Authored LODs can merge equal-ID primary bone partitions. A custom
     // geoset selection that separates those partitions needs the primary mesh.
     if (useLod)
@@ -326,17 +454,159 @@ void ModelRender::draw(glm::mat4x4 const& model_view
         for (auto index : group)
           if (_model->showGeosets[index] != _model->showGeosets[group.front()])
             useLod = false;
-    OpenGL::Scoped::buffer_binder<GL_ELEMENT_ARRAY_BUFFER> indices_binder(useLod ? _preview_index_buffers[lod] : _indices_buffer);
     auto& passes = useLod ? _preview_skins[lod].passes : _render_passes;
-
-    for (ModelRenderPass& p : passes)
+    if (phase == DrawPhase::Opaque)
     {
+      auto const isTransparent = [](auto const& p) { return p.blend_mode > 1; };
+      deferred = std::any_of(passes.begin(), passes.end(), isTransparent);
+      if (deferred && std::all_of(passes.begin(), passes.end(), isTransparent)) return true;
+    }
+
+    m2_shader.uniform_cached("anim_bones", _model->animBones);
+    bool const billboard = preview_animation && _model->animBones && _model->bones.size() == 1
+        && _model->bones.front().flags.billboard && !_model->bones.front().flags.transformed;
+    m2_shader.uniform_cached("rigid_billboard", billboard);
+    if (billboard)
+      m2_shader.uniform("billboard_pivot", _model->bones.front().pivot);
+    if (_model->animBones)
+    {
+      gl.activeTexture(GL_TEXTURE0);
+      gl.bindTexture(GL_TEXTURE_BUFFER, _bone_matrices_buf_tex);
+    }
+    bool const storage = GeometryPass::uses(GeometryPass::M2);
+    if (storage && !useLod && !_shared_mesh)
+    {
+      static_assert(sizeof(ModelVertex) == 48 && offsetof(ModelVertex, normal) == 20);
+      _shared_mesh = SharedMesh::upload(std::as_bytes(std::span(_model->_vertices)), _model->_indices);
+      // These vertices already use the render coordinate system. Authored
+      // collision boxes need not enclose all rendered geosets.
+      if (_shared_mesh && GpuVisibility::enabled() && !_model->animated_mesh())
+      {
+        _cull_min = _cull_max = _model->_vertices.front().position;
+        for (auto const& vertex : _model->_vertices)
+        {
+          _cull_min = glm::min(_cull_min, vertex.position);
+          _cull_max = glm::max(_cull_max, vertex.position);
+        }
+      }
+    }
+    auto const base = storage && !useLod ? GeometryPass::instanceBase(instances.data()) : std::nullopt;
+    bool const shared = base && GeometryPass::bind(_shared_mesh.get());
+    if (storage) m2_shader.uniform("geometryBase", shared ? int(_shared_mesh->start / 16) : -1);
+    OpenGL::Scoped::vao_binder const _ (shared ? _shared_mesh->page->vao.objectId() : _vao);
+    // Box rendering still uses the model's original instanced VAO.
+    if (!shared || all_boxes || _model->_hidden || (draw_fake_geometry_box && _model->use_fake_geometry()))
+    {
+      OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const transform_binder (_transform_buffer);
+      gl.bufferData(GL_ARRAY_BUFFER, instances.size() * sizeof(::glm::mat4x4), instances.data(), GL_DYNAMIC_DRAW);
+    }
+
+    std::optional<OpenGL::Scoped::buffer_binder<GL_ELEMENT_ARRAY_BUFFER>> indices_binder;
+    if (!shared) indices_binder.emplace(useLod ? _preview_index_buffers[lod] : _indices_buffer);
+    auto const firstIndex = shared ? _shared_mesh->firstIndex : 0u;
+    // Only adjacent passes using exactly the prepared state can share a draw.
+    // Keep material order and do not cross a hidden geoset or decal boundary.
+    auto* stream = !shared && !MaterialBatch::get(GeometryPass::M2) && (passes.size() > 1 || instances.size() > 1) ? IndirectFrame::get(IndirectFrame::Models) : nullptr;
+    for (std::size_t i = 0; i < passes.size(); ++i)
+    {
+      auto& p = passes[i];
+      if (phase != DrawPhase::All && (p.blend_mode > 1) != (phase == DrawPhase::Transparent))
+        continue;
+      if (auto* batch = MaterialBatch::get(GeometryPass::M2))
+      {
+        // Restrict the compact descriptor to a single ordinary, static stage.
+        // Animated, replacement and decal materials keep prepareDraw semantics.
+        auto queueStatic = [&]() -> bool
+        {
+          if (!shared || !batch->fits() || _model->animBones || !isRetailProject() || p.surface_decal
+              || p.submesh >= _model->showGeosets.size() || !_model->showGeosets[p.submesh]
+              || p.renderflag_index >= _model->_render_flags.size() || p.color_index != -1
+              || !_model->_texture_animations.empty() || _model->trans <= 0.f
+              || !p.pixel_shader || int(*p.pixel_shader) > 5 || p.texture_count != 1
+              || p.textures[0] >= _model->_texture_lookup.size()) return false;
+          auto const& flag = _model->_render_flags[p.renderflag_index];
+          auto const tex = _model->_texture_lookup[p.textures[0]];
+          auto const material = retailM2Shader(p.shader_id);
+          if (flag.blend > 1 || flag.flags.z_buffered || flag.flags.billboard || (material && material->edgeFade)
+              || tex >= _model->_specialTextures.size() || _model->_specialTextures[tex] != -1
+              || tex >= _model->_textures.size() || ((p.shader_id & 0x8000)
+                  && p.texture_combo_index != p.textures[0])) return false;
+          float const alpha = passOpacity(_model->trans, p.transparency_combo_index,
+              _model->_transparency_lookup, _model->_transparency, _model->_anim_time, _model->_global_animtime);
+          if (!(alpha > 0.f)) return false;
+          auto& texture = _model->_textures[tex];
+          texture->upload();
+          int const array = int(texture->texture_array());
+          if (!texture->is_uploaded() || !array || texture->array_index() < 0) return false;
+          MaterialBatch::Record data;
+          data.color = glm::vec4(1.f, 1.f, 1.f, alpha);
+          data.info = {0, flag.blend, int(*p.pixel_shader), int(p.tu_lookups[0])};
+          data.layer = {int(texture->array_index()), int(flag.flags.unlit), int(flag.flags.unfogged), 0};
+          batch->groupBounds(_cull_min, _cull_max);
+          batch->append(*_shared_mesh, !flag.flags.two_sided,
+              {p.index_count, unsigned(instances.size()), p.index_start, 0, *base}, data, {&array, 1});
+          return true;
+        };
+        if (queueStatic()) continue;
+        batch->flush();
+      }
       if (p.prepareDraw(m2_shader, _model, model_render_state, preview_decals))
       {
-        gl.drawElementsInstanced(GL_TRIANGLES, p.index_count, GL_UNSIGNED_SHORT, reinterpret_cast<void*>(p.index_start * sizeof(GLushort)), static_cast<GLsizei>(instances.size()));
+        std::optional<OpenGL::Scoped::bool_setter<GL_SAMPLE_ALPHA_TO_COVERAGE, GL_TRUE>> coverage;
+        if (model_render_state.alpha_to_coverage && model_render_state.blend == 1)
+          coverage.emplace();
+        if (decalWorld && p.terrain_decal
+            && p.terrain_decal->draw(*decalWorld, instances, m2_shader, _model->bone_matrices, _model->anim_calculated))
+          continue;
+        if (stream && i + 1 < passes.size())
+        {
+          auto const sameState = [&](ModelRenderPass const& q)
+          {
+            return q.submesh < _model->showGeosets.size() && _model->showGeosets[q.submesh]
+                && !(decalWorld && q.terrain_decal)
+                && q.renderflag_index == p.renderflag_index && q.shader_id == p.shader_id
+                && q.pixel_shader == p.pixel_shader && q.surface_decal == p.surface_decal
+                && q.color_index == p.color_index && q.transparency_combo_index == p.transparency_combo_index
+                && q.texture_count == p.texture_count && q.texture_combo_index == p.texture_combo_index
+                && std::equal(std::begin(p.textures), std::end(p.textures), q.textures)
+                && std::equal(std::begin(p.tu_lookups), std::end(p.tu_lookups), q.tu_lookups)
+                && std::equal(std::begin(p.uv_animations), std::end(p.uv_animations), q.uv_animations);
+          };
+          std::size_t end = i + 1;
+          while (end < passes.size() && sameState(passes[end])) ++end;
+          if (end > i + 1)
+          {
+            stream->commands.clear();
+            for (auto j = i; j < end; ++j)
+              stream->commands.push_back({passes[j].index_count, static_cast<GLuint>(instances.size()), passes[j].index_start});
+            if (stream->submit())
+            {
+              i = end - 1;
+              continue;
+            }
+          }
+        }
+        // Instance commands address the existing divisor-one transform array.
+        // Keep their source order, including for translucent geometry.
+        if (stream && instances.size() > 1)
+        {
+          stream->commands.clear();
+          for (GLuint base = 0; base < instances.size(); ++base)
+            stream->commands.push_back({p.index_count, 1, p.index_start, 0, base});
+          if (stream->submit())
+          {
+            continue;
+          }
+        }
+        auto const* offset = reinterpret_cast<void const*>((firstIndex + p.index_start) * sizeof(GLushort));
+        if (shared)
+          GeometryPass::drawInstances(p.index_count, offset, static_cast<GLsizei>(instances.size()), *base);
+        else
+          gl.drawElementsInstanced(GL_TRIANGLES, p.index_count, GL_UNSIGNED_SHORT, offset, static_cast<GLsizei>(instances.size()));
       }
     }
   }
+  return deferred;
 }
 
 void ModelRender::drawParticles(glm::mat4x4 const& model_view
@@ -445,7 +715,7 @@ void ModelRender::fixShaderIdBlendOverride()
   for (auto& pass : _render_passes)
   {
     bool const authoredRetail = isRetailProject()
-        && (pass.shader_id & 0x8000);
+        && usesRetailM2Stages(pass.shader_id, pass.texture_count);
     // Retail authored materials keep all stages; unsupported counts are rejected in computePixelShaderIDs.
     if (!authoredRetail && pass.texture_count > 2)
     {
@@ -454,7 +724,9 @@ void ModelRender::fixShaderIdBlendOverride()
       pass.texture_count = 2;
     }
 
-    if (pass.shader_id & 0x8000)
+    if (authoredRetail || (pass.shader_id & 0x8000)
+        || (isRetailProject() && pass.texture_count == 2 && (pass.flags & 0x80)
+            && (pass.shader_id == 0x4014 || pass.shader_id == 0x14)))
     {
       continue;
     }
@@ -557,7 +829,7 @@ void ModelRender::fixShaderIDLayer()
   {
     // Retail SKIN batches carry final material/layer IDs; the legacy reducer does not apply.
     for (auto& pass : _render_passes)
-      for (unsigned stage = 0; stage < 3; ++stage)
+      for (unsigned stage = 0; stage < std::size(pass.textures); ++stage)
       {
         pass.textures[stage] = pass.texture_combo_index + stage;
         auto const animation = std::uint32_t(pass.animation_combo_index) + stage;
@@ -891,10 +1163,10 @@ void ModelRender::computePixelShaderIDs()
 {
   for (auto& pass : _render_passes)
   {
-    if (isRetailProject() && (pass.shader_id & 0x8000))
+    if (isRetailProject() && usesRetailM2Stages(pass.shader_id, pass.texture_count))
     {
-      auto const material = retailM2Shader(pass.shader_id);
-      if (material && material->textures <= pass.texture_count && pass.texture_count <= 3
+      auto const material = retailM2Shader(pass.shader_id, pass.texture_count);
+      if (material && material->textures <= pass.texture_count && pass.texture_count <= 4
           && std::uint32_t(pass.texture_combo_index) + pass.texture_count <= 65536u
           && pass.texture_combo_index <= _model->_texture_lookup.size()
           && pass.texture_count <= _model->_texture_lookup.size() - pass.texture_combo_index)
@@ -979,13 +1251,22 @@ void ModelRender::initRenderPasses(ModelView const* view, ModelTexUnit const* te
   }
 
   if (retail)
-    std::stable_sort(_render_passes.begin(), _render_passes.end());
+    std::stable_sort(_render_passes.begin(), _render_passes.end(), [](auto const& a, auto const& b)
+    {
+      // Retail SKIN stores a signed priority. Keep depth writers ahead of
+      // blended passes even when the latter have negative priority.
+      if ((a.blend_mode <= 1) != (b.blend_mode <= 1))
+        return a.blend_mode <= 1;
+      if (a.priority_plane != b.priority_plane)
+        return static_cast<int8_t>(a.priority_plane) < static_cast<int8_t>(b.priority_plane);
+      return a < b;
+    });
   else
     std::sort(_render_passes.begin(), _render_passes.end());
 }
 
 
-void ModelRender::classifyPreviewDecals(std::vector<ModelRenderPass>& passes)
+void ModelRender::classifyPreviewDecals(std::vector<ModelRenderPass>& passes, bool primary)
 {
   auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
   auto pathFor = [client](BlizzardArchive::Listfile::FileKey const& key)
@@ -1005,6 +1286,26 @@ void ModelRender::classifyPreviewDecals(std::vector<ModelRenderPass>& passes)
         texturePath = pathFor(_model->_textures[index]->file_key());
     }
     pass.surface_decal = isSurfaceDecal(pass.flags, modelPath, pass.texture_count, texturePath, pass.layered_geometry);
+  }
+
+  // Animated UVs and a single rigid bone can define the quad transform.
+  // Never project a billboard or a mesh deformed by multiple bones.
+  if (!primary || _model->_per_instance_animation || passes.empty()) return;
+  std::vector<std::shared_ptr<TerrainDecal>> stamps;
+  for (auto const& pass : passes)
+  {
+    auto const& flags = _model->_render_flags[pass.renderflag_index].flags;
+    if (!flags.unlit || !flags.z_buffered || flags.billboard
+        || !hasTerrainDecalMaterial(pass.flags, pass.shader_id, pass.texture_count, pass.blend_mode))
+      return;
+    auto stamp = std::make_shared<TerrainDecal>();
+    if (!stamp->readQuad(pass, *_model, _model->animGeometry)) return;
+    stamps.push_back(std::move(stamp));
+  }
+  for (std::size_t i = 0; i < passes.size(); ++i)
+  {
+    passes[i].surface_decal = true;
+    passes[i].terrain_decal = std::move(stamps[i]);
   }
 }
 
@@ -1115,8 +1416,8 @@ ModelRenderPass::ModelRenderPass(ModelTexUnit const& tex_unit, Model* m)
 bool ModelRenderPass::prepareDraw(OpenGL::Scoped::use_program& m2_shader, Model *m, OpenGL::M2RenderState& model_render_state, int preview_decals)
 {
   bool const retail = isRetailProject();
-  m2_shader.uniform("retail_alpha_key", retail ? 1 : 0);
-  m2_shader.uniform("retail_materials", retail ? 1 : 0);
+  m2_shader.uniform_cached("retail_alpha_key", retail ? 1 : 0);
+  m2_shader.uniform_cached("retail_materials", retail ? 1 : 0);
   m2_shader.uniform("preview_decal_lod_bias", retail && surface_decal && preview_decals == 1 ? 2.f : 0.f);
   if (retail && surface_decal && preview_decals == 2)
     return false;
@@ -1130,7 +1431,7 @@ bool ModelRenderPass::prepareDraw(OpenGL::Scoped::use_program& m2_shader, Model 
 
   // Texture resources exist only after upload; validate before changing any binding state.
   if (retail
-      && (shader_id & 0x8000)
+      && usesRetailM2Stages(shader_id, texture_count)
       && !validRetailM2Textures(texture_combo_index, texture_count, m->_texture_lookup,
           m->_specialTextures, m->_textures.size(),
           [m](std::size_t type) { return m->_replaceTextures.find(type) != m->_replaceTextures.end(); }))
@@ -1160,19 +1461,12 @@ bool ModelRenderPass::prepareDraw(OpenGL::Scoped::use_program& m2_shader, Model 
     emissive_color = glm::vec4(c.x,c.y,c.z, mesh_color.w);
   }
 
-  if (transparency_combo_index != 0xFFFF && transparency_combo_index < m->_transparency_lookup.size())
-  {
-    auto const transparency_index = m->_transparency_lookup[transparency_combo_index];
-    if (transparency_index >= 0
-        && static_cast<std::size_t>(transparency_index) < m->_transparency.size())
-    {
-      auto& transparency (m->_transparency[transparency_index].trans);
-      if (transparency.uses (0))
-      {
-        mesh_color.w = mesh_color.w * transparency.getValue(0, m->_anim_time, m->_global_animtime);
-      }
-    }
-  }
+  // The three sky tracks are independent stage weights. The day texture
+  // reaches zero at sunset without hiding the twilight and night layers.
+  bool const crossfade = retail && (shader_id == 0x8012 || shader_id == 0x8016);
+  if (!crossfade)
+    mesh_color.w = passOpacity(mesh_color.w, transparency_combo_index, m->_transparency_lookup,
+                               m->_transparency, m->_anim_time, m->_global_animtime);
 
   if (!((mesh_color.w > 0) && (color_index == -1 || emissive_color.w > 0)))
   {
@@ -1208,9 +1502,9 @@ bool ModelRenderPass::prepareDraw(OpenGL::Scoped::use_program& m2_shader, Model 
         gl.enable(GL_BLEND);
         gl.blendFunc(GL_DST_COLOR, GL_SRC_COLOR);
         break;
-      case M2Blend::InvSrcAlphaAdd:
+      case M2Blend::BlendAdd:
         gl.enable(GL_BLEND);
-        gl.blendFunc(GL_ONE_MINUS_SRC_ALPHA, GL_ONE);
+        gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         break;
     }
 
@@ -1250,13 +1544,27 @@ bool ModelRenderPass::prepareDraw(OpenGL::Scoped::use_program& m2_shader, Model 
     model_render_state.unlit = renderflag.flags.unlit;
   }
 
-  m2_shader.uniform("tex3", 3);
-  if (retail && texture_count > 2)
-    bindTexture(2, m, model_render_state, m2_shader);
-  if (texture_count > 1)
-    bindTexture(1, m, model_render_state, m2_shader);
-
-  bindTexture(0, m, model_render_state, m2_shader);
+  // An asynchronous upload can leave array 0 / layer -1. Skip the
+  // entire pass until every stage is resident and retry next frame.
+  unsigned const stages = retail ? texture_count : std::min<unsigned>(texture_count, 2);
+  if (!stages || stages > std::size(textures)) return false;
+  for (unsigned stage = stages; stage-- > 0;)
+    if (!bindTexture(stage, m, model_render_state, m2_shader)) return false;
+  if (crossfade)
+  {
+    auto weight = [&](unsigned stage)
+    {
+      auto const combo = unsigned(transparency_combo_index) + stage;
+      if (combo >= 0xffff || combo >= m->_transparency_lookup.size()) return 0.f;
+      auto const track = m->_transparency_lookup[combo];
+      if (track < 0 || std::size_t(track) >= m->_transparency.size()) return 0.f;
+      auto& value = m->_transparency[track].trans;
+      return value.uses(0) ? std::clamp(value.getValue(0, m->_anim_time, m->_global_animtime), 0.f, 1.f) : 0.f;
+    };
+    glm::vec3 const w(weight(0), weight(1), weight(2));
+    float const sum = w.x + w.y + w.z;
+    m2_shader.uniform("crossfade", sum > 0.f ? w / sum : glm::vec3(1.f, 0.f, 0.f));
+  }
 
   GLint tu1 = static_cast<GLint>(tu_lookups[0]), tu2 = static_cast<GLint>(tu_lookups[1]);
 
@@ -1272,9 +1580,9 @@ bool ModelRenderPass::prepareDraw(OpenGL::Scoped::use_program& m2_shader, Model 
     model_render_state.tex_unit_lookups[1] = tu2;
   }
 
-  m2_shader.uniform("tex_unit_lookup_3", static_cast<int>(tu_lookups[2]));
-  auto const retailShader = retailM2Shader(shader_id);
-  m2_shader.uniform("retail_edge_fade", retail
+  m2_shader.uniform_cached("tex_unit_lookup_3", static_cast<int>(tu_lookups[2]));
+  auto const retailShader = retailM2Shader(shader_id, texture_count);
+  m2_shader.uniform_cached("retail_edge_fade", retail
       && retailShader && retailShader->edgeFade ? 1 : 0);
 
   static const glm::mat4x4 unit(glm::mat4x4(1));
@@ -1302,6 +1610,12 @@ bool ModelRenderPass::prepareDraw(OpenGL::Scoped::use_program& m2_shader, Model 
   int16_t const third_tex_anim = texture_count > 2 ? texture_animation(uv_animations[2]) : -1;
   m2_shader.uniform("tex_matrix_3", third_tex_anim != -1 ? m->_texture_animations[third_tex_anim].mat : unit);
 
+  if (retail && texture_count > 3)
+  {
+    auto const fourth = texture_animation(uv_animations[3]);
+    m2_shader.uniform("tex_matrix_4", fourth != -1 ? m->_texture_animations[fourth].mat : unit);
+  }
+
   GLint ps = static_cast<GLint>(pixel_shader.value());
   if (model_render_state.pixel_shader != ps)
   {
@@ -1314,24 +1628,19 @@ bool ModelRenderPass::prepareDraw(OpenGL::Scoped::use_program& m2_shader, Model 
   return true;
 }
 
-void ModelRenderPass::afterDraw()
-{
-  gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-}
-
-void ModelRenderPass::bindTexture(size_t index, Model* m, OpenGL::M2RenderState& model_render_state, OpenGL::Scoped::use_program& m2_shader)
+bool ModelRenderPass::bindTexture(size_t index, Model* m, OpenGL::M2RenderState& model_render_state, OpenGL::Scoped::use_program& m2_shader)
 {
   if (index >= std::size(textures) || textures[index] >= m->_texture_lookup.size())
   {
     LogError << "model: texture lookup index out of range " << m->file_key().stringRepr() << std::endl;
-    return;
+    return false;
   }
 
   uint16_t tex = m->_texture_lookup[textures[index]];
   if (tex >= m->_specialTextures.size())
   {
     LogError << "model: texture index out of range " << m->file_key().stringRepr() << std::endl;
-    return;
+    return false;
   }
 
   scoped_blp_texture_reference* reference = nullptr;
@@ -1340,7 +1649,7 @@ void ModelRenderPass::bindTexture(size_t index, Model* m, OpenGL::M2RenderState&
     if (tex >= m->_textures.size())
     {
       LogError << "model: ordinary texture index out of range " << m->file_key().stringRepr() << std::endl;
-      return;
+      return false;
     }
     reference = &m->_textures[tex];
   }
@@ -1350,24 +1659,25 @@ void ModelRenderPass::bindTexture(size_t index, Model* m, OpenGL::M2RenderState&
     if (replacement == m->_replaceTextures.end())
     {
       LogError << "model: special texture index out of range " << m->file_key().stringRepr() << std::endl;
-      return;
+      return false;
     }
     reference = &replacement->second;
   }
   auto& texture = *reference;
   texture->upload();
   auto const tex_index = texture->array_index();
+  if (!texture->is_uploaded() || !texture->texture_array() || tex_index < 0) return false;
   gl.activeTexture(static_cast<GLenum>(GL_TEXTURE0 + index + 1));
   gl.bindTexture(GL_TEXTURE_2D_ARRAY, texture->texture_array());
-  m2_shader.uniform(index == 2 ? "tex3_index" : index == 1 ? "tex2_index" : "tex1_index", tex_index);
-  model_render_state.tex_indices[index] = tex_index;
+  m2_shader.uniform(index == 3 ? "tex4_index" : index == 2 ? "tex3_index" : index == 1 ? "tex2_index" : "tex1_index", tex_index);
+  return true;
 }
 void ModelRenderPass::initUVTypes(Model* m)
 {
   std::fill(std::begin(tu_lookups), std::end(tu_lookups), texture_unit_lookup::none);
-  if (isRetailProject() && (shader_id & 0x8000))
+  if (isRetailProject() && usesRetailM2Stages(shader_id, texture_count))
   {
-    if (auto const material = retailM2Shader(shader_id))
+    if (auto const material = retailM2Shader(shader_id, texture_count))
       for (unsigned stage = 0; stage < 3; ++stage)
         tu_lookups[stage] = static_cast<texture_unit_lookup>(material->uv[stage]);
     return;
@@ -1420,7 +1730,8 @@ void ModelRenderPass::initUVTypes(Model* m)
       {
         tu_lookups[0] = (shader_id & 0x80)
             ? texture_unit_lookup::environment
-            : texture_unit_lookup::t1;
+            : (texture_count == 1 && (shader_id & 0x4000) && isRetailProject()
+                ? texture_unit_lookup::t2 : texture_unit_lookup::t1);
 
         if (texture_count > 1)
         {

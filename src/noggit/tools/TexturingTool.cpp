@@ -27,6 +27,7 @@
 #include <noggit/World.h>
 
 #include <QDockWidget>
+#include <QCursor>
 #include <QMenu>
 #include <QSettings>
 #include <QStatusBar>
@@ -148,6 +149,14 @@ namespace Noggit
         /* Tool */
         _texturingTool = new Ui::texturing_tool(&mv->getCamera()->position, mv, &_show_texture_palette_window, mv);
         _roadEditor = std::make_unique<RoadEditor>(*mv, *_texturingTool);
+        QObject::connect(_texturingTool->getGroundEffectsTool(), &Ui::GroundEffectsTool::cellBrushVisible,
+            _texturingTool, [this, mv](bool visible)
+            {
+                _texturePickerNeedUpdate = false;
+                if (visible && _texturePickerDock)
+                    _texturePickerDock->hide();
+                _roadEditor->setActive(!visible && mv->get_editing_mode() == editing_mode::paint);
+            });
         toolPanel->registerTool(this, _texturingTool);
 
         // Connects
@@ -529,9 +538,9 @@ namespace Noggit
 
     void TexturingTool::onDeselected()
     {
+        _texturingTool->getGroundEffectsTool()->hide();
         if (_roadEditor)
             _roadEditor->setActive(false);
-        _texturingTool->getGroundEffectsTool()->hide();
 
         QSignalBlocker const blocker1(_show_texture_palette_window);
         QSignalBlocker const blocker2(_show_texture_browser_window);
@@ -546,6 +555,24 @@ namespace Noggit
     {
         if (_roadEditor && _roadEditor->enabled())
             return;
+        auto* grass = _texturingTool->getGroundEffectsTool();
+        if (grass->usesCellBrush() && grass->isVisible())
+        {
+            if (!params.left_mouse || params.mod_alt_down || params.mod_shift_down == params.mod_ctrl_down)
+                grass->finishCellStroke();
+            if (!params.left_mouse && !params.right_mouse && mapView()->underMouse())
+            {
+                _grassPreviewDelay -= deltaTime;
+                if (_grassPreviewDelay <= 0.f)
+                {
+                    _grassPreviewDelay = 0.12f;
+                    auto const point = mapView()->mapFromGlobal(QCursor::pos());
+                    if (!mapView()->childAt(point))
+                        grass->visitCell(point, Ui::GroundEffectsTool::CellInput::Preview, params.mod_ctrl_down);
+                }
+            }
+            return;
+        }
         if (!params.left_mouse)
         {
             return;
@@ -561,11 +588,11 @@ namespace Noggit
             {
                 if (ge_tool->brush_mode() == Noggit::Ui::ground_effect_brush_mode::exclusion)
                 {
-                    NOGGIT_ACTION_MGR->beginAction(mv, Noggit::ActionFlags::eCHUNK_DOODADS_EXCLUSION,
-                        Noggit::ActionModalityControllers::eSHIFT
-                        | Noggit::ActionModalityControllers::eLMB);
-                    mv->getWorld()->paintGroundEffectExclusion(mv->cursorPosition(), ge_tool->radius(), true);
-                    // mv->getWorld()->setHole(mv->cursorPosition(), holeTool->brushRadius(), _mod_alt_down, false);
+                    mv->getWorld()->paintGroundEffectCells(mv->cursorPosition(), ge_tool->radius(),
+                        Noggit::GroundEffectBrush::Mode::Exclude, {}, false, [mv] {
+                            NOGGIT_ACTION_MGR->beginAction(mv, Noggit::ActionFlags::eCHUNK_GROUND_EFFECT,
+                                Noggit::ActionModalityControllers::eSHIFT | Noggit::ActionModalityControllers::eLMB);
+                        });
                 }
                 else if (ge_tool->brush_mode() == Noggit::Ui::ground_effect_brush_mode::effect)
                 {
@@ -608,10 +635,11 @@ namespace Noggit
             {
                 if (ge_tool->brush_mode() == Noggit::Ui::ground_effect_brush_mode::exclusion)
                 {
-                    NOGGIT_ACTION_MGR->beginAction(mv, Noggit::ActionFlags::eCHUNK_DOODADS_EXCLUSION,
-                        Noggit::ActionModalityControllers::eCTRL
-                        | Noggit::ActionModalityControllers::eLMB);
-                    mv->getWorld()->paintGroundEffectExclusion(mv->cursorPosition(), ge_tool->radius(), false);
+                    mv->getWorld()->paintGroundEffectCells(mv->cursorPosition(), ge_tool->radius(),
+                        Noggit::GroundEffectBrush::Mode::Restore, {}, false, [mv] {
+                            NOGGIT_ACTION_MGR->beginAction(mv, Noggit::ActionFlags::eCHUNK_GROUND_EFFECT,
+                                Noggit::ActionModalityControllers::eCTRL | Noggit::ActionModalityControllers::eLMB);
+                        });
                 }
                 else if (ge_tool->brush_mode() == Noggit::Ui::ground_effect_brush_mode::effect)
                 {
@@ -701,6 +729,18 @@ namespace Noggit
 
     void TexturingTool::onMousePress(MousePressParameters const& params)
     {
+        auto* grass = _texturingTool->getGroundEffectsTool();
+        if (grass->usesCellBrush() && grass->isVisible())
+        {
+            if (params.button == Qt::LeftButton && !params.mod_alt_down && !params.mod_space_down
+                && !(params.mod_shift_down && params.mod_ctrl_down))
+            {
+                using Input = Ui::GroundEffectsTool::CellInput;
+                auto input = params.mod_shift_down || params.mod_ctrl_down ? Input::Press : Input::Pick;
+                grass->visitCell(params.mouse_position, input, params.mod_ctrl_down);
+            }
+            return;
+        }
         if (_roadEditor && _roadEditor->enabled())
         {
             _roadEditor->press(params);
@@ -716,6 +756,13 @@ namespace Noggit
 
     void TexturingTool::onMouseRelease(MouseReleaseParameters const& params)
     {
+        auto* grass = _texturingTool->getGroundEffectsTool();
+        if (grass->usesCellBrush() && grass->isVisible())
+        {
+            if (params.button == Qt::LeftButton)
+                grass->finishCellStroke();
+            return;
+        }
         if (_roadEditor && _roadEditor->enabled())
         {
             _roadEditor->release(params);
@@ -729,6 +776,18 @@ namespace Noggit
 
     void TexturingTool::onMouseMove(MouseMoveParameters const& params)
     {
+        auto* grass = _texturingTool->getGroundEffectsTool();
+        if (grass->usesCellBrush() && grass->isVisible())
+        {
+            if (params.left_mouse && !params.mod_space_down)
+            {
+                if (params.mod_alt_down && !params.mod_shift_down && !params.mod_ctrl_down)
+                    grass->change_radius(params.relative_movement.dx() / XSENS);
+                else if (!params.mod_alt_down && params.mod_shift_down != params.mod_ctrl_down)
+                    grass->visitCell(params.mouse_position, Ui::GroundEffectsTool::CellInput::Drag, params.mod_ctrl_down);
+            }
+            return;
+        }
         if (_roadEditor && _roadEditor->enabled())
         {
             _roadEditor->move(params);
@@ -776,6 +835,9 @@ namespace Noggit
 
     void TexturingTool::onMouseWheel(MouseWheelParameters const& params)
     {
+        auto* grass = _texturingTool->getGroundEffectsTool();
+        if (grass->usesCellBrush() && grass->isVisible())
+            return;
         auto&& delta_for_range
         ([&](float range)
             {

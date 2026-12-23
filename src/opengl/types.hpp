@@ -41,16 +41,27 @@ namespace OpenGL
     glm::vec4 OceanColorDark;
     glm::vec4 RiverColorLight;
     glm::vec4 RiverColorDark;
+    glm::vec4 FogDensity_Height{};
+    glm::vec4 FogRange_Weight{};
+    glm::vec4 FogFar_CameraY{};
+    glm::vec4 FogGround{};
+    glm::vec4 FogGroundFar{};
+    glm::vec4 FogHeightCurve{};
+    glm::vec4 FogMainCurve{};
+    glm::vec4 FogDensityCurve{};
+    glm::vec4 FogSun{};
+    glm::vec4 FogParams{};
+    glm::vec4 FogSunDir_Weight{};
     glm::vec4 MapLightPosition_Outer[MapLightSlots]{};
     glm::vec4 MapLightColor_Inner[MapLightSlots]{};
     glm::ivec4 MapLightRanges[28]{}; // first slot and count for each screen tile
     glm::vec4 MapLightViewport{}; // origin.xy, reciprocal dimensions.zw
   };
 
-  static_assert(offsetof(LightingUniformBlock, MapLightPosition_Outer) == 8 * 16);
-  static_assert(offsetof(LightingUniformBlock, MapLightColor_Inner) == (8 + MapLightSlots) * 16);
-  static_assert(offsetof(LightingUniformBlock, MapLightRanges) == (8 + 2 * MapLightSlots) * 16);
-  static_assert(sizeof(LightingUniformBlock) == (37 + 2 * MapLightSlots) * 16);
+  static_assert(offsetof(LightingUniformBlock, MapLightPosition_Outer) == 19 * 16);
+  static_assert(offsetof(LightingUniformBlock, MapLightColor_Inner) == (19 + MapLightSlots) * 16);
+  static_assert(offsetof(LightingUniformBlock, MapLightRanges) == (19 + 2 * MapLightSlots) * 16);
+  static_assert(sizeof(LightingUniformBlock) == (48 + 2 * MapLightSlots) * 16);
   static_assert(sizeof(LightingUniformBlock) <= 16384);
 
   // std140 aligns this block to 16 bytes, so the CPU struct must be padded to
@@ -148,6 +159,7 @@ namespace OpenGL
   struct M2RenderState
   {
     std::uint16_t blend = 0;
+    bool alpha_to_coverage = false;
     bool backface_cull = true;
     bool z_buffered = false;
     bool unfogged = false;

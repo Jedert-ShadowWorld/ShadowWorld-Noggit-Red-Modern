@@ -7,6 +7,14 @@
 
 namespace Noggit::Format
 {
+  // Unreachable indoor helper meshes (e.g. the solid blue wall inserts
+  // in Andorhal). Keep their CPU geometry for editor queries.
+  constexpr bool isWmoHelperGroup(bool retail, std::uint32_t flags)
+  {
+    constexpr std::uint32_t helper = 0x80000000u | 0x2000u | 0x80u;
+    return retail && (flags & helper) == helper && !(flags & 0x10000u); // always_draw
+  }
+
   // Retail can store a non-rendered group as MOPL planes without a triangle mesh.
   // Accept only this layout; missing mesh chunks in other groups remain errors.
   inline bool isPlaneOnlyGroup(bool retail, std::uint32_t flags, unsigned batches,

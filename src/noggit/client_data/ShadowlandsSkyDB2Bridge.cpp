@@ -3,6 +3,9 @@
 #include <noggit/client_data/ShadowlandsSkyDB2Bridge.hpp>
 #include <noggit/client_data/ModernMapDB2Writer.hpp>
 #include <noggit/client_data/RetailLightCoordinates.hpp>
+#include <noggit/client_data/RetailFog.hpp>
+#include <noggit/client_data/RetailSky.hpp>
+#include <cmath>
 
 #include <noggit/DBC.h>
 #include <noggit/Log.h>
@@ -223,6 +226,8 @@ namespace Noggit::ClientData
       if (!project || !project->ClientDatabase)
         throw std::runtime_error("Modern sky DB2 bridge has no active project client database.");
 
+      retailFogTracks.clear();
+      retailSkiesByParam.clear();
       bool const retail = project->projectVersion == Noggit::Project::ProjectVersion::RETAIL;
       auto const light_table = sky_rows("Light", {"ID", "ContinentID",
           "GameCoords[0]", "GameCoords[1]", "GameCoords[2]", "GameFalloffStart", "GameFalloffEnd",
@@ -231,21 +236,60 @@ namespace Noggit::ClientData
       auto const params_table = sky_rows("LightParams", {"ID", "LightSkyboxID", "CloudTypeID",
           "Flags", "HighlightSky", "Glow", "WaterShallowAlpha", "WaterDeepAlpha",
           "OceanShallowAlpha", "OceanDeepAlpha"}, client_data);
-      auto const data_table = sky_rows("LightData", {"ID", "LightParamID", "Time", "DirectColor",
+      std::vector<std::string> columns{"ID", "LightParamID", "Time", "DirectColor",
           "AmbientColor", "SkyTopColor", "SkyMiddleColor", "SkyBand1Color", "SkyBand2Color",
           "SkySmogColor", "SkyFogColor", "ShadowOpacity", "SunColor", "CloudSunColor",
           "CloudEmissiveColor", "CloudLayer1AmbientColor", "CloudLayer2AmbientColor",
           "OceanCloseColor", "OceanFarColor", "RiverCloseColor", "RiverFarColor",
-          "FogEnd", "FogScaler", "CloudDensity"}, client_data);
+          "FogEnd", "FogScaler", "CloudDensity"};
+      auto const legacyCount = columns.size();
+      if (retail)
+        columns.insert(columns.end(), {"FogDensity", "FogHeight", "FogHeightScaler", "FogHeightDensity",
+            "MainFogStartDist", "MainFogEndDist", "EndFogColorDistance", "EndFogColor",
+            "FogHeightColor", "EndFogHeightColor"});
+      auto const densityCount = columns.size();
+      if (retail)
+        columns.insert(columns.end(), {"FogStartOffset", "FogZScalar", "SunFogAngle", "SunFogColor", "SunFogStrength",
+            "FogHeightCoefficients[0]", "FogHeightCoefficients[1]", "FogHeightCoefficients[2]", "FogHeightCoefficients[3]",
+            "MainFogCoefficients[0]", "MainFogCoefficients[1]", "MainFogCoefficients[2]", "MainFogCoefficients[3]",
+            "HeightDensityFogCoeff[0]", "HeightDensityFogCoeff[1]", "HeightDensityFogCoeff[2]", "HeightDensityFogCoeff[3]"});
+      auto const data_table = [&] {
+        if (retail)
+        {
+          try { return sky_rows("LightData", columns, client_data); }
+          catch (std::exception const& e)
+          {
+            LogError << "[ModernDB2][Sky] Fog curves unavailable, using density fields: " << e.what() << std::endl;
+            columns.resize(densityCount);
+          }
+        }
+        try { return sky_rows("LightData", columns, client_data); }
+        catch (std::exception const& e)
+        {
+          if (!retail) throw;
+          LogError << "[ModernDB2][Sky] Extended fog unavailable, using legacy fields: " << e.what() << std::endl;
+          columns.resize(legacyCount);
+          return sky_rows("LightData", columns, client_data);
+        }
+      }();
+      FogTracks fogTracks;
       auto const skybox_table = sky_rows("LightSkybox", {"ID", "SkyboxFileDataID",
           "CelestialSkyboxFileDataID", "Flags"}, client_data);
 
       std::map<std::uint32_t, std::pair<std::string, std::uint32_t>> skyboxes;
+      std::unordered_map<unsigned, RetailSky> skyModels;
       for (auto const& row : skybox_table)
       {
         auto const id = row_id(row);
         auto const primary_fdid = uint_value_or(row, "SkyboxFileDataID");
         auto const celestial_fdid = uint_value_or(row, "CelestialSkyboxFileDataID");
+        if (retail && id)
+        {
+          RetailSky sky{id, uint_value_or(row, "Flags"), primary_fdid, celestial_fdid};
+          if (celestial_fdid && celestial_fdid != primary_fdid)
+            sky.celestialPath = client_data->listfile()->getPath(celestial_fdid);
+          skyModels.emplace(id, std::move(sky));
+        }
         // A celestial overlay is not a replacement for an absent base skybox.
         auto const fdid = retail ? primary_fdid : (primary_fdid != 0 ? primary_fdid : celestial_fdid);
         if (id == 0 || fdid == 0)
@@ -284,6 +328,47 @@ namespace Noggit::ClientData
 
         auto& param = found->second;
         int const time = static_cast<int>(uint_value(row, "Time"));
+        if (columns.size() != legacyCount && row.Columns.contains("FogDensity"))
+        {
+          auto scalar = [&](char const* field) {
+            float const v = row.getFloat(field);
+            return std::isfinite(v) ? v : 0.f;
+          };
+          auto color = [&](char const* field, glm::vec3 fallback) {
+            auto const rgb = uint_value_or(row, field);
+            return rgb ? glm::vec3((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255) / 255.f : fallback;
+          };
+          RetailFog fog;
+          fog.density = {scalar("FogDensity"), scalar("FogHeightDensity"), scalar("FogHeight"), scalar("FogHeightScaler")};
+          fog.range = {scalar("MainFogStartDist"), scalar("MainFogEndDist"), scalar("EndFogColorDistance"), 1.f};
+          fog.farColor = color("EndFogColor", color("SkyFogColor", glm::vec3(0.f)));
+          fog.groundColor = color("FogHeightColor", color("SkyFogColor", glm::vec3(0.f)));
+          fog.farGroundColor = color("EndFogHeightColor", fog.farColor);
+          fog.params.w = scalar("FogScaler");
+          if (columns.size() > densityCount)
+          {
+            auto curve = [&](char const* field) {
+              auto const values = float_array(row, field);
+              glm::vec4 result(0.f);
+              for (int i = 0; i < 4 && i < static_cast<int>(values.size()); ++i)
+                if (std::isfinite(values[i])) result[i] = values[i];
+              return result;
+            };
+            auto const height = curve("FogHeightCoefficients");
+            if (glm::dot(height, height) > 0.f) fog.heightCurve = height;
+            fog.mainCurve = curve("MainFogCoefficients");
+            fog.densityCurve = curve("HeightDensityFogCoeff");
+            if (fog.range.y > fog.range.x &&
+                (glm::dot(fog.mainCurve, fog.mainCurve) > 0.f || glm::dot(fog.densityCurve, fog.densityCurve) > 0.f))
+              fog.curveWeight = 1.f;
+            fog.params.x = scalar("FogStartOffset");
+            fog.params.y = scalar("FogZScalar");
+            fog.params.z = scalar("SunFogAngle");
+            if (uint_value_or(row, "SunFogColor"))
+              fog.sun = {color("SunFogColor", glm::vec3(0.f)), scalar("SunFogStrength")};
+          }
+          fogTracks[param_id].push_back({time, fog});
+        }
         append_color(param, 0, time, uint_value(row, "DirectColor"));
         append_color(param, 1, time, uint_value(row, "AmbientColor"));
         append_color(param, 2, time, uint_value(row, "SkyTopColor"));
@@ -419,6 +504,12 @@ namespace Noggit::ClientData
           << " LightSkybox=" << skyboxes.size()
           << " unresolved-param-refs=" << unresolved_param_refs
           << " lights-without-primary-params=" << lights_without_primary_params << std::endl;
+      for (auto& [id, keys] : fogTracks)
+        std::stable_sort(keys.begin(), keys.end(), [](auto const& a, auto const& b) { return a.time < b.time; });
+      retailFogTracks = std::move(fogTracks);
+      for (auto const& [id, param] : params)
+        if (auto sky = skyModels.find(param.skybox_id); sky != skyModels.end())
+          retailSkiesByParam.emplace(id, sky->second);
       return loaded_lights != 0 && !params.empty();
     }
     catch (std::exception const& e)

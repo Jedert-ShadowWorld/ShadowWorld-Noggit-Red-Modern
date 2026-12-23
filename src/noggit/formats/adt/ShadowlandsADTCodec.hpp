@@ -15,6 +15,7 @@
 #include <noggit/map_enums.hpp>
 #include "RetailObjectTransfer.hpp"
 #include "TextureMetadata.hpp"
+#include "PredominantMap.hpp"
 
 namespace Noggit::Formats::ADT
 {
@@ -31,6 +32,7 @@ namespace Noggit::Formats::ADT
 
   enum class ShadowEdit : std::uint8_t { Preserve, Root, Tex0 };
   using RetailShadowEdits = std::array<ShadowEdit, 256>;
+  using RetailNormalEdits = std::array<bool, 256>;
 
   struct ShadowlandsADTSource
   {
@@ -120,6 +122,8 @@ namespace Noggit::Formats::ADT
                                TextureParameterEdits const& textureParameters = {},
                                SplitAdtSave::TileParts* staged = nullptr,
                                RetailObjectTransfer::ModelSources const* model_sources = nullptr,
-                               RetailObjectTransfer::SaveResult* objectResult = nullptr);
+                               RetailObjectTransfer::SaveResult* objectResult = nullptr,
+                               RetailPredominantEdits const& predominantEdits = {},
+                               RetailNormalEdits const* normalEdits = nullptr);
   };
 }

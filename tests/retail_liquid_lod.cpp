@@ -1,5 +1,6 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 #include <noggit/formats/adt/RetailLiquidLod.hpp>
+#include <noggit/client_data/RetailLiquidProfile.hpp>
 #include <iostream>
 #include <fstream>
 #include <iterator>
@@ -16,6 +17,45 @@ using namespace Noggit::Formats::ADT::RetailLiquid;
 namespace
 {
   void check(bool v, char const* message) { if (!v) throw std::runtime_error(message); }
+  void material_sequences()
+  {
+    using namespace Noggit::ClientData::Liquid;
+    Profile ocean;
+    ocean.textures[0] = {"XTextures\\ocean\\ocean_h.%d.blp", 30};
+    ocean.textures[1] = {"proceduralOceanDepthTex", 1};
+    ocean.textures[2] = {"XTextures\\ocean\\newoceanbump.blp", 1};
+    ocean.references.emplace(30, Reference{0, 0});
+    ocean.references.emplace(31, Reference{463849, -1});
+    auto paths = resolve(ocean, 0, [](Frame const& f) { return !f.path.empty(); });
+    check(paths.size() == 30 && paths.front().path.ends_with(".1.blp") &&
+          paths.back().path.ends_with(".30.blp"), "Liquid sequence is not one-based");
+    check(resolve(ocean, 0, [](Frame const& f) { return !f.path.ends_with(".17.blp"); }).empty(),
+          "A missing frame silently truncated a liquid animation");
+    auto files = [](Frame const& f) { return f.fileId != 0; };
+    check(ocean.ocean() && resolve(ocean, 1, files).empty(), "Procedural ocean depth treated as a file");
+    auto bump = resolve(ocean, 2, files);
+    check(bump.size() == 1 && bump.front().fileId == 463849, "Procedural slot shifted texture references");
+    Profile procedural;
+    procedural.textures[0] = {"proceduralOceanDepthTex", 1};
+    check(procedural.ocean(), "Missing procedural ocean in the first slot");
+    procedural.references.emplace(0, Reference{0, 0});
+    check(procedural.ocean(), "Procedural ocean reference needs no animation");
+    procedural.references.at(0).type = 2;
+    check(!procedural.ocean(), "A WMO depth reference must override the texture name");
+    // IDs and static zero-count slots from the 12.1.5 Arden water row.
+    Profile arden;
+    std::array<unsigned, 5> ids{3567436, 3567437, 3567438, 463849, 3566524};
+    for (unsigned i = 0; i < ids.size(); ++i)
+    {
+      arden.textures[i] = {"unlisted.blp", 0};
+      arden.references.emplace(i, Reference{ids[i], -1});
+      auto layer = resolve(arden, i, files);
+      check(layer.size() == 1 && layer.front().fileId == ids[i], "Static water layers confused with animation");
+    }
+    arden.textures[0] = {"bad.%s.blp", 255};
+    arden.references.clear();
+    check(resolve(arden, 0, [](Frame const&) { return true; }).empty(), "Unsupported texture template accepted");
+  }
   template<class F> void rejects(F f)
   {
     try { f(); } catch (std::runtime_error const&) { return; }
@@ -142,6 +182,7 @@ int main(int argc, char** argv)
 {
   try
   {
+    material_sequences();
     default_objects[5] = 491;
     std::array<float,81> edge_heights{};
     edge_heights[10] = -9; edge_heights[1] = 23; edge_heights[80] = 400;

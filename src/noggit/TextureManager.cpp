@@ -1,5 +1,6 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 #include <noggit/TextureManager.h>
+#include <noggit/rendering/ParticleTexture.hpp>
 #include <noggit/Log.h> // LogDebug
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
@@ -176,6 +177,25 @@ TexArrayAllocation TextureManager::allocate_texture_array(GLint compression, int
     gl.texParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(mip_sizes.size()) - 1);
     gl.texParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    // At grazing angles a square mip footprint erases the narrow direction
+    // of the surface pattern. Set the filter once per page, including height
+    // layers, and never query the extension for a legacy project or a thumbnail.
+    if (retail && context == Noggit::NoggitRenderContext::MAP_VIEW && mip_sizes.size() > 1
+        && (gl.has_extension("GL_EXT_texture_filter_anisotropic")
+            || gl.has_extension("GL_ARB_texture_filter_anisotropic")))
+    {
+      static int const requested = [] {
+        bool ok = false;
+        int const value = qEnvironmentVariableIntValue("NOGGIT_GL_ANISOTROPY", &ok);
+        return ok ? std::clamp(value, 1, 16) : 8;
+      }();
+      // EXT and ARB use the same tokens, also on the 4.1 core path.
+      constexpr GLenum max_anisotropy = 0x84FF, texture_anisotropy = 0x84FE;
+      float limit = 1.f;
+      gl.getFloatv(max_anisotropy, &limit);
+      if (requested > 1 && limit > 1.f)
+        gl.texParameterf(GL_TEXTURE_2D_ARRAY, texture_anisotropy, std::min(float(requested), limit));
+    }
     params.pages.push_back(std::move(page));
   }
   catch (...)
@@ -249,7 +269,8 @@ void blp_texture::bind()
 
 void blp_texture::uploadToArray(unsigned layer)
 {
-  finishLoading();
+  // The liquid loader already decoded and validated this mip chain.
+  if (mip_level() == 0) finishLoading();
 
   int width = _width, height = _height;
 
@@ -302,6 +323,8 @@ void blp_texture::upload()
   OpenGL::Scoped::texture_array_binding_restore const restore_binding(gl, preserve_binding);
 
   int width = _width, height = _height;
+  _red_mask_bc3 = _compression_format == GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
+      && _compressed_data.contains(0) && Noggit::Rendering::redMaskBC3(_compressed_data.at(0));
 
   _texture_generation = TextureManager::texture_generation(_context);
 
@@ -609,9 +632,12 @@ void blp_texture::finishLoading()
         has_height = Noggit::Application::NoggitApplication::instance()->clientData()->exists(height_filename);
         if (has_height)
         {
+            // This child loads synchronously. If it throws, AsyncLoader only
+            // completes the parent, so never expose an unfinished child.
+            auto height = std::make_unique<blp_texture>(height_filename, _context);
+            height->finishLoading();
+            heightMap = std::move(height);
             _has_heightmap = true;
-            heightMap = std::make_unique<blp_texture>(height_filename,_context);
-            heightMap->finishLoading();
         }
     }
   }

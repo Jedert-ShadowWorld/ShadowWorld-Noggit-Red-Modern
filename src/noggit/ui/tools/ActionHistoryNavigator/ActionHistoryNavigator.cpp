@@ -128,6 +128,10 @@ void ActionHistoryNavigator::pushAction(Noggit::Action* action)
   {
       layout->addWidget(new QLabel(" | Ground Effects Exclusion", widget));
   }
+  if (action->getFlags() & ActionFlags::eCHUNK_GROUND_EFFECT)
+  {
+      layout->addWidget(new QLabel(tr(" | Grass brush"), widget));
+  }
   if (action->getFlags() & ActionFlags::eCHUNKS_LAYERINFO)
   {
       layout->addWidget(new QLabel(" | Texture Layer Info", widget)); // todo : separate anim & ground effect?

@@ -1,5 +1,7 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
-#include <QGuiApplication>
+#include <QApplication>
+#include "../src/opengl/ShaderFog.hpp"
+#include <QOpenGLWidget>
 #include <QFile>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
@@ -13,30 +15,55 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <vector>
 
-int main(int argc, char** argv)
+#include "terrain_bindings.hpp"
+
+static int runTerrain(int argc, char** argv, bool legacy, bool singleBind)
 {
-  QGuiApplication application(argc, argv);
-  QSurfaceFormat format;
-  format.setVersion(4, 1);
-  format.setProfile(QSurfaceFormat::CoreProfile);
-  QOpenGLContext context;
-  context.setFormat(format);
-  QOffscreenSurface surface;
-  surface.setFormat(format);
-  surface.create();
-  if (!context.create() || !context.makeCurrent(&surface))
+  auto probe = OpenGL::DesktopContext::create(QSurfaceFormat{}, legacy);
+  if (!probe)
   {
-    std::cerr << "SKIP: Cannot create OpenGL 4.1 context.\n";
+    std::cerr << "SKIP: Cannot create OpenGL core context.\n";
     return 77;
   }
+  if (!qEnvironmentVariableIsSet("NOGGIT_GL_BENCH")
+      && QApplication::platformName() == "windows")
+  {
+    probe->context.doneCurrent();
+    QSurfaceFormat::setDefaultFormat(probe->requested);
+    QOpenGLWidget widget;
+    widget.setAttribute(Qt::WA_DontShowOnScreen);
+    widget.resize(64, 64);
+    widget.show();
+    QApplication::processEvents();
+    widget.makeCurrent();
+    auto* ctx = widget.context();
+    if (!ctx || ctx != QOpenGLContext::currentContext()
+        || ctx->format().version() < probe->requested.version()
+        || ctx->format().profile() != QSurfaceFormat::CoreProfile
+        || !QOpenGLContext::globalShareContext()
+        || !QOpenGLContext::areSharing(ctx, QOpenGLContext::globalShareContext()))
+    {
+      std::cerr << "FAIL: shared desktop widget context\n";
+      return 1;
+    }
+    std::cout << "Widget GL " << ctx->format().majorVersion() << '.' << ctx->format().minorVersion() << " Core shared\n";
+    widget.doneCurrent();
+  }
+  if (!probe->context.makeCurrent(&probe->surface)) return 1;
+  auto& context = probe->context;
+  OpenGL::context::scoped_setter current(::gl, &context);
+  auto* modern = singleBind || legacy ? nullptr : OpenGL::modernFunctions(&context);
   auto* gl = context.versionFunctions<QOpenGLFunctions_4_1_Core>();
   if (!gl || !gl->initializeOpenGLFunctions())
   {
     std::cerr << "SKIP: OpenGL 4.1 functions are unavailable.\n";
     return 77;
   }
+  std::cout << "GL " << gl->glGetString(GL_VERSION) << " renderer=" << gl->glGetString(GL_RENDERER)
+            << " multi=" << (modern != nullptr) << '\n';
   QOpenGLShaderProgram program;
   if (argc != 2)
   {
@@ -49,13 +76,35 @@ int main(int argc, char** argv)
     QFile file(path + name);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
       return QByteArray{};
-    auto source = file.readAll();
+    auto source = OpenGL::expandFog(file.readAll(),file);
     auto const version = source.indexOf("#version");
     return version >= 0 ? source.mid(version) : source;
   };
+  {
+    QOpenGLShaderProgram water;
+    if (!water.addShaderFromSourceCode(QOpenGLShader::Vertex, read_shader("liquid_vert.glsl"))
+        || !water.addShaderFromSourceCode(QOpenGLShader::Fragment, read_shader("liquid_frag.glsl"))
+        || !water.link())
+    {
+      std::cerr << "FAIL: ADT and WMO liquid shaders " << water.log().toStdString() << '\n';
+      return 1;
+    }
+    auto const liquidBlock = gl->glGetUniformBlockIndex(water.programId(), "liquid_layers_params");
+    GLint bytes = 0;
+    if (liquidBlock != GL_INVALID_INDEX)
+      gl->glGetActiveUniformBlockiv(water.programId(), liquidBlock, GL_UNIFORM_BLOCK_DATA_SIZE, &bytes);
+    if (bytes != 256 * sizeof(OpenGL::LiquidChunkInstanceDataUniformBlock) ||
+        water.attributeLocation("position") < 0 || water.attributeLocation("depth") < 0 ||
+        water.attributeLocation("tex_coord") < 0 || water.uniformLocation("first_chunk") < 0 ||
+        water.uniformLocation("liquid_counts[5]") < 0 || water.uniformLocation("liquid_values[7]") < 0)
+    {
+      std::cerr << "FAIL: liquid shader layout or missing MLIQ attributes\n";
+      return 1;
+    }
+  }
   if (!program.addShaderFromSourceCode(QOpenGLShader::Vertex, read_shader("terrain_vert.glsl"))
       || !program.addShaderFromSourceCode(QOpenGLShader::Fragment, read_shader("terrain_frag.glsl"))
-      || !program.link())
+      || !program.link() || program.uniformLocation("terrain_debug") >= 0)
   {
     std::cerr << "FAIL: " << program.log().toStdString() << '\n';
     return 1;
@@ -117,16 +166,31 @@ int main(int argc, char** argv)
 
   // Keep the real blend function, isolating it from lighting and terrain geometry.
   auto fragment = read_shader("terrain_frag.glsl");
+  fragment.insert(fragment.indexOf('\n') + 1, "#define NOGGIT_TERRAIN_DEBUG\n");
   fragment.truncate(fragment.indexOf("void main()"));
-  fragment += "void main() { out_color = terrain_texture_blend(); }\n";
+  fragment += R"(uniform bool test_grass;
+  void main() {
+    if (test_grass) {
+      ivec4 maps = instances[0].ChunkDoodadsEnabled2_ChunksLayerEnabled2;
+      out_color = vec4(float(ground_effect_bit(maps.rg)), float(ground_effect_bit(maps.ba)),
+                       float(skipped_grass_cell(instances[0].ChunkGroundEffectColor)), 1.0);
+      return;
+    }
+    out_color = terrain_texture_blend();
+    if (draw_cursor_circle == 1)
+      out_color.rgb = apply_circle_cursor(out_color.rgb, vec2(0.0), vec2(1.0));
+  }
+)";
   QOpenGLShaderProgram blend;
   char const* vertex = R"(#version 410 core
 out vec2 vary_texcoord, vary_t0_uv, vary_t1_uv, vary_t2_uv, vary_t3_uv;
 flat out int instanceID;
+uniform vec2 test_uv_offset;
+uniform vec2 test_uv_scale;
 void main() {
   vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-  vary_texcoord = vary_t0_uv = vary_t1_uv = vary_t2_uv = vary_t3_uv = vec2(0.5);
+  vary_texcoord = vary_t0_uv = vary_t1_uv = vary_t2_uv = vary_t3_uv = vec2(0.5) + test_uv_offset + test_uv_scale * p;
   instanceID = 0;
 }
 )";
@@ -154,19 +218,23 @@ void main() {
   std::array<float, 16 * 4> heights{};
   heights[1 * 4 + 3] = heights[15 * 4 + 3] = 1.0f;
   heights[7 * 4 + 3] = 0.25f;
+  // Representative alpha samples for road, dirt, sand and fine dirt MHID.
+  heights[2 * 4 + 3] = 185.f / 255.f;
+  heights[3 * 4 + 3] = 79.f / 255.f;
+  heights[4 * 4 + 3] = 159.f / 255.f;
+  heights[5 * 4 + 3] = 74.f / 255.f;
   std::vector<float> alpha(1280 * 4, 0.0f);
   alpha[0] = 0.25f;
   auto const diffuse_texture = upload_texture(5, 4, diffuse);
   auto const height_texture = upload_texture(6, 16, heights.data());
   auto const alpha_texture = upload_texture(3, 1280, alpha.data());
-  int samplers[13];
-  for (int i = 0; i < 13; ++i)
+  if (!verifyTerrainBindings(*gl, modern, diffuse_texture, height_texture))
   {
-    samplers[i] = 5 + i;
-    if (i < 2) continue;
-    gl->glActiveTexture(GL_TEXTURE0 + samplers[i]);
-    gl->glBindTexture(GL_TEXTURE_2D_ARRAY, diffuse_texture);
+    std::cerr << "FAIL: terrain texture unit state\n";
+    return 1;
   }
+  int samplers[13];
+  for (int i = 0; i < 13; ++i) samplers[i] = 5 + i;
   blend.setUniformValueArray("textures", samplers, 13);
   blend.setUniformValue("alphamap", 3);
 
@@ -248,6 +316,51 @@ void main() {
       && (specular < 0.0f || (std::isfinite(pixel[3]) && std::abs(pixel[3] - specular) < 0.002f));
   };
   bool const fallback_ok = check_pixel(0.75f, 0.25f);
+  // Exclusion and selected source are separate 8x8 masks, x is the low bit.
+  // Exercise bit 31 in both words and UVs on either side of the MCNK boundary.
+  blend.setUniformValue("test_grass", true);
+  instances[0][56] = 0x80000001u;
+  instances[0][57] = 0x00000001u;
+  instances[0][58] = 0x00000100u;
+  instances[0][59] = 0x80000000u;
+  set_float(53, 32768.f);
+  set_float(54, 1.f);
+  auto grass_pixel = [&](float x, float z, float excluded, float active, float skipped = 0.f) {
+    blend.setUniformValue("test_uv_offset", x - 0.5f, z - 0.5f);
+    return check_pixel(excluded, active, skipped);
+  };
+  bool const grass_ok = grass_pixel(-0.001f, 0.f, 1, 0) && grass_pixel(0.f, 1.f, 0, 1)
+      && grass_pixel(1.f, 0.f, 0, 0) && grass_pixel(8.f, 3.5f, 1, 0, 1)
+      && grass_pixel(0.f, 4.f, 1, 0, 1) && grass_pixel(8.f, 8.f, 0, 1);
+  blend.setUniformValue("test_uv_offset", 0.f, 0.f);
+  blend.setUniformValue("test_grass", false);
+  blend.setUniformValue("draw_cursor_circle", 1);
+  blend.setUniformValue("cursor_color", 1.f, 1.f, 1.f, 1.f);
+  bool cursor_ok = check_pixel(0.75f, 0.25f); // Zero radius, no initial hit.
+  blend.setUniformValue("outer_cursor_radius", 3.f);
+  blend.setUniformValue("cursor_position", std::numeric_limits<float>::quiet_NaN(), 0.f, 0.f);
+  cursor_ok &= check_pixel(0.75f, 0.25f);
+  blend.setUniformValue("cursor_position", 3.f, 0.f, 0.f);
+  cursor_ok &= check_pixel(1.f, 1.f, 1.f);
+  blend.setUniformValue("draw_cursor_circle", 0);
+  blend.setUniformValue("terrain_debug", 2);
+  bool debug_ok = check_pixel(0.0f, 1.0f);
+  blend.setUniformValue("terrain_debug", 10);
+  debug_ok &= check_pixel(0.25f, 0.25f, 0.25f);
+  blend.setUniformValue("terrain_debug", 3);
+  debug_ok &= check_pixel(0.0f, 0.0f);
+  blend.setUniformValue("terrain_debug", 0);
+  if (qEnvironmentVariableIsSet("NOGGIT_GL_BENCH"))
+  {
+    if (!fallback_ok || !measureTerrain(*gl, modern, diffuse_texture, height_texture))
+    {
+      std::cerr << "FAIL: timed terrain pixels\n";
+      return 1;
+    }
+    framebuffer.bind();
+    gl->glViewport(0, 0, 2, 2);
+    if (!verifyTerrainBindings(*gl, modern, diffuse_texture, height_texture)) return 1;
+  }
   set_float(44, 1.0f); set_float(45, 1.0f);
   set_float(48, 0.0f); set_float(49, 0.0f);
   bool const height_ok = check_pixel(1.0f, 0.0f);
@@ -297,6 +410,9 @@ void main() {
   set_float(48, 0.0f); set_float(49, 0.0f);
   // Scores .2/0/.5 become .14/0/.5 after global height competition.
   bool const global_height_ok = check_pixel(0.21875f, 0.0f, 0.78125f);
+  blend.setUniformValue("terrain_debug", 9);
+  debug_ok &= check_pixel(0.21875f, 0.21875f, 0.21875f);
+  blend.setUniformValue("terrain_debug", 0);
   blend.setUniformValue("retail_terrain", false);
   non_retail_ok &= check_pixel(0.5f, 0.0f, 0.5f);
   blend.setUniformValue("retail_terrain", true);
@@ -332,6 +448,42 @@ void main() {
     height_permutation_ok &= check_pixel(0.5f, 0.0f, 0.5f);
     blend.setUniformValue("enable_mists_heightmapping", true);
   }
+
+  // Real MCAL ratios and MTXP scales from Azeroth 40_17 and 38_20.
+  // Check that raised stone and sand cover dirt, while a recessed joint
+  // still exposes it. Base and extended slots must give identical results.
+  bool material_ok = true;
+  for (int surface : {1, 4})
+  {
+    std::fill(alpha.begin(), alpha.end(), 0.0f);
+    instances[0][10] = 5;
+    for (int i = 0; i < 5; ++i) set_layer(i, 2, 0, 0.f, 1.f);
+    set_layer(0, 0, 3, 5.f, 1.f);
+    set_layer(surface, 1, 2, 8.f, 1.f);
+    set_weight(surface, 130.f / 255.f);
+    material_ok &= check_pixel(0.f, 1.f);
+    set_layer(surface, 1, 0, 8.f, 1.f);
+    float const dirt = (125.f / 255.f) * (1.f + 5.f * 79.f / 255.f);
+    float const joint = (130.f / 255.f) * (1.f - (dirt - 130.f / 255.f));
+    material_ok &= check_pixel(dirt / (dirt + joint), joint / (dirt + joint));
+    set_layer(0, 0, 5, 5.f, 1.f);
+    set_layer(surface, 1, 4, 7.f, 1.f);
+    set_weight(surface, 127.f / 255.f);
+    material_ok &= check_pixel(0.f, 1.f);
+  }
+  // A painted-out MHID must not alter a pair of heightless layers.
+  // Its color is still available for the explicit layer diagnostic.
+  set_layer(0, 0, 0, 0.f, 1.f);
+  set_layer(1, 1, 0, 0.f, 1.f);
+  set_layer(4, 2, 1, 8.f, 1.f);
+  set_weight(1, 0.25f);
+  set_weight(4, 0.f);
+  material_ok &= check_pixel(0.75f, 0.25f);
+  blend.setUniformValue("terrain_debug", 5);
+  debug_ok &= check_pixel(0.f, 0.f, 1.f);
+  blend.setUniformValue("terrain_debug", 0);
+  set_layer(1, 1, 0, 1.f, -0.25f);
+  material_ok &= check_pixel(1.f, 0.f);
 
   // Fill the eight visible slots. Extra layers carry the same alpha and
   // compete with maximum height, but must contribute no color or score.
@@ -429,8 +581,8 @@ void main() {
   bool const sampler12_ok = check_pixel(0.0f, 0.0f, 1.0f);
   instances[0][0] = 0;
 
-  // A fully dominant texture must keep its MTXP scale and world phase when
-  // moved from the fourth to the fifth layer. Neutral heights isolate UVs.
+  // A fully dominant texture must keep its MTXP scale in all eight Retail
+  // slots, even without MHID or when the height blend is disabled.
   std::array<float, 16 * 16 * 4> pattern{};
   for (int y = 0; y < 16; ++y)
     for (int x = 0; x < 16; ++x)
@@ -448,38 +600,93 @@ void main() {
   gl->glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   gl->glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   gl->glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA32F, 16, 16, 1, 0, GL_RGBA, GL_FLOAT, pattern.data());
-  std::fill(alpha.begin(), alpha.end(), 0.0f);
-  for (int i = 0; i < 4; ++i) instances[0][4 + i] = 0;
+  for (int layer = 0; layer < 8; ++layer) set_layer(layer, 0, 0, 0.f, 1.f);
   instances[0][24] = 3; instances[0][25] = 5;
-  ext_layers[0][0] = ext_layers[0][1] = 0;
   bool uv_scale_ok = true;
-  for (int scale : {1, 2, 3, 4})
+  for (int scale : {0, 1, 2, 3, 4})
   {
     auto expected = [scale](int chunk)
     {
       float const uv = (0.5f + 8.0f * chunk) / float(1 << scale);
       return std::floor((uv - std::floor(uv)) * 16.0f) / 15.0f;
     };
-    instances[0][10] = 4;
-    instances[0][43] = scale;
-    alpha[2] = 1.0f; alpha[256 * 4] = 0.0f;
-    uv_scale_ok &= check_pixel(expected(3), expected(5), 0.25f);
-    instances[0][10] = 5;
-    ext_layers[0][0] = scale << 11;
-    alpha[2] = 0.0f; alpha[256 * 4] = 1.0f;
-    uv_scale_ok &= check_pixel(expected(3), expected(5), 0.25f);
-    blend.setUniformValue("retail_terrain", false);
-    non_retail_ok &= check_pixel(8.0f / 15.0f, 8.0f / 15.0f, 0.25f);
-    blend.setUniformValue("retail_terrain", true);
-    blend.setUniformValue("enable_mists_heightmapping", false);
-    uv_scale_ok &= check_pixel(8.0f / 15.0f, 8.0f / 15.0f, 0.25f);
-    blend.setUniformValue("enable_mists_heightmapping", true);
+    for (int layer = 0; layer < 8; ++layer)
+    {
+      std::fill(alpha.begin(), alpha.end(), 0.0f);
+      instances[0][10] = layer + 1;
+      for (int slot = 0; slot < 8; ++slot)
+      {
+        int const exponent = slot == layer ? scale : (scale + 1) % 5;
+        if (slot < 4) instances[0][40 + slot] = exponent;
+        else ext_layers[slot - 4][0] = exponent << 11;
+      }
+      set_weight(layer, 1.0f);
+      for (bool height : {false, true})
+      {
+        blend.setUniformValue("enable_mists_heightmapping", height);
+        uv_scale_ok &= check_pixel(expected(3), expected(5), 0.25f);
+        if (layer == 4)
+        {
+          blend.setUniformValue("retail_terrain", false);
+          non_retail_ok &= check_pixel(8.0f / 15.0f, 8.0f / 15.0f, 0.25f);
+          blend.setUniformValue("retail_terrain", true);
+        }
+      }
+    }
   }
+  // The same edge, seen in slot four of the left chunk and slot five of
+  // the right. At scale 4 a chunk spans half a repeat, so phase matters.
+  std::fill(alpha.begin(), alpha.end(), 0.0f);
+  instances[0][43] = 4;
+  ext_layers[0][0] = 4 << 11;
+  for (bool height : {false, true})
+  {
+    blend.setUniformValue("enable_mists_heightmapping", height);
+    instances[0][24] = 2; instances[0][10] = 4;
+    set_weight(3, 1.0f); set_weight(4, 0.0f);
+    blend.setUniformValue("test_uv_offset", 7.5f, 0.0f);
+    uv_scale_ok &= check_pixel(8.0f / 15.0f, 8.0f / 15.0f, 0.25f);
+    instances[0][24] = 3; instances[0][10] = 5;
+    set_weight(3, 0.0f); set_weight(4, 1.0f);
+    blend.setUniformValue("test_uv_offset", -0.5f, 0.0f);
+    uv_scale_ok &= check_pixel(8.0f / 15.0f, 8.0f / 15.0f, 0.25f);
+  }
+  blend.setUniformValue("test_uv_offset", 0.0f, 0.0f);
   ext_layers[0][0] = (7 << 5) | (2 << 8) | (2 << 11); // Speed/direction without enable bit.
   blend.setUniformValue("animtime", 800);
   bool const ext_animation_disabled_ok = check_pixel(2.0f / 15.0f, 2.0f / 15.0f, 0.25f);
   ext_layers[0][0] |= 1 << 4;
   bool const ext_animation_enabled_ok = check_pixel(0.0f, 2.0f / 15.0f, 0.25f);
+
+  // Four texels per pixel on the 16x16 page. The nominal mip must include
+  // both the requested LOD bias and the MTXP exponent of each layer.
+  instances[0][40] = 0;
+  ext_layers[0][0] = 1 << 11;
+  blend.setUniformValue("test_uv_scale", 0.5f, 0.5f);
+  blend.setUniformValue("terrain_debug", 17);
+  auto check_mip = [&](float lod) { return check_pixel(lod / 16.f, lod / 16.f, lod / 16.f); };
+  debug_ok &= check_mip(2.0f);
+  blend.setUniformValue("terrain_lod_bias", -0.5f);
+  debug_ok &= check_mip(1.5f);
+  blend.setUniformValue("terrain_debug", 21);
+  debug_ok &= check_mip(0.5f);
+  blend.setUniformValue("terrain_debug", 0);
+
+  // Check real trilinear selection as well as the debug calculation. Solid
+  // colors at consecutive mip levels isolate gradients from address wrapping.
+  gl->glActiveTexture(GL_TEXTURE5);
+  float const base[] = {1,0,0,1, 1,0,0,1, 1,0,0,1, 1,0,0,1};
+  float const mip[] = {0,1,0,1};
+  gl->glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA32F, 2, 2, 1, 0, GL_RGBA, GL_FLOAT, base);
+  gl->glTexImage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA32F, 1, 1, 1, 0, GL_RGBA, GL_FLOAT, mip);
+  gl->glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+  blend.setUniformValue("test_uv_scale", 2.0f, 2.0f);
+  blend.setUniformValue("terrain_lod_bias", 0.0f);
+  bool mip_ok = check_pixel(1.0f, 0.0f); // Layer 5 has scale 1.
+  ext_layers[0][0] = 0;
+  mip_ok &= check_pixel(0.0f, 1.0f);
+  blend.setUniformValue("terrain_lod_bias", -1.0f);
+  mip_ok &= check_pixel(1.0f, 0.0f);
 
   // Exercise the production vertex path too: the blend fixture above supplies
   // fixed UVs and cannot detect disabled or stale per-layer animation metadata.
@@ -701,25 +908,41 @@ void main() {
   gl->glDeleteVertexArrays(1, &vao);
   if (!fallback_ok || !height_ok || !zero_ok || !four_ok || !five_ok || !regular_ok
       || !zero_base_ok || !extended_only_ok || !permutation_ok || !global_height_ok || !sixteen_ok
-      || !height_permutation_ok || !many_height_ok || !seam_ok || !extended_zero_ok || !signed_slice_ok || !non_retail_ok
+      || !height_permutation_ok || !material_ok || !many_height_ok || !seam_ok || !extended_zero_ok || !signed_slice_ok || !non_retail_ok
       || !sampler11_ok || !sampler12_ok || !uv_scale_ok || !ext_animation_disabled_ok || !ext_animation_enabled_ok
-      || !animation_ok || !holes_ok || !gl_ok)
+      || !animation_ok || !holes_ok || !cursor_ok || !grass_ok || !debug_ok || !mip_ok || !gl_ok)
   {
-    std::cerr << "FAIL: GPU pixels: alpha=" << fallback_ok << " height=" << height_ok
+    std::cerr << "FAIL: GPU pixels: alpha=" << fallback_ok << " height=" << height_ok << " grass=" << grass_ok
               << " zero=" << zero_ok << " four=" << four_ok << " five=" << five_ok
               << " regular=" << regular_ok << " zero-base=" << zero_base_ok
               << " extended-only=" << extended_only_ok << " permutation=" << permutation_ok
               << " global-height=" << global_height_ok << " sixteen=" << sixteen_ok
-              << " height-permutation=" << height_permutation_ok << " height8/16=" << many_height_ok
+              << " height-permutation=" << height_permutation_ok << " road/sand=" << material_ok << " height8/16=" << many_height_ok
               << " non-retail=" << non_retail_ok << " retail-seam=" << seam_ok << " ext-zero=" << extended_zero_ok << " signed-slice=" << signed_slice_ok
               << " sampler11/12=" << sampler11_ok << '/' << sampler12_ok << " UV-scale=" << uv_scale_ok
               << " ext-animation=" << ext_animation_disabled_ok << '/' << ext_animation_enabled_ok
+              << " cursor=" << cursor_ok << " terrain-debug=" << debug_ok << " mip-selection=" << mip_ok
               << " vertex-animation=" << animation_ok << " holes=" << holes_ok << " gl=" << gl_ok << '\n';
     return 1;
   }
   std::cout << "PASS: GPU pixels verify MHID, zero-height safety, 4/5/8-layer weights and invisible slots 9-16, "
                "zero-base/extended-only blending, global height competition, real seam layer permutation, extended UV scale, "
-               "Retail-only dispatch, original non-Retail height blending, 13 samplers, production vertex animation "
+               "Retail-only dispatch, original non-Retail height blending, 13 samplers, mip selection, "
+               "layer/weight/footprint diagnostics, production vertex animation "
                "and exact Retail/legacy hole vertices.\n";
   return 0;
+}
+
+int main(int argc, char** argv)
+{
+  QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
+  QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+  QApplication application(argc, argv);
+  auto mode = qgetenv("NOGGIT_GL_BENCH");
+  if (!mode.isNull())
+    return runTerrain(argc, argv, mode == "41", mode == "46-single");
+  int const result = runTerrain(argc, argv, true, true);
+  if (result) return result;
+  int const preferred = runTerrain(argc, argv, false, true);
+  return preferred ? preferred : runTerrain(argc, argv, false, false);
 }

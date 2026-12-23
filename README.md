@@ -107,6 +107,78 @@ without requiring maps to be converted back to WotLK. The workflow is:
 
 Version-specific readers and writers handle the differences between clients.
 
+### Desktop OpenGL
+
+Noggit requests OpenGL 4.6 Core and retries with 4.1 Core if the driver
+cannot provide it. See the startup and MapView versions in log.txt.
+Set NOGGIT_GL_LEGACY=1 before launch to force the 4.1 request.
+On 4.6, NOGGIT_GL_MULTIBIND=1 enables experimental terrain texture
+batching for one pass at a time. It is off by default because performance
+varies with the driver and texture count. Legacy mode takes precedence.
+
+NOGGIT_GL_MDI selects experimental indexed Multi-Draw Indirect in a
+4.6 world pass. Set it before launch to 1 for instanced M2s, 2 for Retail
+WMO groups, or 3 for both. Leave it unset for normal rendering. The M2
+path keeps adjacent compatible passes together and can address individual
+transforms via baseInstance. WMO commands preserve the original material
+ranges inside each packed draw. These paths can cost more than the existing
+instancing and contiguous index packing. The indirect_draw GPU test checks
+index offsets, instance counts, framebuffer pixels and binding restoration.
+
+NOGGIT_GL_SSBO selects shared geometry for 4.6 world rendering. Use 1 for
+instanced M2s, 2 for Retail WMO groups or 3 for both. It is off by default.
+Static vertices, WMO material records and 16-bit indices share 16 MiB pages
+within a context. The world uploads model transforms once per pass. Shared
+meshes take precedence over NOGGIT_GL_MDI. Preview LODs, oversized meshes
+and unsupported layouts use the original buffers, which remain allocated
+for fallback and other views.
+
+NOGGIT_GL_BATCH enables experimental cross-model material batching for
+the corresponding NOGGIT_GL_SSBO bits (1 M2, 2 WMO, 3 both). Set both
+variables to 3 to try both paths on 4.6. Leave BATCH unset for ordinary
+shared draws. Each pass preserves draw order and uses gl_DrawID to index
+its material SSBO. Consecutive opaque and alpha-key WMO groups can share
+15 texture arrays. Static single-stage Retail M2s share up to three.
+Blend passes, bone animation, decals and incompatible materials retain
+the direct path. The shared_geometry GPU test checks both shader variants,
+texture slot remapping, overflow and shared geometry offsets.
+
+NOGGIT_GL_STREAM controls the upload path within GL_BATCH on OpenGL 4.6.
+Level 0 uses transient uploads. Level 1 adds a persistent coherent buffer
+with three fenced slots per context and model type. If the GPU still owns
+all three slots the pass falls back to transient uploads. Level 2 also
+tracks GL state between adjacent packets and skips direct setup for opaque
+WMO groups. Level 3 (default within GL_BATCH) reuses the packed commands,
+sampler slots and material records when their ordered inputs match.
+A slot holds 4096 commands. Excess draws use the direct path. The two
+streams reserve about 5.34 MiB of GPU storage per active context, plus
+CPU-side cache data. Changing a material, placement, texture, index range
+or visibility can invalidate a run. Animated poses and M2 instance matrices
+are still updated by their own paths. The shared_geometry test checks the
+ring, nested acquisition, cache invalidation and framebuffer colors.
+
+For experimental visibility in the main 3D viewport, set NOGGIT_GL_CULL
+to frustum or hiz before starting the editor. Both request batch and SSBO
+mask 3 unless overridden. OpenGL 4.1 keeps the CPU path. The compute pass
+filters compatible M2 instances and WMO draw commands in a separate buffer.
+The hiz mode uses current-frame terrain depth for WMO and adds WMO depth for
+M2. Unsupported depth attachments fall back to frustum tests. Direct draws
+and unsupported materials keep their existing rendering path.
+
+NOGGIT_WMO_LOD=distance uses authored Retail GFID group meshes with projected
+diameter thresholds of 256, 96 and 32 pixels and 15% hysteresis. Values 0
+through 3 request a fixed level for inspection. Missing or pending levels
+use the nearest ready finer mesh. Picking and selected objects use primary
+geometry. For both switches auto (the default) and off keep the previous
+rendering policy. These experiments have no proven general frame-time win.
+
+For the modern_terrain_shader test only, NOGGIT_GL_BENCH selects 41
+(legacy), 46-single (preferred context with standard bindings), or 46
+(preferred context with batching). Check the reported GL version and
+multi flag for fallback. BENCH columns are target width, occupied slots,
+draws, sample index, CPU submission ms, synchronized wall ms and GPU ms.
+These offscreen batches measure terrain work in isolation.
+
 ### Startup and listfile updates
 
 The project folder setting identifies a collection, so opening the menu does
@@ -265,8 +337,7 @@ These repositories are included as Git submodules.
 Clone recursively:
 
 ``` bash
-git clone --recursive --branch shadowworld-modern-retail-preview \
-  https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern.git
+git clone --recursive --branch retail/more_worked git@github.com:rp-s-tech/Noggit.git
 ```
 
 For an existing clone:
@@ -508,6 +579,10 @@ tested, and nobody has built distributable packages in years.
 
 # SUBMODULES
 
+The `cmake` submodule uses SSH access to
+`git@github.com:rp-s-tech/Noggit.build-dependencies.git`. After migrating
+an existing checkout, run `git submodule sync -- cmake` first.
+
 Initialize and update the submodules at the revisions recorded by the
 superproject. Run the following command at the root directory.
 
@@ -515,8 +590,15 @@ superproject. Run the following command at the root directory.
 git submodule update --init --recursive
 ```
 
-Do not use `--remote` while local submodule patches are present: it moves each
-submodule to its newest upstream commit and would discard those local patches.
+To advance only the CMake dependency, start with a clean submodule and
+run the following commands. Review and test the new revision before
+committing the updated pin in Noggit.
+
+```bash
+git submodule update --init --remote --merge -- cmake
+git diff --submodule=log -- cmake
+git add -- cmake
+```
 
 # CODING GUIDELINES
 

@@ -4,11 +4,11 @@
 #include <memory>
 // #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/TextureManager.h>
+#include <noggit/project/ProjectBookmark.hpp>
 #include <external/tsl/robin_map.h>
 
 #include <filesystem>
 #include <vector>
-#include <glm/vec3.hpp>
 
 
 namespace BlizzardDatabaseLib
@@ -48,15 +48,6 @@ namespace Noggit::Project
     static ProjectVersion mapToEnumVersion(std::string const& projectVersion);
 
     static std::string MapToStringVersion(ProjectVersion const& projectVersion);
-  };
-
-  struct NoggitProjectBookmarkMap
-  {
-    int map_id;
-    std::string name;
-    glm::vec3 position;
-    float camera_yaw;
-    float camera_pitch;
   };
 
   struct NoggitProjectPinnedMap

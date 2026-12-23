@@ -263,7 +263,10 @@ namespace Noggit::Project
     }
 
     project->ClientDatabase = std::make_shared<BlizzardDatabaseLib::BlizzardDatabase>(
-      dbd_file_directory, client_build, project->projectVersion == ProjectVersion::FOREVER);
+      // Retail WDC5 string references count records in *all* sections,
+      // including inaccessible sections after the readable AreaTable rows.
+      dbd_file_directory, client_build, project->projectVersion == ProjectVersion::FOREVER
+        || project->projectVersion == ProjectVersion::RETAIL);
 
     Log << "Loading Client Path : " << project->ClientPath << std::endl;
 

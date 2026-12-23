@@ -1,6 +1,7 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include <noggit/rendering/TileRender.hpp>
+#include <noggit/rendering/TerrainSamplers.hpp>
 #include <noggit/MapTile.h>
 #include <noggit/MapChunk.h>
 #include <noggit/Log.h>
@@ -86,6 +87,7 @@ void TileRender::draw (OpenGL::Scoped::use_program& mcnk_shader
     , bool draw_paintability_overlay
     , bool is_selected
     , bool skip_upload_alphamap
+    , TerrainBindings* bindings
 )
 {
   ZoneScopedN(NOGGIT_CURRENT_FUNCTION);
@@ -99,6 +101,7 @@ void TileRender::draw (OpenGL::Scoped::use_program& mcnk_shader
   if (!_uploaded)
   [[unlikely]]
   {
+    if (bindings) bindings->known = false;
     upload();
   }
 
@@ -153,6 +156,7 @@ void TileRender::draw (OpenGL::Scoped::use_program& mcnk_shader
     || _requires_ground_effect_color_recalc || _require_geffect_active_texture_update))
   {
 
+    if (bindings) bindings->known = false;
     gl.bindBuffer(GL_UNIFORM_BUFFER, _chunk_instance_data_ubo);
 
     if (_requires_sampler_reset)
@@ -257,9 +261,9 @@ void TileRender::draw (OpenGL::Scoped::use_program& mcnk_shader
           }
           setChunkGroundEffectActiveData(chunk.get());
         }
-        else if (_require_geffect_active_texture_update)
+        else if (_require_geffect_active_texture_update || (flags & ChunkUpdateFlags::GROUND_EFFECT))
         {
-          // active texture changed, just refresh the overlay bits
+          // Source-only strokes and undo/redo leave MCAL untouched.
           setChunkGroundEffectActiveData(chunk.get());
         }
       }
@@ -316,14 +320,6 @@ void TileRender::draw (OpenGL::Scoped::use_program& mcnk_shader
       {
         
         _chunk_instance_data[i].AreaIDColor_Pad2_DrawSelection[0] = chunk->areaID;
-      }
-
-      if (flags & ChunkUpdateFlags::GROUND_EFFECT)
-      {
-          // TODO.
-          // currently directly handled in functions
-          // setChunkGroundEffectColor()
-          // setChunkGroundEffectActiveData()
       }
 
       if (flags & ChunkUpdateFlags::DETAILDOODADS_EXCLUSION)
@@ -433,18 +429,7 @@ void TileRender::draw (OpenGL::Scoped::use_program& mcnk_shader
     assert(draw_call.n_chunks <= 256);
     mcnk_shader.uniform("base_instance", static_cast<int>(draw_call.start_chunk));
 
-    for (std::size_t i = 0; i < draw_call.samplers.size(); ++i)
-    {
-      gl.activeTexture(GL_TEXTURE0 + 5 + i);
-
-      if (draw_call.samplers[i] < 0)
-      {
-        gl.bindTexture(GL_TEXTURE_2D_ARRAY, 0);
-        continue;
-      }
-
-      gl.bindTexture(GL_TEXTURE_2D_ARRAY, draw_call.samplers[i]);
-    }
+    bindTerrainSamplers(gl, draw_call.samplers, bindings);
 
     if (is_lod)
     {
@@ -610,8 +595,15 @@ void TileRender::pruneUnusedSamplers(bool skip_upload_alphamap)
       };
       for (int layer = 0; layer < texture_set->num(); ++layer)
       {
+        // A newly painted BLP can still be building its automatic _h map.
+        // Only inspect its metadata after upload has observed completion.
+        if (!textures[layer]->is_uploaded())
+        {
+          _requires_sampler_reset = true;
+          continue;
+        }
         retain(textures[layer]->texture_array());
-        auto* height = modern_features ? texture_set->heightTexture(layer) : nullptr;
+        auto* height = (retail || modern_features) ? texture_set->heightTexture(layer) : nullptr;
         if (height)
           retain(height->texture_array());
         if (!skip_upload_alphamap)
@@ -626,7 +618,8 @@ void TileRender::pruneUnusedSamplers(bool skip_upload_alphamap)
         int const decoded_index = index < 0 ? -(index + 1) : index;
         if (!matches(sampler, decoded_index, textures[layer].get()) || (index >= 0) != textures[layer]->is_specular())
           _requires_sampler_reset = true;
-        if (!modern_features || (!base && !retail))
+        // Retail diffuse UVs depend on MTXP even with height blending disabled.
+        if (!retail && (!modern_features || !base))
           continue;
 
         auto const data = texture_set->hasHeightMappingData(layer) ? texture_set->getHeightMappingData(layer)
@@ -793,7 +786,9 @@ bool TileRender::fillSamplers(MapChunk* chunk, unsigned chunk_index,  unsigned d
     }
 
     bool const base_layer = k < BASE_RENDER_TEXTURE_LAYERS;
-    bool const height_mapping = modern_features && (base_layer || retail);
+    // MHID is part of the Retail material even when the optional Mists
+    // tools are disabled. An absent MHID keeps the neutral (0,1) mapping.
+    bool const height_mapping = retail || (modern_features && base_layer);
 
     auto* heightRef = height_mapping ? chunk->texture_set->heightTexture(k) : nullptr;
     if (heightRef)
@@ -808,7 +803,7 @@ bool TileRender::fillSamplers(MapChunk* chunk, unsigned chunk_index,  unsigned d
     }
 
     if (height_mapping) {
-        // Mists uses four layers; Retail extends this metadata to every layer.
+        // Upload Retail UV scale independently of the optional height sampler.
         auto const hData = chunk->texture_set->hasHeightMappingData(k)
           ? chunk->texture_set->getHeightMappingData(k)
           : chunk->mt->GetTextureHeightMappingData(chunk_textures[k]->file_key().filepath());
@@ -851,7 +846,7 @@ bool TileRender::fillSamplers(MapChunk* chunk, unsigned chunk_index,  unsigned d
       _chunk_instance_data[chunk_index].ChunkTextureArrayIDs[k] = chunk_textures[k]->is_specular() ? tex_index : -(tex_index + 1);
     }
 
-    if(modern_features && heightRef)
+    if (heightRef)
     {
         GLuint hTex_array = heightRef->texture_array();
 
@@ -901,6 +896,17 @@ void Noggit::Rendering::TileRender::setChunkGroundEffectColor(unsigned int chunk
     _chunk_instance_data[chunkid].ChunkGroundEffectColor[3] = 0.0; // not used
 }
 
+void TileRender::setSkippedGrassCells(unsigned int chunkid, std::uint64_t mask)
+{
+  if (chunkid >= 256) return;
+  // The legacy set-colour overlay is mutually exclusive with the Retail
+  // brush. Four exact 16-bit integers fit its vec4 without NaN bit casts.
+  auto& color = _chunk_instance_data[chunkid].ChunkGroundEffectColor;
+  for (unsigned i = 0; i < 4; ++i)
+    color[i] = static_cast<float>((mask >> (16 * i)) & 0xffffu);
+  _requires_ground_effect_color_recalc = true;
+}
+
 void TileRender::initChunkData(MapChunk* chunk)
 {
   auto& chunk_render_instance = _chunk_instance_data[chunk->px * 16 + chunk->py];
@@ -945,24 +951,16 @@ void TileRender::setChunkDetaildoodadsExclusionData(MapChunk* chunk)
 
 void Noggit::Rendering::TileRender::setChunkGroundEffectActiveData(MapChunk* chunk)
 {
-  // 1 : check if chunk has our texture AND set
-  // if it does, then check if it's the active layer for each unit
-  
-  // get the layer id of our texture
-  int layer_id = -1;
-  for (int i = 0; i < chunk->getTextureSet()->num(); ++i)
-  {
-      if (chunk->getTextureSet()->filename(i) == _geffect_active_texture)
-      {
-          layer_id = i;
-      }
-  }
-
-  // int layer_id = chunk->getTextureSet()->texture_id(active_texture); // -1 if not present
+  // The same diffuse may occur in multiple slots with different effects.
+  auto* textures = chunk->getTextureSet();
+  unsigned matching = 0;
+  for (unsigned i = 0; i < textures->num(); ++i)
+    if (textures->filename(i) == _geffect_active_texture)
+      matching |= 1u << i;
 
   auto& chunk_render_instance = _chunk_instance_data[chunk->px * 16 + chunk->py];
 
-  if (layer_id == -1)
+  if (!matching)
   {
       chunk_render_instance.ChunkDoodadsEnabled2_ChunksLayerEnabled2[2] = 0;
       chunk_render_instance.ChunkDoodadsEnabled2_ChunksLayerEnabled2[3] = 0;
@@ -980,7 +978,7 @@ void Noggit::Rendering::TileRender::setChunkGroundEffectActiveData(MapChunk* chu
       {
           uint8_t unit_layer_id = chunk->texture_set->getDoodadActiveLayerIdAt(x, y);
 
-          if (layer_id != unit_layer_id)
+          if (!(matching & (1u << unit_layer_id)))
               continue;
 
           int bit = y * 8 + x;
@@ -1048,7 +1046,7 @@ bool Noggit::Rendering::TileRender::isOverridingOcclusionCulling() const
 
 void Noggit::Rendering::TileRender::setOverrideOcclusionCulling(bool state)
 {
-  _tile_frustum_culled = state;
+  _tile_occlusion_cull_override = state;
 }
 
 [[nodiscard]]

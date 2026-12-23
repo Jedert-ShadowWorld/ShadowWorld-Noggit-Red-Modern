@@ -3,6 +3,7 @@
 #include <opengl/context.hpp>
 #include <opengl/context.inl>
 #include <opengl/shader.hpp>
+#include "ShaderFog.hpp"
 #include <opengl/texture.hpp>
 #include <noggit/Misc.h>
 
@@ -46,9 +47,7 @@ namespace OpenGL
       throw std::logic_error("Could not load " + shader_alias + " from the qrc file");
     }
 
-    QTextStream stream(&f);
-
-    return stream.readAll().toStdString();
+    return expandFog(f.readAll(), f).toStdString();
   }
 
   std::string shader::src_from_qrc(std::string const& shader_alias, std::vector<std::string> const& defines)

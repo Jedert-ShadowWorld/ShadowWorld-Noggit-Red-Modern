@@ -302,7 +302,12 @@ namespace Noggit
           tool_layout->addWidget(_heightmapping_group);
       }
       
-      auto geffect_tools_btn(new QPushButton("In development", this));
+      auto geffect_tools_btn(new QPushButton(retail ? tr("Grass brush") : tr("Ground effects"), this));
+      geffect_tools_btn->setObjectName("openGroundEffectsTool");
+      // Brush stack instances route their mouse input to the stamp tool.
+      geffect_tools_btn->setVisible(!retail || parent == map_view);
+      if (retail)
+        geffect_tools_btn->setToolTip(tr("Block or restore grass and pick a grass layer from the map."));
       tool_layout->addWidget(geffect_tools_btn);
       tool_layout->setAlignment(geffect_tools_btn, Qt::AlignTop);
 
@@ -471,6 +476,7 @@ namespace Noggit
           , [=]()
           {
               _ground_effect_tool->show();
+              _ground_effect_tool->raise();
           }
       );
 
@@ -858,7 +864,8 @@ namespace Noggit
     {
       _radius_slider->setValue(radius);
       _texture_switcher->change_radius(radius - _texture_switcher->radius());
-      _ground_effect_tool->change_radius(radius);
+      if (!_ground_effect_tool->usesCellBrush())
+        _ground_effect_tool->change_radius(radius);
     }
 
     void texturing_tool::setHardness(float hardness)
@@ -868,17 +875,17 @@ namespace Noggit
 
     void texturing_tool::change_radius(float change)
     {
-      if (_texturing_mode == texturing_mode::paint)
+      if (getTexturingMode() == texturing_mode::ground_effect)
+      {
+        _ground_effect_tool->change_radius(change);
+      }
+      else if (_texturing_mode == texturing_mode::paint)
       {
         _radius_slider->setValue(static_cast<float>(_radius_slider->value()) + change);
       }
       else if (_texturing_mode == texturing_mode::swap)
       {
         _texture_switcher->change_radius(change);
-      }
-      else if (_texturing_mode == texturing_mode::ground_effect)
-      {
-        _ground_effect_tool->change_radius(change);
       }
     }
 

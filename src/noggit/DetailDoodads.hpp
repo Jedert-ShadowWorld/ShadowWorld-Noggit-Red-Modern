@@ -20,13 +20,19 @@ namespace Noggit
     bool terrain_align;   // GroundEffectDoodad flag 0x1
     glm::vec3 pos;        // world space
     float rot;            // [0, 2pi]
-    float scale;          // [0.67, 1.33]
+    float scale;          // Retail DB2 range or legacy [0.67, 1.33]
     glm::vec3 normal;     // terrain facet normal, written to every vertex
-    std::uint32_t color;  // RGBA8: MCCV with the MCSH shadow term baked in
+    std::uint32_t color;  // RGBA8: RGB = MCCV, A = independent MCSH sample
     std::uint16_t facet_idx; // 4 * cell + sub_tri; keys the client's per-batch rotation matrix cache
   };
 
-  // Client-matching ground effect doodad placements for one chunk, cached and
+  struct DetailDoodadStats
+  {
+    std::uint32_t picks = 0, unmasked = 0, attempts = 0, selected = 0, resolved = 0;
+    std::uint32_t pending = 0, rejected = 0, batched = 0, drawn = 0;
+  };
+
+  // Ground effect doodad placements for one chunk, cached and
   // regenerated when the chunk is edited, the ground effect DBCs change or the
   // density setting moves.
   struct ChunkDetailDoodads
@@ -35,6 +41,8 @@ namespace Noggit
     std::uint32_t dbc_stamp = 0;
     int density = -1;
     std::uint32_t revision = 0; // globally unique per regeneration; keys the GL batch cache
+    bool retail = false;
+    DetailDoodadStats stats;
     std::vector<scoped_model_reference> models;
     std::vector<DetailDoodadPlacement> placements;
   };
@@ -45,11 +53,17 @@ namespace Noggit
     std::uint32_t dbcStamp();
     void bumpDbcStamp();
 
-    // Reproduces CMapChunk::CreateDetailDoodads (Wow.exe 12340 @ 0x7D3390):
-    // per-chunk deterministic seed, cell picks, stride-13 weighted doodad
-    // table, the jitter/slope/plane-snap math and the MCCV/MCSH colour terms,
-    // so the editor shows the same layout the client generates from the saved
-    // data.
-    void generate(MapChunk* chunk, int density, NoggitRenderContext context, ChunkDetailDoodads& out);
+    // Optional diagnostic output. Indices into placements survive vector growth.
+    struct Selection
+    {
+      unsigned pick, cell, layer, effect, variant, doodad;
+      int splat_density;
+      std::size_t placement;
+    };
+
+    // Retains the 12340 seed and jitter sequence. Retail supplies the extended
+    // layer index, full weight cycle and per-doodad size/rotation intervals.
+    void generate(MapChunk* chunk, int density, NoggitRenderContext context, ChunkDetailDoodads& out,
+                  std::vector<Selection>* trace = nullptr);
   }
 }

@@ -14,6 +14,12 @@ namespace Noggit::Rendering::MapLightSelection
 {
   using PointLight = Formats::RetailMapLights::PointLight;
 
+  inline bool showRadius(std::uint32_t id, bool all,
+      std::optional<std::uint32_t> selected, std::optional<std::uint32_t> hovered)
+  {
+    return all || selected == id || hovered == id;
+  }
+
   // Pick among sources retained for the clicked region of the preview.
   inline std::optional<std::uint32_t> handleAt(std::span<PointLight const> lights,
       glm::mat4 const& viewProjection, glm::vec2 mouse, glm::vec2 viewport,
@@ -70,8 +76,9 @@ namespace Noggit::Rendering::MapLightSelection
           / std::max(light.attenuationEnd - light.attenuationStart, 0.0001f), 0.f, 1.f);
       // Match the terrain shader's attenuation and diffuse term. Peak RGB keeps
       // a saturated purple pool selectable even with little green/luminance.
-      float const contribution = static_cast<float>(std::max({light.color[0], light.color[1], light.color[2]}))
-          * light.intensity * attenuation * std::max(glm::dot(normal, offset) / distance, 0.f);
+      float const peak = static_cast<float>(std::max({light.color[0], light.color[1], light.color[2]}))
+          * (light.intensity / 255.f) * attenuation;
+      float const contribution = peak * peak * std::max(glm::dot(normal, offset) / distance, 0.f);
       if (std::isfinite(contribution) && contribution > bestContribution)
       {
         bestContribution = contribution;
@@ -120,13 +127,18 @@ namespace Noggit::Rendering::MapLightSelection
   inline std::optional<std::uint32_t> pickAt(std::span<PointLight const> preview,
       std::span<PointLight const> drawnHandles, glm::mat4 const& viewProjection,
       glm::vec2 mouse, glm::vec2 viewport, std::optional<glm::vec3> terrainHit,
-      glm::vec3 normal = {0.f, 1.f, 0.f})
+      glm::vec3 normal = {0.f, 1.f, 0.f}, bool allRadii = true,
+      std::optional<std::uint32_t> selected = {})
   {
     if (auto const handle = handleAt(drawnHandles, viewProjection, mouse, viewport, terrainHit))
       return handle;
     if (terrainHit)
       if (auto const contributor = contributorAt(preview, *terrainHit, normal))
         return contributor;
-    return volumeAt(drawnHandles, viewProjection, mouse, viewport, terrainHit);
+    if (allRadii) return volumeAt(drawnHandles, viewProjection, mouse, viewport, terrainHit);
+    for (auto const& light : drawnHandles)
+      if (selected == light.id)
+        return volumeAt({&light, 1}, viewProjection, mouse, viewport, terrainHit);
+    return {};
   }
 }

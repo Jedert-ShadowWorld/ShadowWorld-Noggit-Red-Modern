@@ -124,12 +124,17 @@ class wmo_doodad_instance : public ModelInstance
 public:
   glm::quat doodad_orientation;
   glm::vec3 world_pos;
+  glm::vec3 light_direct{0.f};
+  glm::vec3 light_direction{0.f}; // World-space direction toward the MOLT source.
+  std::uint8_t light_index = 255;
+  bool has_light_override() const { return light_direction != glm::vec3(0.f); }
   // local wmo group position is stored in modelInstance::pos
   // same for scale
 
   explicit wmo_doodad_instance(BlizzardArchive::Listfile::FileKey const& file_key
       , BlizzardArchive::ClientFile* f
-      , Noggit::NoggitRenderContext context );
+      , Noggit::NoggitRenderContext context
+      , bool use_light_override = false );
 
   // titi : issue with those constructors: ModelInstance data is lost (scale, pos...)
   /**/

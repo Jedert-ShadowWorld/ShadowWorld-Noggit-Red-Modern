@@ -6,10 +6,16 @@
 #include "noggit/application/NoggitApplication.hpp"
 #include <noggit/TextureManager.h>
 #include <noggit/Log.h>
+#include <noggit/MapHeaders.h>
+#include <ClientData.hpp>
+#include <opengl/shader.hpp>
+#include <QtGlobal>
 
+#include <climits>
 #include <vector>
 
 using namespace Noggit::Rendering;
+namespace Liquid = Noggit::ClientData::Liquid;
 
 LiquidTextureManager::LiquidTextureManager(Noggit::NoggitRenderContext context)
   : _context(context)
@@ -22,7 +28,11 @@ void LiquidTextureManager::upload()
     return;
 
   unsigned skipped_invalid_profiles = 0;
-  for (int i = 0; i < gLiquidTypeDB.getRecordCount(); ++i)
+  _debug_view = qEnvironmentVariableIntValue("NOGGIT_LIQUID_DEBUG");
+  if (_debug_view < 0 || _debug_view > 7) _debug_view = 0;
+  auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
+  _retail = client && client->version() == BlizzardArchive::ClientVersion::RETAIL;
+  for (int i = 0; !_retail && i < gLiquidTypeDB.getRecordCount(); ++i)
   {
     const DBCFile::Record record = gLiquidTypeDB.getRecord(i);
     unsigned liquid_type_id = record.getInt(LiquidTypeDB::ID);
@@ -122,7 +132,7 @@ void LiquidTextureManager::upload()
       tex.uploadToArray(j);
     }
 
-    gl.texParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, mip_level - 3);
+    gl.texParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, std::max(0, int(mip_level) - 3));
     gl.texParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
@@ -195,17 +205,229 @@ void LiquidTextureManager::upload()
     install_modern_profile(1u, 4, glm::vec2(0.9f, 6.0f));
     install_modern_profile(2u, 5, glm::vec2(0.7f, 12.0f));
 
-    LogDebug << "[ModernADT][WaterRender] Legacy LiquidType profiles are unavailable; "
-             << "installed scene-lit modern MH2O fallback profiles: river/lake ids={1,5} type=4, "
-             << "ocean id=2 type=5, each with " << fallback_frames
-             << " low-energy ripple frame(s)." << std::endl;
+    LogDebug << "[ModernADT][WaterRender] Prepared emergency ripple textures. "
+             << "Client material profiles: " << (_retail ? Liquid::profiles.size() : 0) << std::endl;
   }
 
   _uploaded = true;
 }
 
+namespace
+{
+  BlizzardArchive::Listfile::FileKey frameKey(Liquid::Frame const& frame)
+  {
+    using BlizzardArchive::Listfile::FileKey;
+    return frame.fileId ? FileKey(frame.fileId) :
+      FileKey(BlizzardArchive::ClientData::normalizeFilenameInternal(frame.path));
+  }
+}
+
+GLuint LiquidTextureManager::uploadFrames(std::vector<Liquid::Frame> const& frames)
+{
+  if (auto found = _arrays.find(frames); found != _arrays.end()) return found->second;
+  GLuint array = 0;
+  gl.genTextures(1, &array);
+  gl.bindTexture(GL_TEXTURE_2D_ARRAY, array);
+  try
+  {
+    int width = 0, height = 0;
+    unsigned levels = 0;
+    std::optional<GLint> compression;
+    for (unsigned frame = 0; frame < frames.size(); ++frame)
+    {
+      blp_texture texture(frameKey(frames[frame]), _context);
+      texture.finishLoading();
+      if (!frame)
+      {
+        width = texture.width();
+        height = texture.height();
+        levels = texture.mip_level();
+        compression = texture.compression_format();
+        if (width <= 0 || height <= 0 || !levels || (compression && !*compression))
+          throw std::runtime_error("invalid BLP format");
+        int w = width, h = height;
+        auto const count = static_cast<GLsizei>(frames.size());
+        for (unsigned level = 0; level < levels; ++level)
+        {
+          if (compression)
+          {
+            auto const bytes = texture.compressed_data().at(level).size();
+            if (!bytes || bytes > static_cast<std::size_t>(INT_MAX) / frames.size())
+              throw std::runtime_error("invalid compressed array size");
+            gl.compressedTexImage3D(GL_TEXTURE_2D_ARRAY, level, *compression, w, h, count, 0,
+                                    static_cast<GLsizei>(bytes * frames.size()), nullptr);
+          }
+          else
+            gl.texImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA8, w, h, count, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+          w = std::max(1, w / 2);
+          h = std::max(1, h / 2);
+        }
+      }
+      else if (texture.width() != width || texture.height() != height ||
+               texture.mip_level() != levels || texture.compression_format() != compression)
+        throw std::runtime_error("mismatched liquid frame size, mips or compression");
+      texture.uploadToArray(frame);
+    }
+    gl.texParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, levels - 1);
+    gl.texParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (gl.has_extension("GL_EXT_texture_filter_anisotropic")
+        || gl.has_extension("GL_ARB_texture_filter_anisotropic"))
+    {
+      constexpr GLenum max_anisotropy = 0x84FF, texture_anisotropy = 0x84FE;
+      GLfloat limit = 1.f;
+      gl.getFloatv(max_anisotropy, &limit);
+      if (limit > 1.f)
+        gl.texParameterf(GL_TEXTURE_2D_ARRAY, texture_anisotropy, std::min(8.f, limit));
+    }
+    _arrays.emplace(frames, array);
+    return array;
+  }
+  catch (...)
+  {
+    gl.deleteTextures(1, &array);
+    throw;
+  }
+}
+
+LiquidTextureManager::Material LiquidTextureManager::loadMaterial(unsigned id, bool ocean)
+{
+  using namespace Noggit::ClientData::Liquid;
+  Material result;
+  std::string reason;
+  auto const found = profiles.find(id);
+  if (_retail && found != profiles.end())
+  {
+    auto const& profile = found->second;
+    auto const material = profile.material;
+    auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
+    ocean = ocean || profile.ocean();
+    // Each slot has its own dimensions, compression and animation sequence.
+    // Slot 1 of regular water is procedural depth supplied by the mesh.
+    unsigned mask = 0;
+    switch (material)
+    {
+    case 1: case 3: case 5: mask = 0b001101; break;
+    case 2: mask = 0b000001; break;
+    case 4: mask = 0b000111; break;
+    case 10: mask = 0b000001; break;
+    case 12: case 14: mask = 0b011111; break;
+    case 13: case 18: mask = 0b111111; break;
+    default: reason = "unsupported material " + std::to_string(material); break;
+    }
+    for (unsigned i = 0; i < result.arrays.size() && reason.empty(); ++i)
+    {
+      if (!(mask & (1u << i))) continue;
+      bool const required = (material == 3 && i == 2) || (material != 3 && i == 0) || (material == 12 && i == 2);
+      try
+      {
+        auto frames = resolve(profile, i, [&](Frame const& frame) { return client->exists(frameKey(frame)); });
+        if (frames.empty())
+        {
+          if (required)
+            reason = "missing texture or incomplete sequence in slot " + std::to_string(i);
+          else if (!profile.textures[i].pattern.empty())
+            LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " missing optional slot " << i << std::endl;
+          continue;
+        }
+        result.arrays[i] = uploadFrames(frames);
+        result.counts[i] = static_cast<int>(frames.size());
+      }
+      catch (std::exception const& error)
+      {
+        if (required)
+          reason = "cannot read slot " + std::to_string(i) + ": " + error.what();
+        else
+          LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " skipping optional slot "
+                   << i << ": " << error.what() << std::endl;
+      }
+    }
+    if (reason.empty())
+    {
+      result.native = static_cast<int>(material);
+      result.kind = ocean ? 5 : 4;
+      auto const& p = profile.parameters;
+      result.animation = {p[0], p[1]};
+      for (auto color : profile.colors)
+        result.values.emplace_back(glm::vec4((color >> 16) & 255, (color >> 8) & 255,
+                                             color & 255, color >> 24) / 255.f);
+      result.values.emplace_back(profile.maxDarkenDepth, profile.ambientDarken, profile.directDarken, profile.fogDarken);
+      for (int i = 0; i < 16; i += 4)
+        result.values.emplace_back(p[i], p[i+1], p[i+2], p[i+3]);
+      LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " native material " << material
+               << ", frames " << result.counts[0] << "/" << result.counts[1] << "/"
+               << result.counts[2] << "/" << result.counts[3] << "/" << result.counts[4]
+               << "/" << result.counts[5] << std::endl;
+      return result;
+    }
+  }
+  else if (_retail) reason = "no native row";
+
+  auto it = _texture_frames_map.find(_retail ? (ocean ? 2u : 5u) : id);
+  if (it == _texture_frames_map.end()) it = _texture_frames_map.begin();
+  if (_retail || it->first != id)
+    LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " using fallback " << it->first
+             << " (" << (_retail ? reason : "missing legacy row") << ")" << std::endl;
+  auto const& [array, anim, type, count] = it->second;
+  result = {};
+  result.arrays[0] = array;
+  result.counts[0] = static_cast<int>(std::max(1u, count));
+  result.animation = anim;
+  result.kind = type;
+  if (_retail && (id == LIQUID_WATER || id == LIQUID_OCEAN || id == 5u)) result.kind |= 8;
+  return result;
+}
+
+void LiquidTextureManager::bindMaterial(unsigned id, OpenGL::Scoped::use_program& shader,
+                                        bool wmo, bool ocean)
+{
+  if (!_uploaded) upload();
+  // Keep the vertex texture on unit 0 intact while loading new arrays.
+  gl.activeTexture(GL_TEXTURE0 + 2);
+  auto const key = std::make_pair(id, ocean || id == LIQUID_OCEAN || id == LIQUID_WMO_Ocean);
+  auto it = _materials.find(key);
+  if (it == _materials.end())
+    it = _materials.emplace(key, loadMaterial(id, key.second)).first;
+  auto& material = it->second;
+  ++material.draws;
+  for (unsigned i = 0; i < material.arrays.size(); ++i)
+  {
+    if (!material.arrays[i]) continue;
+    gl.activeTexture(GL_TEXTURE0 + 2 + i);
+    gl.bindTexture(GL_TEXTURE_2D_ARRAY, material.arrays[i]);
+  }
+  shader.uniform("liquid_material", material.native);
+  shader.uniform("liquid_debug", _debug_view);
+  if (_debug_view == 4) shader.uniform("liquid_id", static_cast<int>(id));
+  shader.uniform("liquid_kind", material.kind);
+  shader.uniform("liquid_anim", material.animation);
+  shader.uniform("liquid_counts", material.counts.data(), material.counts.size());
+  if (material.native) shader.uniform("liquid_values", material.values);
+  if (wmo)
+  {
+    // A global WMO can be drawn without any ADT buffer bound. Its vertices
+    // bypass chunk lookup, but GL still requires the active block binding.
+    constexpr auto bytes = sizeof(OpenGL::LiquidChunkInstanceDataUniformBlock) * 256;
+    if (!_wmo_params)
+    {
+      gl.genBuffers(1, &_wmo_params);
+      gl.bindBuffer(GL_UNIFORM_BUFFER, _wmo_params);
+      gl.bufferData(GL_UNIFORM_BUFFER, bytes, nullptr, GL_STATIC_DRAW);
+    }
+    gl.bindBufferRange(GL_UNIFORM_BUFFER, OpenGL::ubo_targets::CHUNK_LIQUID_INSTANCE_INDEX, _wmo_params, 0, bytes);
+  }
+}
+
 void LiquidTextureManager::unload()
 {
+  for (auto& [frames, array] : _arrays) gl.deleteTextures(1, &array);
+  _arrays.clear();
+  if (_wmo_params) gl.deleteBuffers(1, &_wmo_params);
+  _wmo_params = 0;
+  for (auto const& [key, material] : _materials)
+    LogDebug << "[ModernADT][WaterRender] LiquidType " << key.first << " draws=" << material.draws
+             << " native=" << material.native << std::endl;
+  _materials.clear();
   for (auto& pair : _texture_frames_map)
   {
     GLuint array = std::get<0>(pair.second);

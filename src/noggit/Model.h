@@ -112,7 +112,8 @@ public:
 
 class TextureAnim {
   Animation::M2Value<glm::vec3> trans;
-  Animation::M2Value<glm::quat, packed_quaternion> rot;
+  // Texture transforms store float XYZW keys. Only bone rotations use packed shorts.
+  Animation::M2Value<glm::quat> rot;
   Animation::M2Value<glm::vec3> scale;
 
 public:
@@ -158,6 +159,7 @@ struct ModelLight {
 
 class Model : public AsyncObject
 {
+  friend class Noggit::Rendering::DynamicShadows;
   friend class Noggit::Rendering::ModelRender;
   friend struct Noggit::Rendering::ModelRenderPass;
   friend class RibbonEmitter; // resolves its blend mode from _render_flags

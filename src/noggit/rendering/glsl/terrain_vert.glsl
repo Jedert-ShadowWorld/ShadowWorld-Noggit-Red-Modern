@@ -1,6 +1,8 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 #version 410 core
 
+invariant gl_Position;
+
 const float TILESIZE = 533.33333;
 const float CHUNKSIZE = 533.33333 / 16.0;
 
@@ -56,6 +58,10 @@ out vec2 vary_t2_uv;
 out vec2 vary_t3_uv;
 out vec3 vary_mccv;
 out vec3 vary_normal;
+#ifdef NOGGIT_VERTEX_SHADOWS
+#include "dynamic_shadows.glsl"
+out float vary_sun_visibility;
+#endif
 flat out int instanceID;
 flat out vec3 triangle_normal;
 
@@ -208,6 +214,10 @@ void main()
   vary_normal = normal_pos.rgb;
   triangle_normal = normal_pos.rgb;
   vary_position = pos;
+#ifdef NOGGIT_VERTEX_SHADOWS
+  // Only WMO and M2 cast, so terrain has no self-shadow slope bias to apply.
+  vary_sun_visibility = dynamicShadow(pos, 1.0);
+#endif
   vary_mccv = texelFetch(mccv, ivec2(gl_VertexID, instanceID), 0).rgb;
 
   vary_t0_uv = texcoord + animUVOffset(instances[instanceID].ChunkTexDoAnim.r,

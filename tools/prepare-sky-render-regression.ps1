@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = [IO.File]::ReadAllText((Join-Path $root 'tests/sky-render-regression.inc'))
 foreach ($part in @(
-  @('src/noggit/rendering/ModelRender.cpp', 'void ModelRender::draw(glm::mat4x4 const& model_view', 'void ModelRender::draw(glm::mat4x4 const& model_view', '// ACTUAL_DRAW'),
+  @('src/noggit/rendering/ModelRender.cpp', 'void ModelRender::draw(glm::mat4x4 const& model_view', 'bool ModelRender::draw(glm::mat4x4 const& model_view', '// ACTUAL_DRAW'),
   @('src/noggit/Sky.cpp', 'std::optional<ZoneLightVertex> Skies::zoneVertexAt(', 'Sky* Skies::findClosestSkyByWeight()', '// ACTUAL_WEIGHTS')
 )) {
   $source = [IO.File]::ReadAllText((Join-Path $root $part[0]))

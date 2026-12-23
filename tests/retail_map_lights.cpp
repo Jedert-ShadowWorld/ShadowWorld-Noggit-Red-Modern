@@ -1,11 +1,14 @@
 #include <noggit/MapHeaders.h>
 #include <noggit/formats/RetailWorldTables.hpp>
 #include <noggit/formats/wdt/RetailMapLights.hpp>
+#include <noggit/formats/WmoLights.hpp>
 #include <noggit/rendering/MapLightSelection.hpp>
 #include <noggit/rendering/MapLightGrid.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -141,36 +144,113 @@ try
   requireFailure([&] { Lights::update(original, points); }, "Reversed attenuation must be rejected.");
 
   namespace Grid = Noggit::Rendering::MapLightGrid;
+  {
+    using namespace Noggit::Format;
+    Bytes mask(156);
+    std::memcpy(mask.data(), "BLP2", 4);
+    mask[8] = 2; mask[12] = mask[16] = 4;
+    mask[20] = char(148); mask[84] = 8;
+    mask[148] = mask[149] = char(255);
+    mask[153] = mask[154] = 0x14; // black at the centre, white elsewhere
+    require(wmoCookieProfile(mask) == glm::vec3(0,1,1), "A dark cookie centre must mask the projector axis.");
+    mask.pop_back();
+    require(wmoCookieProfile(mask) == glm::vec3(1), "A truncated cookie must retain the ordinary cone.");
+    Bytes mnld(2 * 0xb8);
+    auto field = [&](std::size_t offset, auto value) { std::memcpy(mnld.data()+offset, &value, sizeof(value)); };
+    field(0, 1u); field(4, 77u); field(8, 1u); field(12, 3u);
+    field(16, 0xffc04020u); field(20, 1.f); field(24, 2.f); field(28, 3.f);
+    field(44, 1.f); field(48, 10.f); field(52, 2.f);
+    field(60, 2.f); field(64, 5.f);
+    field(124, 3.f); field(128, 1.f); field(132, 2.f);
+    field(0xb8 + 48, 5.f); field(0xb8 + 52, 1.f);
+    auto const lights = readWmoLights(mnld);
+    require(lights.size() == 2 && lights[0].point.id == 77 &&
+            lights[0].point.position == glm::vec3(1,3,-2) &&
+            lights[0].point.color == std::array<std::uint8_t,4>{192,64,32,255},
+            "MNLD position or BGRA colour did not reach the editor coordinate system.");
+    std::array<std::uint16_t, 2> const sets{2,3};
+    require(lights[0].active(sets) && !lights[0].active({}) && lights[1].active({}) && !lights[1].shaped(),
+            "MNLD placement selection must retain global lights and all active doodad sets.");
+    auto transform = glm::translate(glm::mat4(1.f), glm::vec3(10,20,30));
+    transform = glm::rotate(transform, glm::radians(90.f), glm::vec3(1,0,0));
+    auto const cone = lights[0].placed(glm::scale(transform, glm::vec3(2.f)), 2.f);
+    auto const shape = cone.shape();
+    require(cone.shaped() && cone.radius() == 10.f && cone.point.attenuationEnd == 20.f &&
+            glm::distance(cone.point.position, glm::vec3(12,24,36)) < .00001f &&
+            glm::distance(glm::vec3(shape[0]), glm::vec3(0,0,1)) < .00001f &&
+            std::abs(shape[0].w - std::cos(1.f)) < .00001f && std::abs(shape[1].w - std::cos(.5f)) < .00001f &&
+            shape[2] == glm::vec4(2,4,10,3),
+            "MNLD cone, colour ramp and attenuation must follow the WMO instance exactly once.");
+    field(56, 0xff0000ffu);
+    field(0xb8 + 52, std::numeric_limits<float>::quiet_NaN());
+    auto const valid = readWmoLights(mnld);
+    require(valid.size() == 1 && valid.front().radius() == 10.f &&
+            glm::vec3(valid.front().shape()[1]) == glm::vec3(0,0,2),
+            "A coloured outer ramp retains full radius, while invalid emitters are ignored.");
+    mnld.pop_back();
+    require(readWmoLights(mnld).empty(), "An incomplete MNLD table must not be reinterpreted as lights.");
+    require(usesWmoDoodadLight(0x3c) && !usesWmoDoodadLight(0x1e) && !usesWmoDoodadLight(0),
+            "Only explicit MODD colour and direct overrides should replace outdoor lighting.");
+    auto const petals = wmoDoodadDirect(glm::vec3(50,2,2)/255.f, glm::vec3(113,7,7)*(.14f/255.f));
+    require(glm::distance(petals, glm::vec3(112,4.48f,4.48f)/255.f) < .00001f &&
+            wmoDoodadDirect(glm::vec3(0), glm::vec3(2,1,1)) == glm::vec3(1,.5f,.5f),
+            "Interior MODD hue and high-intensity MOLT normalization must be preserved.");
+  }
+  {
+    Grid::Layout layout;
+    for (unsigned id = 0; id < Grid::Slots; ++id)
+      layout.sources.push_back({id, id, 1.f, {{0, 0}, {1, 0}}, true, true});
+    layout.build(true);
+    require(layout.sources.size() == Grid::Slots/4 && layout.cells[1].size() == layout.sources.size(),
+            "Shared cone metadata must not overwrite point lights in the bounded UBO.");
+  }
   glm::mat4 const perspective = glm::perspective(glm::radians(90.f), 1.f, 1.f, 1000.f);
   Grid::Projection const projection(perspective);
   auto nearTile = projection.bounds({-7.f, 4.f, -10.f}, .05f);
   auto distantTile = projection.bounds({70.f, -40.f, -100.f}, .5f);
   require(nearTile && distantTile && nearTile->last.x < distantTile->first.x,
           "A visible distant pool must have its own screen region away from crowded foreground lights.");
-  std::array<Grid::Bucket, Grid::Cells> buckets;
-  auto offer = [&](Grid::Bounds bounds, Grid::Candidate point)
+  for (bool bounded : {false, true})
   {
-    for (int y = bounds.first.y; y <= bounds.last.y; ++y)
-      for (int x = bounds.first.x; x <= bounds.last.x; ++x)
-        buckets[y * Grid::Columns + x].offer(point);
-  };
-  for (unsigned id = 1; id <= 50; ++id) offer(*nearTile, {id, id, static_cast<float>(id)});
-  offer(*distantTile, {0, 0, .1f});
-  auto const& farBucket = buckets[distantTile->first.y * Grid::Columns + distantTile->first.x];
-  require(farBucket.count == 1 && farBucket.points[0].id == 0,
-          "Foreground lights must not evict the distant emitter at ID zero.");
-  offer(*nearTile, {91, 91, std::numeric_limits<float>::infinity()});
-  auto const& nearBucket = buckets[nearTile->first.y * Grid::Columns + nearTile->first.x];
-  require(nearBucket.count == Grid::Capacity
-          && std::ranges::any_of(nearBucket.points, [](auto const& point) { return point.id == 91; }),
-          "A selected emitter must be previewed in a saturated region.");
-  auto const looseCounts = Grid::counts(buckets);
-  require(looseCounts[nearTile->first.y * Grid::Columns + nearTile->first.x] == Grid::Capacity,
-          "An isolated busy region must borrow capacity from empty parts of the frame.");
-  for (auto& bucket : buckets) bucket.count = Grid::Capacity;
-  auto const fullCounts = Grid::counts(buckets);
-  require(std::ranges::all_of(fullCounts, [](int n) { return n == Grid::Guaranteed; }),
-          "When all regions are saturated each must keep its guaranteed share.");
+    Grid::Layout layout;
+    for (unsigned id = 1; id <= 500; ++id)
+      layout.sources.push_back({id, id, float(id), {{0, 0}, {0, 0}}});
+    layout.sources.push_back({0, 0, .1f, {{0, 0}, {1, 0}}});
+    layout.sources.push_back({501, 501, std::numeric_limits<float>::infinity(), {{0, 0}, {1, 0}}});
+    layout.build(bounded);
+    require(layout.sources.size() == (bounded ? Grid::Slots - 1 : 502),
+            "Only the legacy path may discard complete emitters.");
+    require(layout.cells[1].size() == (bounded ? 1 : 2), "No partial coverage on the sparse side.");
+    for (auto i : layout.cells[1])
+      require(std::ranges::find(layout.cells[0], i) != layout.cells[0].end(), "A shared light must cover both cells.");
+    require(!bounded || layout.sources.front().id == 501, "Selection wins on overflow.");
+  }
+  {
+    Grid::Layout layout;
+    layout.sources = {{0, 0, 1.f, {{1, 0}, {2, 0}, 3, 5}},
+                      {1, 1, 2.f, {{2, 0}, {2, 0}, 5, 6}}};
+    layout.build(false);
+    int constexpr header = Grid::Cells * Grid::Slices;
+    // Appended cone metadata must not change point addresses or be overwritten by links.
+    std::vector<glm::vec4> data(header + 4 + 3);
+    data[header + 6] = glm::vec4(1,2,3,4);
+    layout.appendClusters(data);
+    require(data[header + 6] == glm::vec4(1,2,3,4), "SSBO depth links overlapped WMO light data.");
+    auto links = [&](int x, int z)
+    {
+      glm::ivec2 range(data[x * Grid::Slices + z]);
+      std::vector<int> result;
+      for (int i = range.x; i < range.x + range.y; ++i)
+        result.push_back(int(data.at(i / 4)[i % 4]) - header);
+      return result;
+    };
+    require(links(1, 2).empty() && links(1, 3) == std::vector<int>{0}
+            && links(1, 5) == std::vector<int>{0} && links(2, 5) == std::vector<int>{0, 2}
+            && links(2, 6) == std::vector<int>{2} && links(2, 7).empty(),
+            "Depth bins must preserve both endpoints and all shared emitters.");
+    require(Grid::slice(-1.f) == 0 && Grid::slice(100000.f) == Grid::Slices - 1,
+            "Out-of-range depth must map into the first or last slice.");
+  }
   require(Grid::mouseCell({100.f, 200.f}, {1600.f, 800.f}, {2000.f, 1000.f}).y == 2,
           "A mouse on a horizontal tile edge at 125% display scale must pick the actual framebuffer pixel.");
   auto crossingEye = projection.bounds({0.f, 0.f, -.5f}, 1.f);
@@ -180,6 +260,10 @@ try
           "Spheres straddling the eye plane must cover the frame; spheres entirely behind it must be skipped.");
 
   namespace Pick = Noggit::Rendering::MapLightSelection;
+  require(!Pick::showRadius(0, false, {}, {}) && Pick::showRadius(0, false, 0, 1)
+          && Pick::showRadius(1, false, 0, 1) && !Pick::showRadius(2, false, 0, 1)
+          && Pick::showRadius(0, false, 0, 0) && Pick::showRadius(2, true, {}, {}),
+          "Radii must follow selection and hover without filtering markers.");
   Lights::PointLight purple;
   purple.id = 0;
   purple.position = {0.f, 2.f, 0.f};
@@ -202,6 +286,20 @@ try
           "Unlit terrain must not produce a light hit.");
   require(Pick::contributorAt(preview, glm::vec3(0.f), {0.f, -1.f, 0.f}) == 433,
           "Picking must use the clicked surface normal rather than camera distance.");
+  {
+    // Both points lie inside the full-intensity radius. A grazing light
+    // contributes 1^2 * .5, more energy than the overhead .6^2 * 1.
+    auto overhead = purple;
+    overhead.position = {0.f, 1.f, 0.f};
+    overhead.intensity = .6f;
+    auto grazing = overhead;
+    grazing.id = 435;
+    grazing.position = {std::sqrt(.75f), .5f, 0.f};
+    grazing.intensity = 1.f;
+    std::array const pair{overhead, grazing};
+    require(Pick::contributorAt(pair, glm::vec3(0.f)) == grazing.id,
+            "Ground light picking must follow the energy used by the fragment shader.");
+  }
   distant.position = {0.f, 1.f, 0.f};
   preview.push_back(distant);
   require(Pick::contributorAt(std::span(preview).first(3), glm::vec3(0.f)) == 0,

@@ -4,6 +4,7 @@
 #include <noggit/MapChunk.h>
 #include <noggit/MapView.h>
 #include <noggit/mapping/MappingViewport.hpp>
+#include <noggit/rendering/RenderPreviewSettings.hpp>
 #include <noggit/Misc.h>
 #include <noggit/ModelManager.h> // ModelManager
 #include <noggit/TextureManager.h> // TextureManager, Texture
@@ -82,6 +83,8 @@
 #include <noggit/database/SqlDatabaseManager.h>
 
 #include <QtCore/QSettings>
+#include <QtCore/QScopedValueRollback>
+#include <QtWidgets/QActionGroup>
 
 #include <noggit/scripting/scripting_tool.hpp>
 #include <noggit/scripting/script_settings.hpp>
@@ -328,6 +331,7 @@ ACTION_CODE                                                                     
 
 using Noggit::XSENS;
 using Noggit::YSENS;
+using Noggit::Rendering::RenderPreviewSettings;
 
 void MapView::set_editing_mode(editing_mode mode)
 {
@@ -1011,6 +1015,8 @@ void MapView::setupFileMenu()
           bookmark.position = _camera.position;
           bookmark.camera_pitch = _camera.pitch()._;
           bookmark.camera_yaw = _camera.yaw()._;
+          if (auto const& skies = _world->renderer()->skies())
+            bookmark.preview_condition = skies->previewCondition();
           bookmark.map_id = _world->getMapID();
           bookmark.name = gAreaDB.getAreaFullName(_world->getAreaID(_camera.position));
 
@@ -1983,6 +1989,23 @@ void MapView::setupViewMenu()
   ADD_TOGGLE (view_menu, "WMO doodads", Qt::Key_F2, _draw_wmo_doodads);
   ADD_TOGGLE (view_menu, "Terrain",     Qt::Key_F3, _draw_terrain);
   ADD_TOGGLE (view_menu, "Water",       Qt::Key_F4, _draw_water);
+  auto* opticsMenu = view_menu->addMenu(tr("Water optics"));
+  auto* opticsGroup = new QActionGroup(opticsMenu);
+  QStringList const opticsLabels{tr("Basic"), tr("Refraction"), tr("Reflection"), tr("Reflection and refraction")};
+  for (int mode = 0; mode < opticsLabels.size(); ++mode)
+  {
+    auto* action = opticsMenu->addAction(opticsLabels[mode]);
+    opticsGroup->addAction(action);
+    action->setCheckable(true);
+    action->setChecked(_water_optics == mode);
+    connect(action, &QAction::triggered, this, [this, mode]
+    {
+      _water_optics = mode;
+      if (_persist_preview_settings)
+        RenderPreviewSettings::saveWaterOptics(*_settings, mode);
+      update();
+    });
+  }
   ADD_TOGGLE (view_menu, "WMOs",        Qt::Key_F6, _draw_wmo);
 
   ADD_TOGGLE_POST (view_menu, "Lines", Qt::Key_F7, _draw_lines,
@@ -2075,12 +2098,22 @@ void MapView::setupViewMenu()
           _world->renderer()->markTerrainParamsUniformBlockDirty();
       });
 
-  ADD_TOGGLE_POST(view_menu, "Baked Shadows", Qt::SHIFT | Qt::Key_F4, _draw_baked_shadows,
-      [=]
-      {
-          _world->renderer()->getTerrainParamsUniformBlock()->draw_shadows = _draw_baked_shadows.get();
-          _world->renderer()->markTerrainParamsUniformBlockDirty();
-      });
+  ADD_TOGGLE(view_menu, tr("Baked Shadows (MCSH)"), Qt::SHIFT | Qt::Key_F4, _draw_baked_shadows);
+  ADD_TOGGLE_NS(view_menu, tr("Dynamic Shadows"), _draw_dynamic_shadows);
+  connect(&_draw_baked_shadows, &Noggit::BoolToggleProperty::changed, this, [this](bool enabled)
+  {
+    _world->renderer()->getTerrainParamsUniformBlock()->draw_shadows = enabled;
+    _world->renderer()->markTerrainParamsUniformBlockDirty();
+    if (_persist_preview_settings)
+      RenderPreviewSettings::saveBakedShadows(*_settings, enabled);
+    update();
+  });
+  connect(&_draw_dynamic_shadows, &Noggit::BoolToggleProperty::changed, this, [this](bool enabled)
+  {
+    if (_persist_preview_settings)
+      RenderPreviewSettings::saveDynamicShadows(*_settings, enabled);
+    update();
+  });
 
   ADD_TOGGLE (view_menu, "Hidden texture layers (>8)", Qt::SHIFT | Qt::Key_F5, _draw_layer_overflow);
 
@@ -2343,6 +2376,8 @@ void MapView::setupHotkeys()
     , MOD_shift
     , [this]
               {
+                // This diagnostic view temporarily hides shadows without changing user preferences.
+                QScopedValueRollback<bool> const temporaryView(_persist_preview_settings, false);
                 if (alloff)
                 {
                   alloff_models = _draw_models.get();
@@ -2351,6 +2386,7 @@ void MapView::setupHotkeys()
                   alloff_climb = _draw_climb.get();
                   alloff_vertex_color = _draw_vertex_color.get();
                   alloff_baked_shadows = _draw_baked_shadows.get();
+                  alloff_dynamic_shadows = _draw_dynamic_shadows.get();
                   alloff_wmo = _draw_wmo.get();
                   alloff_fog = _draw_fog.get();
                   alloff_terrain = _draw_terrain.get();
@@ -2361,6 +2397,7 @@ void MapView::setupHotkeys()
                   _draw_climb.set (false);
                   _draw_vertex_color.set(true);
                   _draw_baked_shadows.set(false);
+                  _draw_dynamic_shadows.set(false);
                   _draw_wmo.set (false);
                   _draw_terrain.set (true);
                   _draw_fog.set (false);
@@ -2373,6 +2410,7 @@ void MapView::setupHotkeys()
                   _draw_climb.set(alloff_climb);
                   _draw_vertex_color.set(alloff_vertex_color);
                   _draw_baked_shadows.set(alloff_baked_shadows);
+                  _draw_dynamic_shadows.set(alloff_dynamic_shadows);
                   _draw_wmo.set (alloff_wmo);
                   _draw_terrain.set (alloff_terrain);
                   _draw_fog.set (alloff_fog);
@@ -2836,6 +2874,10 @@ MapView::MapView( math::degrees camera_yaw0
   connect(QGuiApplication::instance(), SIGNAL(applicationStateChanged(Qt::ApplicationState)),
       this, SLOT(onApplicationStateChanged(Qt::ApplicationState)));
 
+  auto const preview = RenderPreviewSettings::load(*_settings);
+  _draw_baked_shadows.set(preview.bakedShadows);
+  _draw_dynamic_shadows.set(preview.dynamicShadows);
+  _water_optics = preview.waterOptics;
   createGUI();
 }
 
@@ -2968,6 +3010,8 @@ void MapView::initializeGL()
   bool uid_warning = false;
 
   OpenGL::context::scoped_setter const _ (::gl, context());
+
+  LogDebug << "GL: MapView: " << gl.getString(GL_VERSION) << std::endl;
 
   gl.viewport(0.0f, 0.0f, width(), height());
 
@@ -3247,6 +3291,9 @@ MapView::~MapView()
       }
     }
 
+    // Returning to the menu can bypass unloadAll while the GL share group lives on.
+    if (_world && _world->renderer())
+      _world->renderer()->unloadPreviewEffects();
     _world.reset();
 
     _buffers.unload();
@@ -3923,6 +3970,17 @@ void MapView::draw_map()
   renderParams.cursor_type = _cursorType;
   renderParams.brush_radius = radius;
   renderParams.show_unpaintable_chunks = show_unpaintable;
+  auto* renderer = _world->renderer();
+  renderer->mapLightCursor.reset();
+  if (terrainMode == editing_mode::light && renderer->mapLightEditorActive() && underMouse())
+  {
+    auto const mouse = mapFromGlobal(QCursor::pos());
+    if (rect().contains(mouse) && !childAt(mouse))
+    {
+      renderer->mapLightCursor = glm::vec2(mouse.x(), mouse.y());
+      renderer->mapLightViewport = glm::vec2(width(), height());
+    }
+  }
   renderParams.draw_only_inside_light_sphere = _left_sec_toolbar->drawOnlyInsideSphereLight();
   renderParams.draw_wireframe_light_sphere = _left_sec_toolbar->drawWireframeSphereLight();
   renderParams.alpha_light_sphere = _left_sec_toolbar->getAlphaSphereLight();
@@ -3939,6 +3997,8 @@ void MapView::draw_map()
   renderParams.draw_terrain = _draw_terrain.get();
   renderParams.draw_wmo = _draw_wmo.get();
   renderParams.draw_water = _draw_water.get();
+  renderParams.water_optics = RenderPreviewSettings::opticsForFrame(_water_optics, renderParams.draw_water);
+  renderParams.draw_dynamic_shadows = _draw_dynamic_shadows.get();
   renderParams.draw_wmo_doodads = _draw_wmo_doodads.get();
   renderParams.draw_models = _draw_models.get();
   renderParams.draw_model_animations = _draw_model_animations.get();
@@ -5109,6 +5169,7 @@ void MapView::onSettingsSave()
   _classic_ui = _settings->value("classicUI", false).toBool();
 
   OpenGL::TerrainParamsUniformBlock* params = _world->renderer()->getTerrainParamsUniformBlock();
+  params->draw_shadows = _draw_baked_shadows.get();
   params->wireframe_type = _settings->value("wireframe/type", false).toBool();
   params->wireframe_radius = _settings->value("wireframe/radius", 1.5f).toFloat();
   params->wireframe_width = _settings->value ("wireframe/width", 1.f).toFloat();

@@ -1,6 +1,7 @@
 #include "ModernMapDB2Writer.hpp"
 #include "ModernDB2Delta.hpp"
 #include "RetailLightCoordinates.hpp"
+#include "RetailLiquidProfile.hpp"
 #include "RetailLightingHotfixSql.hpp"
 
 #include <noggit/DBC.h>
@@ -1217,15 +1218,87 @@ bool Noggit::ClientData::loadModernWMOAreaDB2()
   }
 }
 
+namespace
+{
+  void loadLiquidProfiles(NativeTable const& table)
+  {
+    using namespace Noggit::ClientData::Liquid;
+    auto const id = table.idColumn();
+    auto const material = columnIndex(table, "MaterialID");
+    auto const maxDepth = columnIndex(table, "MaxDarkenDepth");
+    auto const fog = columnIndex(table, "FogDarkenIntensity");
+    auto const amb = columnIndex(table, "AmbDarkenIntensity");
+    auto const dir = columnIndex(table, "DirDarkenIntensity");
+    auto columns = [&](std::string const& name, unsigned count) {
+      std::vector<std::size_t> indices;
+      for (unsigned i = 0; i < count; ++i)
+        indices.push_back(columnIndex(table, name + "[" + std::to_string(i) + "]"));
+      return indices;
+    };
+    auto const names = columns("Texture", 6), counts = columns("FrameCountTexture", 6);
+    auto const colors = columns("Color", 3), params = columns("Float", 38);
+    auto integer = [](dbc::Row const& row, std::size_t column) {
+      auto const& value = row.cells.at(column);
+      if (auto number = std::get_if<std::uint64_t>(&value)) return static_cast<unsigned>(*number);
+      return static_cast<unsigned>(std::get<std::int64_t>(value));
+    };
+    for (auto const& row : table.table.rows)
+    {
+      try
+      {
+        auto number = [&](std::size_t column) {
+          float value = static_cast<float>(std::get<double>(row.cells.at(column)));
+          if (!std::isfinite(value)) throw std::runtime_error("non-finite liquid parameter");
+          return value;
+        };
+        Profile data;
+        data.material = integer(row, material);
+        for (std::size_t i = 0; i < names.size(); ++i)
+          data.textures[i] = {std::get<std::string>(row.cells.at(names[i])), integer(row, counts[i])};
+        for (std::size_t i = 0; i < colors.size(); ++i) data.colors[i] = integer(row, colors[i]);
+        for (std::size_t i = 0; i < params.size(); ++i) data.parameters[i] = number(params[i]);
+        data.maxDarkenDepth = number(maxDepth);
+        data.fogDarken = number(fog);
+        data.ambientDarken = number(amb);
+        data.directDarken = number(dir);
+        profiles.emplace(integer(row, id), std::move(data));
+      }
+      catch (std::exception const& error)
+      {
+        LogError << "[ModernDB2][Liquid] Invalid profile " << dbc::CellToString(row.cells.at(id))
+                 << ": " << error.what() << std::endl;
+      }
+    }
+
+    // Not all CASC assets have names in the listfile. Read the native relation
+    // before resolving names. Older clients may only have Texture[] paths.
+    NativeTable refs("LiquidTypeXTexture", true);
+    auto const owner = columnIndex(refs, "LiquidTypeID");
+    auto const file = columnIndex(refs, "FileDataID");
+    auto const index = columnIndex(refs, "OrderIndex");
+    auto const type = columnIndex(refs, "Type");
+    for (auto const& row : refs.table.rows)
+    {
+      auto profile = profiles.find(integer(row, owner));
+      if (profile == profiles.end()) continue;
+      auto const slot = integer(row, index);
+      auto const kind = static_cast<std::int8_t>(integer(row, type));
+      profile->second.references.emplace(slot, Reference{integer(row, file), kind});
+    }
+    Log << "[ModernDB2][Liquid] " << profiles.size() << " material profiles, "
+        << refs.table.rows.size() << " ordered texture references." << std::endl;
+  }
+}
+
 void Noggit::ClientData::loadRetailLiquidDB2()
 {
   using namespace Noggit::Formats::ADT;
+  Liquid::profiles.clear();
   RetailLiquid::vertex_formats = {{1,0},{2,2},{3,1},{4,1},{5,0}};
   RetailLiquid::default_objects = {{2,42}};
   try
   {
-    auto pairs = [](std::string const& name, std::string const& field) {
-      NativeTable table(name,true);
+    auto pairs = [](NativeTable const& table, std::string const& field) {
       auto id = table.idColumn(), value = columnIndex(table,field);
       std::map<unsigned,unsigned> result;
       for (auto const& row : table.table.rows)
@@ -1233,9 +1306,27 @@ void Noggit::ClientData::loadRetailLiquidDB2()
                        static_cast<unsigned>(std::stoul(dbc::CellToString(row.cells.at(value)))));
       return result;
     };
-    auto materials = pairs("LiquidMaterial","LVF");
-    auto types = pairs("LiquidType","MaterialID");
-    auto objects = pairs("LiquidObject","LiquidTypeID");
+    NativeTable liquidTypes("LiquidType", true);
+    auto types = pairs(liquidTypes, "MaterialID");
+    try { loadLiquidProfiles(liquidTypes); }
+    catch (std::exception const& error)
+    {
+      LogError << "[ModernDB2][Liquid] " << error.what() << "; " << Liquid::profiles.size()
+               << " profiles available for path-based texture resolution." << std::endl;
+    }
+    auto materials = pairs(NativeTable("LiquidMaterial", true), "LVF");
+    // Default object IDs are only needed for new layers. A missing
+    // LiquidObject layout must not discard the decoded vertex formats.
+    std::map<unsigned, unsigned> objects;
+    try
+    {
+      objects = pairs(NativeTable("LiquidObject", true), "LiquidTypeID");
+    }
+    catch (std::exception const& error)
+    {
+      LogError << "[ModernDB2][Liquid] " << error.what()
+               << "; using built-in default liquid objects." << std::endl;
+    }
     auto formats = RetailLiquid::vertex_formats, defaults = RetailLiquid::default_objects;
     for (auto const& [type,material] : types)
       if (materials.count(material) && materials.at(material) <= 5) formats[type] = materials.at(material);

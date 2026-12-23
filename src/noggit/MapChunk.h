@@ -72,6 +72,7 @@ private:
   bool hasMCCV;
   bool _shadow_root = false;
   bool _shadows_changed = false;
+  bool _normals_changed = false;
 
   std::vector<uint8_t> compressed_shadow_map() const;
   bool has_shadows() const;
@@ -120,6 +121,8 @@ public:
   bool shadowsInRoot() const { return _shadow_root; }
   bool shadowsChanged() const { return _shadows_changed; }
   void commitSavedShadows() { _shadows_changed = false; }
+  bool normalsChanged() const { return _normals_changed; }
+  void commitSavedNormals() { _normals_changed = false; }
 
   void unload();
 
@@ -220,7 +223,7 @@ public:
 
   void clear_shadows();
 
-  void paintDetailDoodadsExclusion(glm::vec3 const& pos, float radius, bool exclusion);
+  std::uint64_t groundEffectBrushMask(glm::vec3 const& pos, float radius) const;
 
   bool isHole(int i, int j);
   void setHole(glm::vec3 const& pos, float radius, bool big, bool add);

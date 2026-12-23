@@ -1,7 +1,9 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #pragma once
+#include <noggit/formats/WmoLiquidMesh.hpp>
 #include <opengl/scoped.hpp>
+#include <memory>
 
 
 namespace BlizzardArchive
@@ -100,30 +102,24 @@ namespace OpenGL::Scoped
   struct use_program;
 }
 
+namespace Noggit::Rendering { class LiquidTextureManager; }
+namespace math { class frustum; }
+
 class wmo_liquid
 {
 public:
-  wmo_liquid(BlizzardArchive::ClientFile* f, WMOLiquidHeader const& header, int group_liquid, bool use_dbc_type, bool is_ocean);
+  wmo_liquid(BlizzardArchive::ClientFile* f, WMOLiquidHeader const& header, unsigned group_liquid, bool use_dbc_type, bool is_ocean);
   wmo_liquid(wmo_liquid const& other);
 
-  void upload(OpenGL::Scoped::use_program& water_shader);
+  bool visible(glm::mat4 const& transform, math::frustum const& frustum) const;
+  void draw(glm::mat4 const& transform, OpenGL::Scoped::use_program& shader,
+            Noggit::Rendering::LiquidTextureManager& manager);
+  void unload();
 
 private:
-  int initGeometry(BlizzardArchive::ClientFile* f);
-
-  glm::vec3 pos;
-  bool mTransparency;
-  int xtiles, ytiles;
-  int _liquid_id;
-
-  std::vector<float> depths;
-  std::vector<glm::vec2> tex_coords;
-  std::vector<glm::vec3> vertices;
-  std::vector<std::uint16_t> indices;
-
-  int _indices_count;
-
-  bool _uploaded = false;
+  void upload(OpenGL::Scoped::use_program& shader);
+  Noggit::Format::WmoLiquidMesh _mesh;
+  bool _ocean{};
 
   OpenGL::Scoped::deferred_upload_buffers<4> _buffer;
   GLuint const& _indices_buffer = _buffer[0];
@@ -133,3 +129,12 @@ private:
   OpenGL::Scoped::deferred_upload_vertex_arrays<1> _vertex_array;
   GLuint const& _vao = _vertex_array[0];
 };
+
+namespace Noggit::Rendering
+{
+  struct WmoLiquidDraw
+  {
+    std::shared_ptr<wmo_liquid> surface;
+    glm::mat4 transform;
+  };
+}

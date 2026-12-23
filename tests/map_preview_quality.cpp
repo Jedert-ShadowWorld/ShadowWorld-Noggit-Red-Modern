@@ -103,6 +103,71 @@ int main()
   ModelPreviewClock initiallyPaused;
   require(initiallyPaused.update(9000, 1, true, 0) == 0, "Opening a paused view still has a defined first pose");
 
+  using Noggit::Rendering::DecalFootprint;
+  using Noggit::Rendering::DecalVertex;
+  using Noggit::Rendering::hasTerrainDecalMaterial;
+  require(hasTerrainDecalMaterial(0x14,0x10,1,7)
+       && hasTerrainDecalMaterial(0x80,0x4014,3,4)
+       && hasTerrainDecalMaterial(0x90,0x14,2,7)
+       && hasTerrainDecalMaterial(0x80,0x4014,2,7)
+       && !hasTerrainDecalMaterial(0,0x4014,3,4)
+       && !hasTerrainDecalMaterial(0x80,0x4014,1,4)
+       && !hasTerrainDecalMaterial(0x80,0x4014,2,0), "Surface SKIN family misclassified");
+  {
+    std::array<glm::vec3,4> const plane{{{0,0,0},{2,0,0},{0,0,1},{2,0,1}}};
+    auto const stamp = DecalFootprint::make(plane,glm::mat4(1.f));
+    require(bool(stamp), "Horizontal decal was rejected");
+    std::array<glm::vec3,145> heights{};
+    for (auto& vertex : heights) vertex.y = 1.f;
+    heights[9].y = 2.5f;
+    std::vector<DecalVertex> mesh;
+    stamp->appendChunk(mesh,{0,0},1.f,heights.data(),2);
+    require(mesh.size()==12 && mesh[1].position.y==2.5f
+         && mesh[1].uv==glm::vec2(.25f,.5f) && mesh[1].offset > 0,
+            "Decal must follow all four terrain triangles, respecting the adjacent hole");
+    mesh.clear();
+    stamp->appendChunk(mesh,{0,0},1.f,heights.data(),3);
+    require(mesh.empty(),"Decal filled a terrain hole");
+    for (auto& vertex : heights) vertex.y = 40.f;
+    stamp->appendChunk(mesh,{0,0},1.f,heights.data(),0);
+    require(mesh.empty(),"A distant surface received the decal");
+    glm::mat4 tilt(1.f);
+    tilt[0] = {0,0.5f,-1,0};
+    tilt[2] = {1,0,0,0};
+    tilt[3] = {100,2,100,1};
+    auto const slope = DecalFootprint::make(plane,tilt);
+    require(slope && slope->sample({100.5f,2.5f,99}).uv == glm::vec2(.5f)
+        && slope->sample({100.5f,2.5f,99}).offset == 0.f,"Tilted decal lost its placement");
+    tilt[0] = {0,1,0,0};
+    require(!DecalFootprint::make(plane,tilt)
+         && !DecalFootprint::make(plane,glm::mat4(0.f)), "Vertical or singular projection admitted");
+  }
+
+  {
+    // SKIN quad of 7FX_LeyLine_Doodad_A, at a captured far-from-origin
+    // placement. The right edge crosses another MCNK in both axes.
+    std::array<glm::vec3,4> const plane{{{-22.2222f,0,11.1111f},{-22.2222f,0,-11.1111f},
+                                        {22.2222f,0,11.1111f},{22.2222f,0,-11.1111f}}};
+    glm::mat4 placement(1.f);
+    placement[3]={20418.066406f,.785967f,10765.0625f,1.f};
+    auto const stamp = DecalFootprint::make(plane,placement);
+    require(bool(stamp),"Leyline footprint was rejected");
+    constexpr float step = 533.33333f / 128.f;
+    std::array<glm::vec3,145> heights{};
+    for (auto& vertex : heights) vertex.y=placement[3].y;
+    std::vector<DecalVertex> mesh;
+    stamp->appendChunk(mesh,{612,322},step,heights.data(),0);
+    require(mesh.size()>=12 && mesh[1].position.x==.5f*step
+            && mesh[1].chunk==glm::vec2(612,322) && mesh[1].offset==0,
+            "Far decal lost the exact terrain center vertex");
+    auto const count = mesh.size();
+    stamp->appendChunk(mesh,{613,323},step,heights.data(),0);
+    require(mesh.size()>count && mesh[count].chunk==glm::vec2(613,323)
+            && mesh[count].position.x==0.f && mesh[count].position.z==0.f
+            && glm::distance(mesh.back().uv,mesh[count].uv)>0.f,
+            "Leyline did not reach the neighboring chunk");
+  }
+
   using Noggit::Rendering::hasDecalBasename;
   using Noggit::Rendering::isSurfaceDecal;
   using Noggit::Rendering::surfaceDecalMode;

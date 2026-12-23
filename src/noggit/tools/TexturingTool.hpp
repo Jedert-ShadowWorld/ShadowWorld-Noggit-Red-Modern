@@ -72,6 +72,7 @@ namespace Noggit
         bool _texturePickerNeedUpdate = false;
         // onTick runs every frame the button is held; warn once per stroke
         bool _ge_brush_warning_shown = false;
+        float _grassPreviewDelay = 0.f;
         Noggit::BoolToggleProperty _show_texture_browser_window = { false };
         Noggit::BoolToggleProperty _show_texture_palette_window = { false };
 

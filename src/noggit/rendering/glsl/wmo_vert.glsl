@@ -47,7 +47,33 @@ float makeNaN(float nonneg)
   return sqrt(-nonneg-1.0);
 }
 
-void main()
+
+#ifdef SHARED_GEOMETRY
+layout(std430, binding = 0) readonly buffer MeshPage { uvec4 geometry[]; };
+uniform int geometryBase = -1; // offset in 16-byte words, or use ordinary VAO
+#ifdef MATERIAL_BATCH
+flat out int materialId;
+#define geometryBase (materialId >= 0 ? records[materialId].info.x : geometryBase)
+#define transform (materialId >= 0 ? records[materialId].transformMatrix : transform)
+uint samplerSlot(uint slot)
+{
+  if (materialId < 0 || slot >= 15u) return slot;
+  return records[materialId].remap[slot / 4u][slot % 4u];
+}
+#endif
+#endif
+
+uvec4 batchWord(int index)
+{
+#ifdef SHARED_GEOMETRY
+  if (geometryBase >= 0) return geometry[geometryBase + index];
+#endif
+  return texelFetch(render_batches_tex, index);
+}
+
+void renderVertex(vec4 position, vec3 normal, vec4 vertex_color, vec2 texcoord,
+                  vec2 texcoord_2, vec2 texcoord_3, vec2 texcoord_4, vec4 material_weights,
+                  float material_blend_alpha, uint batch_mapping)
 {
   float NaN = makeNaN(1);
   f_texcoord_3 = texcoord_3;
@@ -85,8 +111,8 @@ void main()
     f_position = pos.xyz;
     f_normal = mat3(transform) * normal;
 
-    uvec4 batch_first_half = texelFetch(render_batches_tex, int((batch_mapping - 1) * 6));
-    uvec4 batch_second_half = texelFetch(render_batches_tex, int((batch_mapping - 1) * 6 + 1));
+    uvec4 batch_first_half = batchWord(int((batch_mapping - 1) * 6));
+    uvec4 batch_second_half = batchWord(int((batch_mapping - 1) * 6 + 1));
 
     flags = batch_first_half.r;
     shader = batch_first_half.g;
@@ -98,9 +124,14 @@ void main()
     sidn_color = batch_second_half.a;
     for (int slot = 0; slot < 7; ++slot)
     {
-      uvec4 texture_pair = texelFetch(render_batches_tex, int((batch_mapping - 1) * 6 + 2) + slot / 2);
+      uvec4 texture_pair = batchWord(int((batch_mapping - 1) * 6 + 2) + slot / 2);
       extra_textures[slot] = (slot % 2 == 0) ? texture_pair.rg : texture_pair.ba;
     }
+#ifdef MATERIAL_BATCH
+    tex_array0 = samplerSlot(tex_array0);
+    tex_array1 = samplerSlot(tex_array1);
+    for (int i = 0; i < 7; ++i) extra_textures[i].x = samplerSlot(extra_textures[i].x);
+#endif
     vec3 view_normal = normalize(mat3(model_view) * f_normal);
     vec3 reflection = reflect(normalize(view_space_pos.xyz), view_normal);
     // TwoLayerEnvMetal uses reflection XY; shader 23 uses sphere-map UVs.
@@ -132,4 +163,29 @@ void main()
     }
     f_vertex_color = vertex_color;
   }
+}
+
+void main()
+{
+#ifdef MATERIAL_BATCH
+  materialId = recordBase < 0 ? -1 : recordBase + gl_DrawID;
+#endif
+#ifdef SHARED_GEOMETRY
+  if (geometryBase >= 0)
+  {
+    // SharedWmoVertex and WMORenderBatch are both six 16-byte words.
+    int i = geometryBase + 6 * gl_VertexID;
+    vec4 a = uintBitsToFloat(geometry[i]);
+    vec4 b = uintBitsToFloat(geometry[i + 1]);
+    vec4 c = uintBitsToFloat(geometry[i + 2]);
+    vec4 d = uintBitsToFloat(geometry[i + 3]);
+    vec4 e = uintBitsToFloat(geometry[i + 4]);
+    uvec4 f = geometry[i + 5];
+    renderVertex(vec4(a.xyz, 1.0), vec3(a.w, b.xy), vec4(d.zw, e.xy), b.zw, c.xy,
+                 c.zw, d.xy, vec4(e.zw, uintBitsToFloat(f.xy)), uintBitsToFloat(f.z), f.w);
+    return;
+  }
+#endif
+  renderVertex(position, normal, vertex_color, texcoord, texcoord_2, texcoord_3,
+               texcoord_4, material_weights, material_blend_alpha, batch_mapping);
 }

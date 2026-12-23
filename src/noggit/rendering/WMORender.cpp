@@ -1,9 +1,14 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include "WMORender.hpp"
+#include <noggit/rendering/WmoLodFrame.hpp>
+#include <QByteArray>
+#include <algorithm>
+#include <noggit/rendering/MaterialBatch.hpp>
 #include <noggit/Model.h>
 #include <noggit/ModelInstance.h>
 #include <noggit/WMO.h>
+#include <noggit/formats/WmoPlaneGroup.hpp>
 #include <noggit/rendering/Primitives.hpp>
 
 #include <math/frustum.hpp>
@@ -12,6 +17,26 @@
 
 
 using namespace Noggit::Rendering;
+
+WmoLodFrame::WmoLodFrame(bool enabled)
+  : _previous(_active), _enabled(enabled)
+{
+  static auto const configured = wmoLodMode(qgetenv("NOGGIT_WMO_LOD").constData());
+  if (enabled) mode = configured;
+  if (mode == WmoLodMode::distance)
+  {
+    GLint viewport[4]{};
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    viewportHeight = static_cast<float>(viewport[3]);
+  }
+  _active = this;
+}
+
+WmoLodFrame::~WmoLodFrame()
+{
+  if (_enabled) _last = stats;
+  _active = _previous;
+}
 
 WMORender::WMORender(WMO* wmo)
 : _wmo(wmo)
@@ -25,8 +50,11 @@ void WMORender::upload()
 
 void WMORender::unload()
 {
+  _wmo->releaseLods(true);
+  _lodHistory.clear();
   for (auto& group : _wmo->groups)
   {
+    if (group.liquid()) group.liquid()->unload();
     group.renderer()->unload();
   }
 }
@@ -59,45 +87,75 @@ void WMORender::draw(OpenGL::Scoped::use_program& wmo_shader
 
   auto const ambient = Noggit::Format::wmo_ambient_colors(_wmo->ambient_volumes,
       selected_doodad_sets, glm::vec3(_wmo->ambient_light_color));
+  if (auto* batch = MaterialBatch::get(GeometryPass::WMO))
+  {
+    batch->object.transform = transform_matrix;
+    batch->object.color = glm::vec4(ambient[0], 1.f);
+    batch->object.horizon = glm::vec4(ambient[1], 1.f);
+    batch->object.ground = glm::vec4(ambient[2], 1.f);
+  }
   wmo_shader.uniform("ambient_color", ambient[0]);
   wmo_shader.uniform("ambient_horizon_color", ambient[1]);
   wmo_shader.uniform("ambient_ground_color", ambient[2]);
 
-  for (auto& group : _wmo->groups)
+  auto* frame = WmoLodFrame::current();
+  bool const allowLod = frame && frame->mode != WmoLodMode::primary
+      && !boundingbox && !interior_only && display == display_mode::in_3D
+      && _wmo->uses_file_data_ids() && _wmo->_groupIds.size() == _wmo->groups.size();
+  std::vector<std::uint8_t>* history = nullptr;
+  float pixelScale = 0.f;
+  if (allowLod && frame->mode == WmoLodMode::distance)
   {
-      if (interior_only && !group.is_indoor())
-      {
-          continue;
-      }
+    // History belongs to the placed object, not the shared file. Bound its
+    // lifetime even for files reused across a long series of streamed tiles.
+    if (_lodHistory.size() > 4096) _lodHistory.clear();
+    history = &_lodHistory[frame->instanceId];
+    history->resize(_wmo->groups.size(), 4);
+    float const scale = std::max({glm::length(glm::vec3(transform_matrix[0])),
+                                  glm::length(glm::vec3(transform_matrix[1])),
+                                  glm::length(glm::vec3(transform_matrix[2]))});
+    pixelScale = scale * frame->viewportHeight * std::abs(projection[1][1]);
+  }
 
-    /*
-    if (!group.is_visible(transform_matrix, frustum, cull_distance, camera, display))
+  for (std::size_t i = 0; i < _wmo->groups.size(); ++i)
+  {
+    auto& group = _wmo->groups[i];
+    if (Noggit::Format::isWmoHelperGroup(_wmo->uses_file_data_ids(), group.groupFlags())) continue;
+    if (interior_only && !group.is_indoor()) continue;
+    unsigned level = 0;
+    if (allowLod && group.drawTriangles() && _wmo->_groupIds[i].level(3))
     {
-      continue;
+      if (history)
+      {
+        // Use the stable primary bounding sphere for selection. Switching
+        // meshes cannot itself move the projected diameter over a threshold.
+        auto const eye = model_view * (transform_matrix * glm::vec4(group.center, 1.f));
+        float const radius = glm::length(group.VertexBoxMax - group.center);
+        float const pixels = eye.z < 0.f ? pixelScale * radius / -eye.z : 0.f;
+        level = wmoScreenLevel(pixels, (*history)[i]);
+        (*history)[i] = static_cast<std::uint8_t>(level);
+      }
+      else level = static_cast<unsigned>(frame->mode);
     }
-
-     */
-
-    group.renderer()->draw(wmo_shader
-        , frustum
-        , cull_distance
-        , camera
-        , draw_fog
-        , world_has_skies
-    );
-
-    /*
-    group.drawLiquid ( transform_matrix_transposed
-                     , render
-                     , draw_fog
-                     , animtime
-                     );
-
-                     */
+    auto& mesh = level ? _wmo->renderGroup(i, level, frame->stats) : group;
+    bool const prepared = !frame || mesh.renderer()->prepare();
+    // MLIQ belongs to the primary group even when an optional GFID mesh
+    // supplies its solid geometry. Its own bounds can extend past that mesh.
+    if (frame && frame->liquids && group.liquid() && group.liquid()->visible(transform_matrix, frustum))
+      frame->liquids->push_back({group.liquid(), transform_matrix});
+    if (!prepared) continue;
+    if (frame && mesh.drawTriangles())
+    {
+      ++frame->stats.levels[level];
+      frame->stats.triangles += mesh.drawTriangles();
+    }
+    mesh.renderer()->draw(wmo_shader, model_view, transform_matrix, ambient,
+                          frame ? frame->transparency : nullptr);
   }
 
   if (boundingbox)
   {
+    if (auto* batch = MaterialBatch::get(GeometryPass::WMO)) batch->flush();
     //OpenGL::Scoped::bool_setter<GL_BLEND, GL_TRUE> const blend;
     //gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 

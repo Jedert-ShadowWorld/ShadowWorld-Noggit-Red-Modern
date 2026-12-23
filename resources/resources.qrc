@@ -39,6 +39,8 @@
       <file alias="detail_doodad_fs">../src/noggit/rendering/glsl/detail_doodad_frag.glsl</file>
       <file alias="particle_vs">../src/noggit/rendering/glsl/particle_vert.glsl</file>
       <file alias="particle_fs">../src/noggit/rendering/glsl/particle_frag.glsl</file>
+      <file alias="particulate_vs">../src/noggit/rendering/glsl/particulate_vert.glsl</file>
+      <file alias="particulate_fs">../src/noggit/rendering/glsl/particulate_frag.glsl</file>
       <file alias="ribbon_vs">../src/noggit/rendering/glsl/ribbon_vert.glsl</file>
       <file alias="ribbon_fs">../src/noggit/rendering/glsl/ribbon_frag.glsl</file>
       <file alias="terrain_vs">../src/noggit/rendering/glsl/terrain_vert.glsl</file>
@@ -46,6 +48,12 @@
       <file alias="wmo_vs">../src/noggit/rendering/glsl/wmo_vert.glsl</file>
       <file alias="wmo_fs">../src/noggit/rendering/glsl/wmo_frag.glsl</file>
       <file alias="liquid_vs">../src/noggit/rendering/glsl/liquid_vert.glsl</file>
+      <file alias="fog.glsl">../src/noggit/rendering/glsl/fog.glsl</file>
+      <file alias="liquid_optics.glsl">../src/noggit/rendering/glsl/liquid_optics.glsl</file>
+      <file alias="dynamic_shadows.glsl">../src/noggit/rendering/glsl/dynamic_shadows.glsl</file>
+      <file alias="dynamic_shadow_vs">../src/noggit/rendering/glsl/dynamic_shadow_vert.glsl</file>
+      <file alias="dynamic_shadow_fs">../src/noggit/rendering/glsl/dynamic_shadow_frag.glsl</file>
+      <file alias="map_lighting.glsl">../src/noggit/rendering/glsl/map_lighting.glsl</file>
       <file alias="liquid_fs">../src/noggit/rendering/glsl/liquid_frag.glsl</file>
       <file alias="mfbo_vs">../src/noggit/rendering/glsl/mfbo_vert.glsl</file>
       <file alias="mfbo_fs">../src/noggit/rendering/glsl/mfbo_frag.glsl</file>

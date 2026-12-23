@@ -316,8 +316,8 @@ struct ModelParticleEmitterDef {
   int8_t ParticleType;
   int8_t HeadorTail;
   int16_t TextureTileRotation;
+  int16_t rows; // M2 stores the vertical frame count before the horizontal count.
   int16_t cols;
-  int16_t rows;
   AnimationBlock EmissionSpeed; // All of the following blocks should be floats.
   AnimationBlock SpeedVariation; // Variation in the flying-speed. (range: 0 to 1)
   AnimationBlock VerticalRange; // Drifting away vertically. (range: 0 to pi)

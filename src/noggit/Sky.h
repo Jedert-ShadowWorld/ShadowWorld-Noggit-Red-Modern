@@ -1,7 +1,11 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 #pragma once
 #include <noggit/DBCFile.h>
+#include <noggit/client_data/RetailFog.hpp>
+#include <noggit/formats/RetailSkyScenes.hpp>
 #include <noggit/ModelInstance.h>
+#include <noggit/SkyTime.hpp>
+#include <noggit/scoped_blp_texture_reference.hpp>
 #include <noggit/ContextObject.hpp>
 #include <noggit/rendering/Primitives.hpp>
 #include <opengl/scoped.hpp>
@@ -12,10 +16,9 @@
 #include <span>
 #include <string>
 #include <vector>
+#include <QString>
 
 namespace Noggit::ClientData { struct RetailZoneLightPointEdit; }
-
-constexpr int DAY_DURATION = 2880; // Time Values from 0 to 2880 where each number represents a half minute from midnight to midnight
 
 // 3.3.5 only
 enum SkyColorNames
@@ -69,30 +72,9 @@ enum SkyModelSkyBoxFlags
 {
   LIGHT_SKYBOX_FULL_DAY = 0x1, // Full day Skybox: animation syncs with time of day (uses animation 0, time of day is just in percentage).
   LIGHT_SKYBOX_COMBINE = 0x2, // Combine Procedural And Skybox : render stars, sun and moons and clouds as well
-  /*  
-  0x04	Procedural Fog Color Blend
-  0x08	Force Sun-shafts
-  0x10	Disable use Sun Fog Color
-  */
-};
-
-struct OutdoorLightStats
-{
-  float nightIntensity;
-  glm::vec3 dayDir;
-
-  void interpolate(OutdoorLightStats *a, OutdoorLightStats *b, float r);
-};
-
-class OutdoorLighting
-{
-private:
-  std::vector<OutdoorLightStats> lightStats;
-
-public:
-  OutdoorLighting();
-
-  OutdoorLightStats getLightStats(int time);
+  LIGHT_SKYBOX_FOG_BLEND = 0x04,
+  LIGHT_SKYBOX_FORCE_SHAFTS = 0x08,
+  LIGHT_SKYBOX_DISABLE_SUN_FOG = 0x10
 };
 
 struct ZoneLight
@@ -168,6 +150,8 @@ class SkyParam
 {
 public:
     std::optional<ModelInstance> skybox;
+    std::optional<ModelInstance> celestialSkybox;
+    unsigned skyboxId = 0;
     int skyboxFlags = 0;
 
     int Id;
@@ -277,11 +261,20 @@ private:
   int numSkies = 0;
   int cs = -1;
   ModelInstance stars;
+  std::optional<scoped_blp_texture_reference> _moon;
 
   bool _force_update = true;
   int _last_time = -1;
   int _previewLightId = 0;
   bool _retailLighting = false;
+  unsigned _previewConditionId = 0;
+  unsigned _wmoSkybox = 0;
+  std::vector<Noggit::Formats::RetailSkyScene> _skyScenes;
+  std::map<unsigned, std::vector<unsigned>> _sceneConditions;
+  std::map<unsigned, std::optional<ModelInstance>> _sceneModels;
+  std::vector<unsigned> _visibleScenes;
+  bool _drawSkyScenes = true;
+  Noggit::ClientData::RetailFog _retailFog{};
   bool _last_global_only = false;
   glm::vec3 _last_pos;
 
@@ -359,6 +352,19 @@ public:
   int volumeAt(glm::vec2 mouse, glm::vec2 viewport, glm::mat4 const& viewProjection,
                glm::vec3 camera, float cullDistance, std::optional<glm::vec3> terrainHit, bool currentOnly,
                int selectedId = 0);
+  Noggit::ClientData::RetailFog const& retailFog() const { return _retailFog; }
+  unsigned previewCondition() const { return _previewConditionId; }
+  void setWmoSkybox(unsigned uid) { _wmoSkybox = uid; }
+  void setSkyScenes(std::vector<Noggit::Formats::RetailSkyScene> const& scenes);
+  auto const& sceneConditions() const { return _sceneConditions; }
+  void setDrawSkyScenes(bool enabled) { _drawSkyScenes = enabled; }
+  QString previewDescription();
+  void setPreviewCondition(unsigned id)
+  {
+    if (_previewConditionId == id) return;
+    _previewConditionId = id;
+    force_update();
+  }
   void holdAtmosphere(int id) { if (_previewLightId != id) { _previewLightId = id; force_update(); } }
   Sky* findDominantSky(bool global_only = false);
 
@@ -379,6 +385,7 @@ public:
             /*, bool draw_particles*/
             , bool draw_skybox
             , OutdoorLightStats const& light_stats
+            , bool draw_fog = true
             );
 
   void drawLightingSpheres (glm::mat4x4 const& model_view

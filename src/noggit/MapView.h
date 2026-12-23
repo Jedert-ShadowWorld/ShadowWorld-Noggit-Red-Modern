@@ -116,10 +116,11 @@ private:
   float _2d_zoom = 1.f;
   float moving, strafing, updown, mousedir, turn, lookat;
   CursorType _cursorType;
-  glm::vec3 _cursor_pos;
+  // The first frames can render before ray casting has hit a loaded tile.
+  glm::vec3 _cursor_pos{0.f};
   QPoint _drag_start_pos;
   QPoint _right_click_pos;
-  float _cursorRotation;
+  float _cursorRotation = 0.f;
   bool look, freelook;
   bool ui_hidden = false;
 
@@ -136,6 +137,7 @@ private:
 public:
   Noggit::BoolToggleProperty _draw_vertex_color = {true};
   Noggit::BoolToggleProperty _draw_baked_shadows = { false };
+  Noggit::BoolToggleProperty _draw_dynamic_shadows = { false };
   Noggit::BoolToggleProperty _draw_climb = {false};
   Noggit::BoolToggleProperty _draw_contour = {false};
   Noggit::BoolToggleProperty _draw_mfbo = {false};
@@ -144,6 +146,8 @@ public:
   Noggit::BoolToggleProperty _draw_terrain = {true};
   Noggit::BoolToggleProperty _draw_wmo = {true};
   Noggit::BoolToggleProperty _draw_water = {true};
+  int _water_optics = 0;
+  bool _persist_preview_settings = true;
   Noggit::BoolToggleProperty _draw_wmo_doodads = {true};
   Noggit::BoolToggleProperty _draw_wmo_exterior = { true };
   Noggit::BoolToggleProperty _draw_models = {true};
@@ -199,6 +203,7 @@ private:
   bool  alloff_climb = false;
   bool  alloff_vertex_color = false;
   bool  alloff_baked_shadows = false;
+  bool  alloff_dynamic_shadows = false;
 
   bool _render_m2_aabb = false;
   bool _render_m2_collission_bbox = false;

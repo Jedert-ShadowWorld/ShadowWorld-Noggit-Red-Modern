@@ -4,6 +4,7 @@
 #define NOGGIT_MODELRENDER_HPP
 
 #include <noggit/rendering/BaseRender.hpp>
+#include <memory>
 #include <noggit/ModelHeaders.h>
 #include <noggit/tool_enums.hpp>
 #include <opengl/scoped.hpp>
@@ -20,9 +21,12 @@ namespace OpenGL::Scoped
 
 class Model;
 class ModelInstance;
+class World;
 
 namespace Noggit::Rendering
 {
+  class DynamicShadows;
+
   enum class M2Blend : uint16_t
   {
     Opaque,
@@ -32,7 +36,7 @@ namespace Noggit::Rendering
     Add,
     Mod,
     Mod2x,
-    InvSrcAlphaAdd
+    BlendAdd
   };
 
   enum class ModelPixelShader : uint16_t
@@ -80,16 +84,16 @@ namespace Noggit::Rendering
     uint32_t index_start = 0, index_count = 0, vertex_start = 0, vertex_end = 0;
     uint16_t blend_mode = 0;
     texture_unit_lookup tu_lookups[3]{};
-    uint16_t textures[3]{};
-    uint16_t uv_animations[3]{};
+    uint16_t textures[4]{};
+    uint16_t uv_animations[4]{};
     std::optional<ModelPixelShader> pixel_shader;
 
 
+    std::shared_ptr<struct TerrainDecal> terrain_decal;
     bool surface_decal = false;
     bool layered_geometry = false;
     bool prepareDraw(OpenGL::Scoped::use_program& m2_shader, Model *m, OpenGL::M2RenderState& model_render_state, int preview_decals = 0);
-    void afterDraw();
-    void bindTexture(size_t index, Model* m, OpenGL::M2RenderState& model_render_state, OpenGL::Scoped::use_program& m2_shader);
+    bool bindTexture(size_t index, Model* m, OpenGL::M2RenderState& model_render_state, OpenGL::Scoped::use_program& m2_shader);
     void initUVTypes(Model* m);
 
     bool operator< (const ModelRenderPass& m) const;
@@ -97,6 +101,7 @@ namespace Noggit::Rendering
 
   class ModelRender : public BaseRender
   {
+    friend class DynamicShadows;
     friend struct ModelRenderPass;
 
   public:
@@ -121,7 +126,9 @@ namespace Noggit::Rendering
         , bool animate
     );
 
-    void draw (glm::mat4x4 const& model_view
+    // Opaque prepares the frame pose and returns true for a deferred transparent pass.
+    enum class DrawPhase { All, Opaque, Transparent };
+    bool draw(glm::mat4x4 const& model_view
         , std::vector<glm::mat4x4> const& instances
         , OpenGL::Scoped::use_program& m2_shader
         , OpenGL::M2RenderState& model_render_state
@@ -139,6 +146,8 @@ namespace Noggit::Rendering
         , int preview_lod = 0
         , bool preview_animation = false
         , int preview_decals = 0
+        , World* decalWorld = nullptr
+        , DrawPhase phase = DrawPhase::All
     );
 
     void drawParticles(glm::mat4x4 const& model_view
@@ -172,7 +181,7 @@ namespace Noggit::Rendering
       std::vector<ModelRenderPass> passes;
     };
     void loadPreviewSkin(int choice);
-    void classifyPreviewDecals(std::vector<ModelRenderPass>& passes);
+    void classifyPreviewDecals(std::vector<ModelRenderPass>& passes, bool primary = false);
     inline static int _preview_skin_load_budget = 0;
     std::array<std::uint32_t, 2> _preview_skin_ids{};
     std::vector<uint16_t> _primary_geoset_ids;
@@ -211,6 +220,8 @@ namespace Noggit::Rendering
     std::array<glm::vec3, 8> _vertex_box_points;
     std::vector<ModelRenderPass> _render_passes;
 
+    std::shared_ptr<struct SharedMesh> _shared_mesh;
+    glm::vec3 _cull_min{1.f}, _cull_max{-1.f};
     bool _uploaded = false;
     bool _vao_setup = false;
     bool _single_vao_setup = false;

@@ -162,7 +162,8 @@ ViewToolbar::ViewToolbar(MapView *mapView, ViewToolbar *tb)
     add_tool_icon(mapView, &mapView->_draw_contour, tr("Contours"), FontNoggit::VISIBILITY_CONTOURS, tb);
     add_tool_icon(mapView, &mapView->_draw_climb, tr("Climb"), FontNoggit::VISIBILITY_CLIMB, tb, tb->_climb_secondary_tool);
     add_tool_icon(mapView, &mapView->_draw_vertex_color, tr("Vertex Color"), FontNoggit::VISIBILITY_VERTEX_PAINTER, tb);
-    add_tool_icon(mapView, &mapView->_draw_baked_shadows, tr("Baked Shadows"), FontNoggit::VISIBILITY_BAKED_SHADOWS, tb); // TODO : better icon
+    add_tool_icon(mapView, &mapView->_draw_baked_shadows, tr("Baked Shadows (MCSH, Shift+F4)"), FontNoggit::VISIBILITY_BAKED_SHADOWS, tb);
+    add_tool_icon(mapView, &mapView->_draw_dynamic_shadows, tr("Dynamic Shadows"), FontAwesome::sun, tb);
 
     addSeparator();
 

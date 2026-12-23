@@ -7,6 +7,7 @@
 #include <array>
 #include <string>
 #include <external/tsl/robin_map.h>
+#include <noggit/GroundEffectBrush.hpp>
 #include <noggit/area_trigger.hpp>
 #include <noggit/texture_set.hpp>
 #include <noggit/liquid_layer.hpp>
@@ -15,6 +16,7 @@
 
 #include <functional>
 #include <memory>
+#include <unordered_map>
 #include <unordered_set>
 
 class MapView;
@@ -42,6 +44,7 @@ namespace Noggit
         eCHUNK_DOODADS_EXCLUSION  = 0x2000, // ground effects exclusion mapping
         eCHUNKS_LAYERINFO         = 0x4000, // ground effect id and texture flags
         eAREA_TRIGGER_TRANSFORMED = 0x8000,
+        eCHUNK_GROUND_EFFECT      = 0x10000, // cell source and exclusion stencil
     };
 
     enum ActionModalityControllers
@@ -75,6 +78,7 @@ namespace Noggit
       std::unique_ptr<tmp_edit_alpha_values> tmp_edit_values;
       layer_info layers_info[MAX_TEXTURE_LAYERS];
       TextureHeightMappingState height_mapping;
+      TextureSet::DoodadMapping doodad_mapping;
       bool material_only = false;
     };
 
@@ -145,6 +149,7 @@ namespace Noggit
         void registerChunkShadowChange(MapChunk* chunk);
         void registerChunkLayerInfoChange(MapChunk* chunk);
         void registerChunkDetailDoodadExclusionChange(MapChunk* chunk);
+        void registerChunkGroundEffectChange(MapChunk* chunk);
         void registerAllChunkChanges(MapChunk* chunk);
         void registerAreaTriggerTransformed(area_trigger* trigger);
 
@@ -176,6 +181,11 @@ namespace Noggit
         std::vector<std::pair<MapChunk*, std::array<layer_info, MAX_TEXTURE_LAYERS>>> _chunk_layerinfos_post;
         std::vector<std::pair<MapChunk*, std::array<std::uint8_t, 8>>> _chunk_detaildoodad_exclusion_pre;
         std::vector<std::pair<MapChunk*, std::array<std::uint8_t, 8>>> _chunk_detaildoodad_exclusion_post;
+        struct GroundEffectChange
+        {
+          GroundEffectBrush::State before, after;
+        };
+        std::unordered_map<MapChunk*, GroundEffectChange> _ground_effect_changes;
         std::vector<std::pair<MapChunk*, mcnk_flags>> _chunk_flags_pre;
         std::vector<std::pair<MapChunk*, mcnk_flags>> _chunk_flags_post;
         std::vector<std::pair<MapChunk*, std::vector<liquid_layer>>> _chunk_liquid_pre;

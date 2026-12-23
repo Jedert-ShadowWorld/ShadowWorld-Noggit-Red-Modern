@@ -1,6 +1,8 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include "map_horizon.h"
+#include <noggit/rendering/HorizonCoverage.hpp>
+#include <noggit/rendering/TileRender.hpp>
 
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/Log.h>
@@ -182,6 +184,8 @@ map_horizon::map_horizon(const std::string& basename, World * const world)
         {
           namespace Tables = Noggit::Formats::RetailWorldTables;
           Tables::Bytes bytes(wdl_file.getBuffer(), wdl_file.getBuffer() + wdl_file.getSize());
+          try { _skyScenes = Noggit::Formats::readSkyScenes(bytes); }
+          catch (std::exception const& error) { LogError << "[WDL sky] " << error.what() << std::endl; }
           for (auto const& [index, offsets] : Tables::wdlOffsets(bytes))
           {
             auto tile = std::make_unique<map_horizon_tile>();
@@ -243,8 +247,11 @@ map_horizon::map_horizon(const std::string& basename, World * const world)
       case 'MLMD':
       case 'MLMX':
       case 'MSSN':
+      case 'MSSC':
       case 'MSSO':
       case 'MSSF':
+      case 'MSLI':
+      case 'MSLD':
       {
         // Leave object LOD and sky-scene chunks to their own render paths.
         if (wdl_file.getPos() > wdl_file.getSize() || size > wdl_file.getSize() - wdl_file.getPos())
@@ -737,7 +744,7 @@ bool map_horizon::wmoHasLowRes(WMOInstance* instance)
   {
     if (lowres_wmo.uniqueID == instance->uid)
     {
-      auto low_res_model = mWMOFilenames[lowres_wmo.nameID];
+      if (lowres_wmo.nameID >= mWMOFilenames.size() || lowres_wmo.nameID >= wmos.size()) continue;
 
       // TODO check positions
       // need to convert coords?
@@ -802,6 +809,10 @@ map_horizon::minimap::minimap(const map_horizon& horizon)
 map_horizon::render::render(const map_horizon& horizon)
 {
   std::vector<glm::vec3> vertices;
+  std::vector<std::uint16_t> indices;
+  std::int16_t const solid[16]{};
+  Rendering::HorizonCoverage::appendIndices(indices, solid);
+  GLsizei const solid_count = static_cast<GLsizei>(indices.size());
 
   for (size_t y (0); y < 64; ++y)
   {
@@ -810,8 +821,18 @@ map_horizon::render::render(const map_horizon& horizon)
       if (!horizon._tiles[y][x])
         continue;
 
-      _batches[y][x] = map_horizon_batch (static_cast<std::uint32_t>(vertices.size()), 17 * 17 + 16 * 16);
-
+      auto& batch = _batches[y][x];
+      auto const& holes = horizon._tiles[y][x]->holes;
+      batch.vertex_start = static_cast<GLint>(vertices.size());
+      batch.index_count = solid_count;
+      if (std::any_of(holes, holes + 16, [](std::int16_t row) { return row != 0; }))
+      {
+        auto const start = indices.size();
+        Rendering::HorizonCoverage::appendIndices(indices, holes);
+        batch.index_count = static_cast<GLsizei>(indices.size() - start);
+        if (!batch.index_count) continue;
+        batch.index_offset = start * sizeof(std::uint16_t);
+      }
       for (size_t j (0); j < 17; ++j)
       {
         for (size_t i (0); i < 17; ++i)
@@ -833,94 +854,62 @@ map_horizon::render::render(const map_horizon& horizon)
                                 );
         }
       }
+      auto const heights = std::minmax_element(vertices.begin() + batch.vertex_start, vertices.end(),
+        [](glm::vec3 const& a, glm::vec3 const& b) { return a.y < b.y; });
+      batch.min_bound = glm::vec3(x * TILESIZE, heights.first->y, y * TILESIZE);
+      batch.max_bound = glm::vec3((x + 1) * TILESIZE, heights.second->y, (y + 1) * TILESIZE);
     }
   }
 
-  gl.bufferData<GL_ARRAY_BUFFER, glm::vec3> (_vertex_buffer, vertices, GL_STATIC_DRAW);
+  _vaos.upload();
+  OpenGL::Scoped::vao_binder const vao(_vao);
+  gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_vertex_buffer, vertices, GL_STATIC_DRAW);
+  gl.bufferData<GL_ELEMENT_ARRAY_BUFFER, std::uint16_t>(_index_buffer, indices, GL_STATIC_DRAW);
 }
-
-static inline uint32_t outer_index(const map_horizon_batch &batch, int y, int x)
-{
-  return batch.vertex_start + y * 17 + x;
-};
-
-static inline uint32_t inner_index(const map_horizon_batch &batch, int y, int x)
-{
-  return batch.vertex_start + 17 * 17 + y * 16 + x;
-};
 
 void map_horizon::render::draw( glm::mat4x4 const& model_view
                               , glm::mat4x4 const& projection
                               , MapIndex *index
                               , const glm::vec3& color
                               , const float& cull_distance
-                              , const math::frustum& frustum
-                              , const glm::vec3& camera 
-                              , display_mode display
+                              , bool retail
+                              , const glm::vec3& camera
                               )
 {
-  std::vector<uint32_t> indices;
-
-  const TileIndex current_index(camera);
-  const int lrr = 2;
-
-  for (size_t y (current_index.z - lrr); y <= current_index.z + lrr; ++y)
+  using Rendering::HorizonCoverage;
+  float const reach = retail ? HorizonCoverage::terrainReach(cull_distance, TILESIZE) : 2.f * TILESIZE;
+  auto const backdrop = retail ? HorizonCoverage::projection(projection, reach) : projection;
+  math::frustum const frustum(backdrop * model_view);
+  float const farPlane = cull_distance - static_cast<float>(TILE_RADIUS);
+  auto const rows = HorizonCoverage::axis(camera.z, reach, TILESIZE);
+  auto const cols = HorizonCoverage::axis(camera.x, reach, TILESIZE);
+  _counts.clear();
+  _offsets.clear();
+  _bases.clear();
+  for (int y = rows.first; y < rows.last; ++y)
   {
-    for (size_t x (current_index.x - lrr); x < current_index.x + lrr; ++x)
+    for (int x = cols.first; x < cols.last; ++x)
     {
-      // x and y are unsigned so negative signed int value are positive and > 63
-      if (x > 63 || y > 63)
+      auto const& batch = _batches[y][x];
+      if (!batch.index_count || !frustum.intersects(batch.max_bound, batch.min_bound)) continue;
+      TileIndex const tile(x,y);
+      if (retail && index->tileLoaded(tile))
       {
-        continue;
-      }
-
-      map_horizon_batch const& batch = _batches[y][x];
-
-      if (batch.vertex_count == 0)
-        continue;
-
-      for (int j (0); j < 16; ++j)
-      {
-        for (int i (0); i < 16; ++i)
+        auto* adt = index->getTile(tile);
+        if (!adt->loading_failed() && adt->renderer()->isUploaded() && adt->renderer()->texturesReady())
         {
-          // do not draw over visible chunks
-
-          /* TODO: when this optimization is turned off, we end up with inconsistent rendering between chunks and horizon batches.
-           * Potentially it is caused by inconsistent coordinate space in visibility checking or chunk update system.
-          if (index->tileLoaded({y, x}) && index->getTile({y, x})->getChunk(j, i)->is_visible(cull_distance, frustum, camera, display))
-          {
-            //continue;
-          }
-          */
-
-          indices.push_back (inner_index (batch, j, i));
-          indices.push_back (outer_index (batch, j, i));
-          indices.push_back (outer_index (batch, j + 1, i));
-
-          indices.push_back (inner_index (batch, j, i));
-          indices.push_back (outer_index (batch, j + 1, i));
-          indices.push_back (outer_index (batch, j + 1, i + 1));
-
-          indices.push_back (inner_index (batch, j, i));
-          indices.push_back (outer_index (batch, j + 1, i + 1));
-          indices.push_back (outer_index (batch, j, i + 1));
-
-          indices.push_back (inner_index (batch, j, i));
-          indices.push_back (outer_index (batch, j, i + 1));
-          indices.push_back (outer_index (batch, j, i));
+          auto const& bounds = adt->getExtents();
+          if (HorizonCoverage::coveredByAdt(camera, bounds[0], bounds[1], farPlane)) continue;
         }
       }
+      _counts.push_back(batch.index_count);
+      _offsets.push_back(reinterpret_cast<GLvoid const*>(batch.index_offset));
+      _bases.push_back(batch.vertex_start);
     }
   }
-
-  if (_map_horizon_program)
+  if (_counts.empty()) return;
+  if (!_map_horizon_program)
   {
-    gl.bufferSubData<GL_ELEMENT_ARRAY_BUFFER, std::uint32_t>(_index_buffer, 0, indices);
-  }
-  else
-  {
-    gl.bufferData<GL_ELEMENT_ARRAY_BUFFER, std::uint32_t>(_index_buffer, indices, GL_DYNAMIC_DRAW);
-
     _map_horizon_program.reset
       ( new OpenGL::program
           { { GL_VERTEX_SHADER,   OpenGL::shader::src_from_qrc("horizon_vs") }
@@ -928,24 +917,26 @@ void map_horizon::render::draw( glm::mat4x4 const& model_view
           }
       );
   
-    _vaos.upload();
   }
    
 
+  OpenGL::Scoped::bool_setter<GL_CULL_FACE, GL_FALSE> const both_sides;
   OpenGL::Scoped::use_program shader {*_map_horizon_program.get()};
 
   OpenGL::Scoped::vao_binder const _ (_vao);
 
   shader.uniform ("model_view", model_view);
-  shader.uniform ("projection", projection);
-  shader.uniform ("color", glm::vec3(color.x, color.y, color.z));
+  shader.uniform ("projection", backdrop);
+  shader.uniform ("color", color);
+  shader.uniform ("retail", retail);
+  shader.bind_uniform_block("lighting", 1);
 
   shader.attrib ("position", _vertex_buffer, 3, GL_FLOAT, GL_FALSE, 0, 0);
 
   OpenGL::Scoped::buffer_binder<GL_ELEMENT_ARRAY_BUFFER> indices_binder (_index_buffer);
 
-  
-  gl.drawElements (GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
+  gl._4_1_core_func->glMultiDrawElementsBaseVertex(GL_TRIANGLES, _counts.data(), GL_UNSIGNED_SHORT,
+    _offsets.data(), static_cast<GLsizei>(_counts.size()), _bases.data());
 }
 
 }

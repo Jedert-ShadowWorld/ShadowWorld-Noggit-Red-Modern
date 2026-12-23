@@ -1,5 +1,16 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
+#include <noggit/rendering/MaterialBatch.hpp>
+#include <noggit/rendering/GpuVisibility.hpp>
+#include <noggit/rendering/HiZ.hpp>
+#include <noggit/rendering/HorizonCoverage.hpp>
+#include <noggit/rendering/RetailClutter.hpp>
+#include <noggit/rendering/LiquidDepth.hpp>
+#include <noggit/rendering/WmoLodFrame.hpp>
+#include <noggit/wmo_liquid.hpp>
+#include <noggit/rendering/TerrainSamplers.hpp>
+#include <noggit/rendering/IndirectFrame.hpp>
+#include <noggit/rendering/SharedGeometry.hpp>
 #include "WorldRender.hpp"
 #include <noggit/rendering/MapPreviewQuality.hpp>
 #include <noggit/rendering/MapLightSelection.hpp>
@@ -36,6 +47,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QListWidget>
 #include <QOpenGLFramebufferObjectFormat>
 #include <QOpenGLFunctions>
@@ -56,6 +68,8 @@ using namespace Noggit::Rendering;
 
 namespace
 {
+  std::string lightShader(std::string source);
+
   bool isMapTexture(MinimapRenderSettings const& settings)
   {
     return settings.export_mode == LOD_MAPTEXTURES || settings.export_mode == LOD_MAPTEXTURES_N;
@@ -145,6 +159,27 @@ WorldRender::WorldRender(World* world)
 , directional_lightning(world->_settings->value("directional_lightning", true).toBool())
 , local_lightning(world->_settings->value("local_lightning", true).toBool())
 {
+  auto const* project = Project::CurrentProject::get();
+  if (project && project->projectVersion == Project::ProjectVersion::RETAIL)
+  {
+    RetailClutter clutter;
+    if (!project->ClientPath.empty())
+    {
+      QDir client(QString::fromStdString(project->ClientPath));
+      if (client.dirName() == "_retail_" || client.cd("_retail_"))
+      {
+        QFile settings(client.filePath("WTF/Config.wtf"));
+        if (settings.open(QIODevice::ReadOnly | QIODevice::Text))
+          while (!settings.atEnd())
+          {
+            auto line = settings.readLine();
+            clutter.readSetting({line.constData(), static_cast<std::size_t>(line.size())});
+          }
+      }
+    }
+    _detail_doodad_density = clutter.density;
+    _detail_doodad_distance = static_cast<float>(clutter.distance);
+  }
 }
 
 WorldRender::~WorldRender() = default;
@@ -179,18 +214,22 @@ std::optional<std::uint32_t> WorldRender::pickMapLight(glm::vec2 mouse, glm::vec
   // Qt mouse coordinates start at the upper left; gl_FragCoord starts at the lower left.
   auto const tile = MapLightGrid::mouseCell(mouse, viewport, 1.f / inverseSize);
   int const cell = tile.y * MapLightGrid::Columns + tile.x;
-  auto const range = _lighting_ubo_data.MapLightRanges[cell];
-  auto const lights = std::span(_map_light_preview).subspan(range.x, range.y);
-  return MapLightSelection::pickAt(lights, _map_light_handles, viewProjection, mouse, viewport, terrainHit, terrainNormal);
+  std::vector<Formats::RetailMapLights::PointLight> lights;
+  lights.reserve(_light_grid.cells[cell].size());
+  for (int i : _light_grid.cells[cell])
+    if (!_light_grid.sources[i].fromWmo) lights.push_back(_map_light_preview[i]);
+  return MapLightSelection::pickAt(lights, _map_light_handles, viewProjection, mouse, viewport, terrainHit, terrainNormal, showAllMapLightRadii, _selected_map_light);
 }
 
 void WorldRender::updateMapLightPreview(glm::vec3 const& camera_pos, glm::mat4 const& mvp,
-                                       math::frustum const& frustum, bool enabled)
+                                       math::frustum const& frustum, bool enabled, WorldRenderParams const& settings)
 {
   static_assert(MapLightGrid::Slots == OpenGL::MapLightSlots);
   std::ranges::fill(_lighting_ubo_data.MapLightRanges, glm::ivec4(0));
-  auto const* file = enabled ? mapLights() : nullptr;
-  if (!file || !file->lights || file->lights->empty()) return;
+  _light_grid.clear();
+  _map_light_preview.clear();
+  if (!enabled) return;
+  auto const* file = mapLights();
 
   GLint viewport[4];
   glGetIntegerv(GL_VIEWPORT, viewport);
@@ -198,49 +237,136 @@ void WorldRender::updateMapLightPreview(glm::vec3 const& camera_pos, glm::mat4 c
   _lighting_ubo_data.MapLightViewport = {float(viewport[0]), float(viewport[1]), 1.f / viewport[2], 1.f / viewport[3]};
 
   MapLightGrid::Projection const projection(mvp);
-  std::array<MapLightGrid::Bucket, MapLightGrid::Cells> buckets;
-  auto const& points = *file->lights;
-  for (std::size_t index = 0; index < points.size(); ++index)
+
+  using Point = Formats::RetailMapLights::PointLight;
+  auto submit = [&](Point const& light, std::size_t index, float radius, bool selected, bool fromWmo, bool shaped)
   {
-    auto const& light = points[index];
-    bool const selected = _map_light_editor_active && _selected_map_light == light.id;
-    if (_map_light_editor_active && previewSelectedMapLightOnly && _selected_map_light && !selected)
-      continue;
-    float const radius = light.attenuationEnd;
     int const peak = std::max({light.color[0], light.color[1], light.color[2]});
-    if (!(radius > 0.f && light.intensity > 0.f && light.attenuationStart >= 0.f && light.attenuationStart <= radius)
+    if (!(radius > 0.f && light.intensity > 0.f && light.attenuationStart >= 0.f && light.attenuationStart <= light.attenuationEnd)
         || !std::isfinite(radius) || !std::isfinite(light.intensity) || !peak)
-      continue;
+      return false;
     auto const delta = camera_pos - light.position;
     float const distanceSquared = glm::dot(delta, delta);
     float const limit = _view_distance + radius;
     if (!std::isfinite(distanceSquared) || distanceSquared > limit * limit || !frustum.intersectsSphere(light.position, radius))
-      continue;
+      return false;
     auto const bounds = projection.bounds(light.position, radius);
-    if (!bounds) continue;
+    if (!bounds) return false;
     // Estimate apparent lit area times brightness when a cell is oversubscribed.
     float const score = selected ? std::numeric_limits<float>::infinity()
         : light.intensity * peak * std::min(1.f, radius * radius / std::max(distanceSquared, 0.0001f));
-    for (int y = bounds->first.y; y <= bounds->last.y; ++y)
-      for (int x = bounds->first.x; x <= bounds->last.x; ++x)
-        buckets[y * MapLightGrid::Columns + x].offer({index, light.id, score});
+    _light_grid.sources.push_back({index, light.id, score, *bounds, fromWmo, shaped});
+    return true;
+  };
+
+  std::span<Point const> points;
+  if (file && file->lights) points = *file->lights;
+  for (std::size_t index = 0; index < points.size(); ++index)
+  {
+    auto const& light = points[index];
+    bool const selected = _map_light_editor_active && _selected_map_light == light.id;
+    float const radius = light.attenuationEnd;
+    // Register the marker once, independently of illumination, capacity
+    // and isolated preview. Zero-intensity points remain editable.
+    if (_map_light_editor_active)
+    {
+      float const extent = std::isfinite(radius) ? std::max(0.f, radius) : 0.f;
+      auto const delta = camera_pos - light.position;
+      auto const limit = _view_distance + extent;
+      if (glm::dot(delta, delta) <= limit * limit && frustum.intersectsSphere(light.position, extent))
+        _map_light_handles.push_back(light);
+      if (previewSelectedMapLightOnly && _selected_map_light && !selected) continue;
+    }
+    submit(light, index, radius, selected, false, false);
   }
-  auto const kept = MapLightGrid::counts(buckets);
-  int slot = 0;
+
+  std::vector<Format::WmoLight> wmoLights;
+  bool const includeWmo = settings.draw_wmo || (!settings.secondary_view && _world->mapIndex.hasAGlobalWMO());
+  if (includeWmo && !(_map_light_editor_active && previewSelectedMapLightOnly && _selected_map_light))
+  {
+    _world->_model_instance_storage.for_each_wmo_instance([&](WMOInstance& instance)
+    {
+      if (settings.object_filter && !settings.object_filter->visible(instance.uid)) return;
+      auto& model = instance.wmo;
+      if (!model->finishedLoading() || model->loading_failed() || model->retail_lights.empty() ||
+          (!settings.draw_hidden_models && model->is_hidden())) return;
+      auto const& source = instance.retail_source();
+      auto const selected = instance.doodadset();
+      auto const sets = source && (instance.mFlags & 0x80)
+          ? std::span<std::uint16_t const>(source->primary.sets)
+          : std::span<std::uint16_t const>(&selected, 1);
+      auto const transform = instance.transformMatrix();
+      float const scale = glm::length(glm::vec3(transform[0]));
+      if (!(scale > 0.f && std::isfinite(scale))) return;
+      for (auto const& light : model->retail_lights)
+      {
+        if (!light.active(sets)) continue;
+        auto placed = light.placed(transform, scale);
+        if (submit(placed.point, wmoLights.size(), placed.radius(), false, true, placed.shaped()))
+          wmoLights.push_back(placed);
+      }
+    });
+  }
+
+  _light_grid.build(!_storage_lights);
+  _light_upload.clear();
+  if (_light_grid.sources.empty()) return;
+  std::size_t const base = _storage_lights ? MapLightGrid::Cells * MapLightGrid::Slices : 0;
+  _light_upload.resize(base + 2 * _light_grid.sources.size());
+  int tail = MapLightGrid::Slots;
+  for (std::size_t i = 0; i < _light_grid.sources.size(); ++i)
+  {
+    auto const& source = _light_grid.sources[i];
+    auto const& light = source.fromWmo ? wmoLights[source.index].point : points[source.index];
+    _map_light_preview.push_back(light);
+    auto const color = glm::vec3(light.color[0], light.color[1], light.color[2]) * (light.intensity / 255.f);
+    float inner = light.attenuationStart;
+    if (source.shaped)
+    {
+      // A negative inner radius encodes the address of a cone/gradient.
+      // Share this data between cells, growing down from the UBO end.
+      auto const shape = wmoLights[source.index].shape();
+      if (_storage_lights)
+      {
+        inner = -1.f - float(_light_upload.size());
+        _light_upload.insert(_light_upload.end(), shape.begin(), shape.end());
+      }
+      else
+      {
+        tail -= 2;
+        inner = -1.f - float(tail);
+        _lighting_ubo_data.MapLightPosition_Outer[tail] = shape[0];
+        _lighting_ubo_data.MapLightColor_Inner[tail] = shape[1];
+        _lighting_ubo_data.MapLightPosition_Outer[tail + 1] = shape[2];
+      }
+    }
+    // Mark MNLD in the radius sign, keeping the MPL3 illumination path separate.
+    _light_upload[base + 2*i] = glm::vec4(light.position, source.fromWmo ? -light.attenuationEnd : light.attenuationEnd);
+    _light_upload[base + 2*i + 1] = glm::vec4(color, inner);
+  }
+
+  // Keep the 4.1 UBO layout. The SSBO adds a depth directory before
+  // the source array and packs four references into each trailing vec4.
+  int offset = 0;
   for (int cell = 0; cell < MapLightGrid::Cells; ++cell)
   {
-    auto& bucket = buckets[cell];
-    if (kept[cell] < bucket.count)
-      std::partial_sort(bucket.points.begin(), bucket.points.begin() + kept[cell], bucket.points.begin() + bucket.count, MapLightGrid::Bucket::stronger);
-    _lighting_ubo_data.MapLightRanges[cell] = {slot, kept[cell], 0, 0};
-    for (int i = 0; i < kept[cell]; ++i, ++slot)
+    auto const& list = _light_grid.cells[cell];
+    _lighting_ubo_data.MapLightRanges[cell] = {offset, int(list.size()), 0, 0};
+    if (_storage_lights) continue;
+    for (int i : list)
     {
-      auto const& light = points[bucket.points[i].index];
-      _map_light_preview[slot] = light;
-      auto const color = glm::vec3(light.color[0], light.color[1], light.color[2]) * (light.intensity / 255.f);
-      _lighting_ubo_data.MapLightPosition_Outer[slot] = {light.position, light.attenuationEnd};
-      _lighting_ubo_data.MapLightColor_Inner[slot] = {color, light.attenuationStart};
+      _lighting_ubo_data.MapLightPosition_Outer[offset] = _light_upload[2*i];
+      _lighting_ubo_data.MapLightColor_Inner[offset] = _light_upload[2*i+1];
+      ++offset;
     }
+  }
+  if (_storage_lights)
+  {
+    _light_grid.appendClusters(_light_upload);
+    auto const bytes = _light_upload.size() * sizeof(glm::vec4);
+    gl.bindBuffer(GL_SHADER_STORAGE_BUFFER, _light_storage);
+    gl.bufferData(GL_SHADER_STORAGE_BUFFER, bytes, _light_upload.data(), GL_STREAM_DRAW);
+    gl.bindBufferRange(GL_SHADER_STORAGE_BUFFER, 7, _light_storage, 0, bytes);
   }
 }
 
@@ -255,6 +381,8 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     , std::span<MapTile* const> terrain_tiles
 )
 {
+  IndirectFrame indirectFrame;
+  GeometryPass geometryPass;
   _map_light_handles.clear();
 
   ZoneScoped;
@@ -264,6 +392,22 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
   glm::mat4x4 const mvp(projection * model_view);
   math::frustum const frustum (mvp);
+  bool const mainView = !render_settings.secondary_view && !render_settings.minimap_render
+                     && render_settings.display_mode == display_mode::in_3D;
+  bool const gpuCull = mainView && GpuVisibility::enabled();
+  static bool const requestDepth = qgetenv("NOGGIT_GL_CULL") == "hiz";
+  // MaterialBatch must flush its last commands before restoring SSBO bindings.
+  struct VisibilityScope
+  {
+    bool active;
+    ~VisibilityScope() { if (active) GpuVisibility::end(); }
+  };
+  auto startVisibility = [&](int kind)
+  {
+    if (!gpuCull || !MaterialBatch::enabled(kind)) return false;
+    GLuint const pyramid = requestDepth ? HiZ::build() : 0;
+    return GpuVisibility::begin(mvp, pyramid);
+  };
 
   if (render_settings.camera_moved)
     updateMVPUniformBlock(model_view, projection);
@@ -276,7 +420,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     // always render local lights in sky/lightning editing mode.
     bool render_local_lightning = render_settings.editing_mode == editing_mode::light ? true : local_lightning;
     _skies->update_sky_colors(camera_pos, daytime, !(render_local_lightning && previewLocalDb2Lights));
-    updateMapLightPreview(camera_pos, mvp, frustum, render_local_lightning && previewMapLights);
+    updateMapLightPreview(camera_pos, mvp, frustum, render_local_lightning && previewMapLights, render_settings);
     updateLightingUniformBlock(render_settings.draw_fog, camera_pos);
   }
   else
@@ -422,12 +566,18 @@ void WorldRender::draw (glm::mat4x4 const& model_view
               return a.second->camDist() < b.second->camDist();
             });
 
+  // Retail density fog has no legacy hard visibility limit. Keep geometry
+  // available for the entire view, including the first frame after toggling fog.
+  _cull_distance = render_settings.draw_fog && _skies->retailFog().range.w == 0.f
+      ? _skies->fog_distance_end() : _view_distance;
+
   // only draw the sky in 3D
   if(!render_settings.minimap_render && render_settings.display_mode == display_mode::in_3D && render_settings.draw_sky)
   {
     ZoneScopedN("World::draw() : Draw skies");
     OpenGL::Scoped::use_program m2_shader {*_m2_program.get()};
 
+    if (mainView) _skies->setWmoSkybox(0);
     bool hadSky = false;
 
     if (render_settings.draw_skybox && (render_settings.draw_wmo || (!render_settings.secondary_view && _world->mapIndex.hasAGlobalWMO())))
@@ -455,6 +605,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
                       , wmo.getExtents()[1]
                       , wmo.getGroupExtents()
                   );
+                  if (hadSky && mainView) _skies->setWmoSkybox(wmo.uid);
                 }
 
               }
@@ -474,23 +625,53 @@ void WorldRender::draw (glm::mat4x4 const& model_view
           , _world->time
           , render_settings.draw_skybox
           , _outdoor_light_stats
+          , render_settings.draw_fog
       );
     }
   }
 
-  _cull_distance= render_settings.draw_fog ? _skies->fog_distance_end() : _view_distance;
 
   // Draw verylowres heightmap
-  if (!_world->mapIndex.hasAGlobalWMO() && render_settings.draw_fog && render_settings.draw_terrain)
+  bool const retailHorizon = retail_client && !render_settings.minimap_render &&
+      render_settings.display_mode == display_mode::in_3D;
+  bool const drawHorizon = !_world->mapIndex.hasAGlobalWMO() &&
+      (retailHorizon || render_settings.draw_fog) && render_settings.draw_terrain;
+  bool const drawDistantObjects = retailHorizon && mainView && !_world->mapIndex.hasAGlobalWMO()
+      && (render_settings.draw_models || render_settings.draw_wmo);
+  if (retailHorizon && (drawHorizon || drawDistantObjects))
+  {
+    gl.enable(GL_DEPTH_TEST);
+    gl.depthMask(GL_TRUE);
+    gl.depthFunc(GL_LEQUAL);
+  }
+  if (drawHorizon)
   {
     ZoneScopedN("World::draw() : Draw horizon");
     _horizon_render->draw (model_view, projection, 
       &_world->mapIndex, _skies->color_set[SKY_FOG_COLOR],
       _cull_distance,
-      frustum,
-      camera_pos,
-      render_settings.display_mode);
+      retailHorizon,
+      camera_pos);
   }
+  if (drawDistantObjects)
+  {
+    auto const farProjection = HorizonCoverage::projection(projection, HorizonCoverage::terrainReach(_cull_distance, TILESIZE));
+    updateMVPUniformBlock(model_view, farProjection);
+    _farObjects.draw(*_world, _world->_context, render_settings, model_view, farProjection,
+        camera_pos, _cull_distance, *_m2_instanced_program, *_wmo_program, _skies->hasSkies(),
+        compute_wmo_sidn_pulse(_world->time), frustum);
+    updateMVPUniformBlock(model_view, projection);
+  }
+  // The distant pass shares a longer projection. Keep its color only.
+  if (retailHorizon && (drawHorizon || drawDistantObjects))
+  {
+    gl.depthMask(GL_TRUE);
+    gl.clear(GL_DEPTH_BUFFER_BIT);
+  }
+
+  auto const& sunDir = _lighting_ubo_data.LightDir_FogRate;
+  auto shadowScope = _dynamicShadows.render(*_world, render_settings, camera_pos,
+      glm::vec3(sunDir.z, -sunDir.y, sunDir.x));
 
   gl.enable(GL_DEPTH_TEST);
   gl.depthFunc(GL_LEQUAL); // less z-fighting artifacts this way, I think
@@ -509,9 +690,15 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
     {
       OpenGL::Scoped::use_program mcnk_shader{ *_mcnk_program.get() };
+      _dynamicShadows.bind(mcnk_shader);
 
-      mcnk_shader.uniform("enable_mists_heightmapping", modern_features);
+      // Retail TEX0 explicitly supplies MHID/MTXP. The optional Mists
+      // setting only controls height mapping on older clients.
+      mcnk_shader.uniform("enable_mists_heightmapping", retail_client || modern_features);
       mcnk_shader.uniform("retail_terrain", retail_client);
+      mcnk_shader.uniform("terrain_lod_bias", retail_client && !render_settings.minimap_render ? -0.5f : 0.f);
+      static int const terrainDebug = std::clamp(qEnvironmentVariableIntValue("NOGGIT_TERRAIN_DEBUG"), 0, 24);
+      if (terrainDebug) mcnk_shader.uniform("terrain_debug", retail_client && !render_settings.minimap_render ? terrainDebug : 0);
       mcnk_shader.uniform("camera", glm::vec3(camera_pos.x, camera_pos.y, camera_pos.z));
       mcnk_shader.uniform("animtime", static_cast<int>(_world->animtime));
 
@@ -533,6 +720,10 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, _mapchunk_index);
 
       int num_chunks_uploaded_alphamap = 0;
+      static bool const multiBind = qEnvironmentVariableIntValue("NOGGIT_GL_MULTIBIND") == 1
+                                 && qEnvironmentVariableIntValue("NOGGIT_GL_LEGACY") != 1
+                                 && QSurfaceFormat::defaultFormat().version() >= qMakePair(4, 6);
+      TerrainBindings bindings{multiBind ? OpenGL::modernFunctions(gl.getCurrentContext()) : nullptr};
 
       for (auto const& pair : _world->_loaded_tiles_buffer)
       {
@@ -568,9 +759,11 @@ void WorldRender::draw (glm::mat4x4 const& model_view
             , render_settings.editing_mode == editing_mode::minimap
               && minimap_render_settings->selected_tiles.at(64 * tile->index.x + tile->index.z)
             , skip_updates
+            , &bindings
         );
 
         num_chunks_uploaded_alphamap += tile->renderer()->numUploadedChunkAlphamaps();
+        if (!tile->renderer()->texturesReady()) continue;
 
         // if (tile->renderer()->alphamapUploadedLastFrame())
         //   num_tiles_uploaded_alphamap++;
@@ -626,8 +819,10 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   // visible placements with emitters: their per-instance sims are ticked and
   // drawn (one concatenated batch per emitter) after the m2 pass
   std::unordered_map<Model*, std::vector<ModelInstance*>> model_with_particles;
-  bool const retailPreview = Noggit::Application::NoggitApplication::instance()->clientData()->version()
-      == BlizzardArchive::ClientVersion::RETAIL && !render_settings.minimap_render;
+  bool const retailPreview = retail_client && !render_settings.minimap_render;
+  GLint samples = 0;
+  if (retailPreview) gl.getIntegerv(GL_SAMPLES, &samples);
+  bool const alphaCoverage = samples > 1;
   auto const quality = MapPreviewQuality::resolve(retailPreview, render_settings.minimap_render,
       retailPreview ? _world->_settings->value("retail/model_preview_quality", 3).toInt() : 3,
       _cull_distance, _detail_doodad_distance,
@@ -647,8 +842,17 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   bool const collect_fx = !render_settings.minimap_render && quality.particles
       && (retailPreview ? animationMode != 2 : render_settings.draw_model_animations);
 
-  tsl::robin_map<Model*, std::vector<glm::mat4x4>> models_to_draw;
+  using ModelMatrices = std::vector<glm::mat4x4>;
+  tsl::robin_map<Model*, ModelMatrices> models_to_draw;
+  struct LitDoodads
+  {
+    wmo_doodad_instance const* source;
+    ModelMatrices matrices;
+  };
+  std::vector<LitDoodads> litDoodads;
   std::vector<WMOInstance*> wmos_to_draw;
+  std::vector<WmoLiquidDraw> wmo_liquids;
+  WmoTransparency transparentWmo;
   std::unordered_map<Model*, std::size_t> model_boxes_to_draw;
 
   // placements whose asset (or its skin) failed to load: marked with a red
@@ -678,46 +882,42 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   // previously collected no doodads at all
   auto collect_wmo_doodads = [&] (WMOInstance* wmo_instance)
   {
-    std::map<uint32_t, std::vector<wmo_doodad_instance>>* doodads = wmo_instance->get_doodads(render_settings.draw_hidden_models);
-
-    if (!doodads)
-      return;
-
-    for (auto& pair : *doodads)
+    wmo_instance->visit_doodads(render_settings.draw_hidden_models, render_settings.draw_wmo_exterior,
+        [&](wmo_doodad_instance& doodad, std::uint16_t)
     {
-      for (auto& doodad : pair.second)
+      if (doodad.frame == frame) return;
+      doodad.frame = frame;
+      if (doodad.model->loading_failed())
       {
-        if (doodad.frame == frame)
-          continue;
-        doodad.frame = frame;
-
-        if (doodad.model->loading_failed())
-        {
-          mark_failed_placement(doodad.world_pos);
-          continue;
-        }
-
-        if (doodad.model->skin_load_failed())
-        {
-          mark_failed_placement(doodad.world_pos);
-        }
-
-        if (!doodad.isInRenderDist(
-                quality.doodadDistance,
-                camera_pos, render_settings.display_mode))
-          continue;
-        // TODO can check if in indoor group & exterior not hidden for further optimization. possibly check portals relations
-
-        auto& instances = models_to_draw[doodad.model.get()];
-
-        instances.emplace_back(doodad.transformMatrix());
-
-        if (collect_fx && doodad.model->finishedLoading() && doodad.model->has_emitters())
-        {
-          model_with_particles[doodad.model.get()].push_back(&doodad);
-        }
+        mark_failed_placement(doodad.world_pos);
+        return;
       }
-    }
+      if (doodad.model->skin_load_failed())
+        mark_failed_placement(doodad.world_pos);
+
+      if (!doodad.isInRenderDist(quality.doodadDistance, camera_pos, render_settings.display_mode))
+        return;
+
+      // Interior MODD records have per-placement illumination. Only identical
+      // lighting may be instanced together. Box overlays need the original
+      // single transform buffer containing every placement of a model.
+      if (retailPreview && doodad.has_light_override() && !render_settings.draw_models_with_box
+          && !doodad.model->is_hidden() && !doodad.model->use_fake_geometry())
+      {
+        auto matches = [&](wmo_doodad_instance const& other)
+        {
+          return other.model.get() == doodad.model.get() && other.light_color == doodad.light_color
+              && other.light_direct == doodad.light_direct && other.light_direction == doodad.light_direction;
+        };
+        if (litDoodads.empty() || !matches(*litDoodads.back().source))
+          litDoodads.push_back({&doodad, {}});
+        litDoodads.back().matrices.emplace_back(doodad.transformMatrix());
+      }
+      else
+        models_to_draw[doodad.model.get()].emplace_back(doodad.transformMatrix());
+      if (collect_fx && doodad.model->finishedLoading() && doodad.model->has_emitters())
+        model_with_particles[doodad.model.get()].push_back(&doodad);
+    });
   };
 
   for (auto const& pair : _world->_loaded_tiles_buffer)
@@ -817,7 +1017,10 @@ void WorldRender::draw (glm::mat4x4 const& model_view
           if (!render && m2_instance->isInRenderDist(
                 quality.modelDistance,
                 camera_pos, render_settings.display_mode)
-            && (tile->renderer()->objectsFrustumCullTest() > 1 || m2_instance->isInFrustum(frustum)))
+            && (tile->renderer()->objectsFrustumCullTest() > 1
+                || (gpuCull && quality.skinLod == 0 && !m2_instance->model->animated_mesh()
+                    && MaterialBatch::enabled(GeometryPass::M2))
+                || m2_instance->isInFrustum(frustum)))
           {
             render = true;
           }
@@ -934,16 +1137,22 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       _detail_doodads_program.reset
           ( new OpenGL::program
                 { { GL_VERTEX_SHADER,   OpenGL::shader::src_from_qrc("detail_doodad_vs") }
-                    , { GL_FRAGMENT_SHADER, OpenGL::shader::src_from_qrc("detail_doodad_fs") }
+                    , { GL_FRAGMENT_SHADER, lightShader(OpenGL::shader::src_from_qrc("detail_doodad_fs", {"NOGGIT_DYNAMIC_SHADOWS"})) }
                 }
           );
       OpenGL::Scoped::use_program shader {*_detail_doodads_program.get()};
       shader.bind_uniform_block("matrices", 0);
       shader.bind_uniform_block("lighting", 1);
+      shader.bind_uniform_block("overlay_params", 2);
       shader.uniform("tex", 0);
     }
 
     OpenGL::Scoped::use_program shader {*_detail_doodads_program.get()};
+    _dynamicShadows.bind(shader);
+    std::optional<OpenGL::Scoped::bool_setter<GL_SAMPLE_ALPHA_TO_COVERAGE, GL_TRUE>> coverage;
+    if (alphaCoverage) coverage.emplace();
+    shader.uniform("retail_materials", int(retailPreview));
+    shader.uniform("alpha_to_coverage", int(alphaCoverage));
     shader.uniform("fade_dist", quality.detailDistance);
 
     // the client draws these without backface culling, depth-writing, alpha-keyed
@@ -986,7 +1195,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
             Noggit::DetailDoodads::generate(chunk, _detail_doodad_density, _world->_context, *cache);
           }
 
-          _detail_doodads.drawChunk(shader, chunk, cache, frame);
+          _detail_doodads.drawChunk(shader, chunk, cache, frame, frustum);
         }
       }
     }
@@ -1001,6 +1210,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     ZoneScopedN("World::draw() : Draw WMOs");
     {
       OpenGL::Scoped::use_program wmo_program{*_wmo_program.get()};
+      _dynamicShadows.bind(wmo_program);
 
       wmo_program.uniform("preview_texture_lod_bias", quality.textureLodBias);
       wmo_program.uniform("camera", glm::vec3(camera_pos.x, camera_pos.y, camera_pos.z));
@@ -1026,47 +1236,25 @@ void WorldRender::draw (glm::mat4x4 const& model_view
             }
           }
       }
-      // draw wdl models in horizon/fog
-      if (render_settings.draw_fog)
+      // On Retail fog is a colour operation, not a second culling radius.
+      // WDL proxies share UIDs with streamed models. Prefer the actual placement.
+      if ((retailHorizon || render_settings.draw_fog) && !_world->horizon.lWMOInstances.empty())
       {
-        // initialize the models here
-        // if (_world->horizon.wmos.size() < _world->horizon.lWMOInstances.size())
-        // {
-        //   for (int i = 0; i < _world->horizon.lWMOInstances.size(); ++i)
-        //   {
-        //     auto instance = _world->horizon.lWMOInstances[i];
-        //     auto& filepath = _world->horizon.mWMOFilenames[instance.nameID];
-        //     _world->horizon.wmos.push_back(scoped_wmo_reference(filepath, _world->_context));
-        //   }
-        // }
-
-        for (int i = 0; i < _world->horizon.lWMOInstances.size(); ++i)
+        std::unordered_set<uint32_t> submitted;
+        if (retailHorizon)
+          for (auto* object : wmos_to_draw)
+            if (object->wmo->finishedLoading() && !object->wmo->loading_failed())
+              submitted.insert(object->uid);
+        for (auto const& instance : _world->horizon.lWMOInstances)
         {
-          auto& instance = _world->horizon.lWMOInstances[i];
-
+          if (instance.nameID >= _world->horizon.wmos.size()) continue;
           if (render_settings.object_filter && !render_settings.object_filter->visible(instance.uniqueID)) continue;
-
-          auto model = _world->horizon.wmos[instance.nameID];
-
-          if (!model->finishedLoading() || model->loading_failed())
-          {
-            continue;
-          }
-
-          auto pos = glm::vec3(instance.pos[0], instance.pos[1], instance.pos[2]);
-
-          float dist = glm::distance(camera_pos, pos);
-
-          if (render_settings.draw_fog)
-          {
-            // Fog : only render if between cull distance and render distance ?
-            if (dist < _cull_distance || dist > _view_distance)
-            {
-              continue;
-            }
-          }
-          // else if (dist > _view_distance)
-          //   continue;
+          auto const pos = glm::vec3(instance.pos[0], instance.pos[1], instance.pos[2]);
+          if (!HorizonCoverage::useProxy(glm::distance(camera_pos, pos), _view_distance,
+              _cull_distance, retailHorizon, submitted.contains(instance.uniqueID))) continue;
+          auto& model = _world->horizon.wmos[instance.nameID];
+          if (!model->finishedLoading() || model->loading_failed() || model->is_hidden()) continue;
+          if (retailHorizon) submitted.insert(instance.uniqueID);
 
           // calc transform everytime for now
           glm::mat4x4 matrix = glm::mat4x4(1.0f);
@@ -1103,17 +1291,17 @@ void WorldRender::draw (glm::mat4x4 const& model_view
             , false
           );
 
-          // auto instance = _world->_model_instance_storage.get_wmo_instance(_world->horizon.lWMOInstances[i].uniqueID);
-          // if (instance.has_value())
-          // {
-          //   wmos_to_draw.push_back(instance.value());
-          // }
         }
       }
 
       // TODO setting
       bool constexpr draw_wdl_models = false;
 
+      WmoLodFrame lodFrame(mainView && !disable_cull);
+      if (mainView && retail_client) lodFrame.transparency = &transparentWmo;
+      if (retail_client && render_settings.draw_water) lodFrame.liquids = &wmo_liquids;
+      VisibilityScope visibility{!disable_cull && startVisibility(GeometryPass::WMO)};
+      MaterialBatch wmoBatch(wmo_program, GeometryPass::WMO);
       for (auto& instance: wmos_to_draw)
       {
         bool is_hidden = instance->wmo->is_hidden();
@@ -1164,6 +1352,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
 
         /*if (draw_hidden_models || !is_hidden)*/ // now checking when adding instances
         {
+          lodFrame.instance(instance->uid);
           instance->draw(wmo_program
               , model_view
               , projection
@@ -1271,8 +1460,11 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       if (render_settings.draw_models || draw_doodads_wmo || (render_settings.minimap_render && minimap_render_settings->use_filters))
       {
         OpenGL::Scoped::use_program m2_shader {*_m2_instanced_program.get()};
+        _dynamicShadows.bind(m2_shader);
+        m2_shader.uniform("alpha_to_coverage", int(alphaCoverage));
 
         OpenGL::M2RenderState model_render_state;
+        model_render_state.alpha_to_coverage = alphaCoverage;
         model_render_state.tex_arrays = {0, 0};
         model_render_state.tex_indices = {0, 0};
         model_render_state.tex_unit_lookups = {0, 0};
@@ -1288,6 +1480,62 @@ void WorldRender::draw (glm::mat4x4 const& model_view
         m2_shader.uniform("tex_unit_lookup_2", 0);
         m2_shader.uniform("pixel_shader", 0);
 
+        // Sort before the shared upload so both geometry paths agree.
+        glm::vec3 const viewZ(model_view[0][2], model_view[1][2], model_view[2][2]);
+        auto farther = [&](glm::mat4 const& a, glm::mat4 const& b)
+        {
+          return glm::dot(viewZ, glm::vec3(a[3])) < glm::dot(viewZ, glm::vec3(b[3]));
+        };
+        if (retailPreview)
+        {
+          for (auto it = models_to_draw.begin(); it != models_to_draw.end(); ++it)
+          {
+            auto* model = it.key();
+            auto& matrices = it.value();
+            if (matrices.size() < 2 || !model->finishedLoading()) continue;
+            auto const& passes = model->renderer()->renderPasses();
+            if (std::any_of(passes.begin(), passes.end(), [](auto const& pass)
+                { return pass.blend_mode > 1; }))
+              std::stable_sort(matrices.begin(), matrices.end(), farther);
+          }
+          for (auto& entry : model_with_particles)
+          {
+            auto& effects = entry.second;
+            if (effects.size() < 2) continue;
+            std::stable_sort(effects.begin(), effects.end(), [&](auto* a, auto* b)
+            {
+              return farther(a->transformMatrix(), b->transformMatrix());
+            });
+          }
+        }
+        geometryPass.uploadInstances(models_to_draw);
+        VisibilityScope visibility{startVisibility(GeometryPass::M2)};
+        MaterialBatch m2Batch(m2_shader, GeometryPass::M2, &model_render_state);
+        using Phase = ModelRender::DrawPhase;
+        struct ModelGroup
+        {
+          Model* model;
+          ModelMatrices const* matrices;
+          wmo_doodad_instance const* light = nullptr;
+        };
+        std::vector<ModelGroup> transparent;
+        auto drawModel = [&](ModelGroup group, Phase phase)
+        {
+          if (auto* light = group.light)
+          {
+            m2_shader.uniform("doodad_ambient", glm::vec4(light->light_color, 1.f));
+            m2_shader.uniform("doodad_direct", light->light_direct);
+            m2_shader.uniform("doodad_direction", light->light_direction);
+          }
+          bool const deferred = group.model->renderer()->draw(model_view, *group.matrices, m2_shader, model_render_state,
+              frustum, _cull_distance, camera_pos, modelAnimationTime, render_settings.draw_models_with_box,
+              model_boxes_to_draw, render_settings.display_mode, false,
+              retailPreview || render_settings.draw_model_animations,
+              render_settings.editing_mode == editing_mode::object, true, quality.skinLod, retailPreview,
+              decalMode, retailPreview && render_settings.draw_terrain ? _world : nullptr, phase);
+          if (group.light) m2_shader.uniform("doodad_ambient", glm::vec4(0.f));
+          if (deferred) transparent.push_back(group);
+        };
         for (auto const& pair : models_to_draw)
         {
           if (retailPreview && pair.second.empty())
@@ -1319,31 +1567,8 @@ void WorldRender::draw (glm::mat4x4 const& model_view
               continue;
           }
 
-          bool draw_animated_boxes = true;
-
-          /*if (draw_hidden_models || !pair.first->is_hidden())*/ // now done when building models_to_draw
-          {
-            pair.first->renderer()->draw( model_view
-                , pair.second
-                , m2_shader
-                , model_render_state
-                , frustum
-                , _cull_distance
-                , camera_pos
-                , modelAnimationTime
-                , render_settings.draw_models_with_box
-                , model_boxes_to_draw
-                , render_settings.display_mode
-                , false
-                , retailPreview || render_settings.draw_model_animations
-                , render_settings.editing_mode == editing_mode::object
-                , draw_animated_boxes
-                , quality.skinLod
-                , retailPreview
-                , decalMode
-            );
-            _world->_n_rendered_objects += pair.second.size();
-          }
+          drawModel({pair.first, &pair.second}, retailPreview ? Phase::Opaque : Phase::All);
+          _world->_n_rendered_objects += pair.second.size();
 
           // Draw animated bounding boxes for small animated models that move
           if (/*render_settings.editing_mode == editing_mode::object*/
@@ -1351,6 +1576,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
             /*&& render_settings.draw_model_animations*/
             && pair.first->animated_mesh()  && pair.first->mesh_bounds_ratio < 0.5f)
           {
+            m2Batch.flush();
             auto animated_bb = pair.first->getAnimatedBoundingBox();
             for (auto const& instance_matrix : pair.second)
             {
@@ -1365,6 +1591,25 @@ void WorldRender::draw (glm::mat4x4 const& model_view
           }
 
         }
+
+        // Establish depth for every opaque and alpha-key submesh before
+        // compositing the translucent groups. Keep each SKIN's layer order.
+        m2Batch.flush();
+        // Local-light batches intentionally use the ordinary instance VAO.
+        // Their matrices are absent from the shared geometry upload above.
+        for (auto& group : litDoodads)
+        {
+          if (group.matrices.size() > 1)
+            std::stable_sort(group.matrices.begin(), group.matrices.end(), farther);
+          drawModel({group.source->model.get(), &group.matrices, group.source}, Phase::Opaque);
+          _world->_n_rendered_objects += group.matrices.size();
+        }
+        std::stable_sort(transparent.begin(), transparent.end(), [&](auto const& a, auto const& b)
+        {
+          return farther(a.matrices->front(), b.matrices->front());
+        });
+        for (auto const& group : transparent)
+          drawModel(group, Phase::Transparent);
 
         /*
         if (draw_doodads_wmo)
@@ -1507,6 +1752,28 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     }
   }
 
+  if (transparentWmo.hasTerrain())
+  {
+    OpenGL::Scoped::use_program shader{*_wmo_program.get()};
+    _dynamicShadows.bind(shader);
+    transparentWmo.drawTerrain(shader);
+  }
+  LiquidDepth::View shoreline;
+  if (retailPreview && render_settings.draw_water &&
+      (!wmo_liquids.empty() || std::any_of(_world->_loaded_tiles_buffer.begin(), buf_end, [&](auto const& item) {
+        auto* tile = item.second;
+        return tile && (tile->Water.needsUpdate() || (tile->Water.hasData() &&
+          (render_settings.secondary_view || !tile->renderer()->isOccluded() || tile->renderer()->isOverridingOcclusionCulling())));
+      })))
+    shoreline = LiquidDepth::capture(render_settings.water_optics != 0);
+
+  if (!transparentWmo.empty())
+  {
+    OpenGL::Scoped::use_program shader{*_wmo_program.get()};
+    _dynamicShadows.bind(shader);
+    transparentWmo.draw(shader);
+  }
+
   // set anim time only once per frame
   {
     OpenGL::Scoped::use_program water_shader {*_liquid_program.get()};
@@ -1641,6 +1908,37 @@ void WorldRender::draw (glm::mat4x4 const& model_view
     gl.bindVertexArray(_liquid_chunk_vao);
 
     water_shader.uniform ("use_transform", 0);
+    water_shader.uniform("has_opaque_depth", shoreline.texture != 0);
+    water_shader.uniform("water_optics", shoreline.color && shoreline.texture ? render_settings.water_optics : 0);
+    water_shader.uniform("opaque_depth_origin", glm::vec2(shoreline.x, shoreline.y));
+    GLint oldScene = 0, oldDepth = 0, oldActive = GL_TEXTURE0;
+    gl.getIntegerv(GL_ACTIVE_TEXTURE, &oldActive);
+    if (shoreline.color)
+    {
+      gl.activeTexture(GL_TEXTURE8);
+      gl.getIntegerv(GL_TEXTURE_BINDING_2D, &oldScene);
+      gl.bindTexture(GL_TEXTURE_2D, shoreline.color);
+    }
+    if (shoreline.texture)
+    {
+      gl.activeTexture(GL_TEXTURE1);
+      gl.getIntegerv(GL_TEXTURE_BINDING_2D, &oldDepth);
+      gl.bindTexture(GL_TEXTURE_2D, shoreline.texture);
+    }
+    gl.activeTexture(GL_TEXTURE0);
+    auto const restoreScene = qScopeGuard([&] {
+      if (shoreline.texture)
+      {
+        gl.activeTexture(GL_TEXTURE1);
+        gl.bindTexture(GL_TEXTURE_2D, oldDepth);
+      }
+      if (shoreline.color)
+      {
+        gl.activeTexture(GL_TEXTURE8);
+        gl.bindTexture(GL_TEXTURE_2D, oldScene);
+      }
+      gl.activeTexture(oldActive);
+    });
 
     for (auto& pair : _world->_loaded_tiles_buffer)
     {
@@ -1664,10 +1962,22 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       );
     }
 
+    if (!wmo_liquids.empty())
+    {
+      water_shader.uniform("use_transform", 1);
+      for (auto const& draw : wmo_liquids)
+        draw.surface->draw(draw.transform, water_shader, _liquid_texture_manager);
+      water_shader.uniform("use_transform", 0);
+    }
+
     gl.bindVertexArray(0);
   }
 
   gl.enable(GL_BLEND);
+
+  if (retailPreview && mainView && collect_fx)
+    _particulates.draw(*_world, _world->_context, model_view, mvp, camera_pos,
+        _skies->previewCondition(), modelAnimationTime);
 
   // draw last because of the transparency
   if (render_settings.draw_mfbo)
@@ -1725,17 +2035,17 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       GLint viewport[4];
       glGetIntegerv(GL_VIEWPORT, viewport);
       float const verticalScale = glm::length(glm::vec3(mvp[0][1], mvp[1][1], mvp[2][1]));
+      auto const hovered = mapLightCursor
+          ? MapLightSelection::handleAt(_map_light_handles, mvp, *mapLightCursor, mapLightViewport)
+          : std::nullopt;
       auto drawVolume = [&](Formats::RetailMapLights::PointLight const& light)
       {
         bool const selected = _selected_map_light == light.id;
-        if ((render_settings.draw_only_inside_light_sphere && !selected)
-            || std::ranges::find(_map_light_handles, light.id, &Formats::RetailMapLights::PointLight::id)
-                 != _map_light_handles.end())
-          return;
-        _map_light_handles.push_back(light);
+        bool const focused = selected || hovered == light.id;
         glm::vec4 const tint{glm::vec3(light.color[0], light.color[1], light.color[2]) / 255.f, 1.f};
         float const alpha = render_settings.alpha_light_sphere;
-        if (light.attenuationEnd > 0.f && std::isfinite(light.attenuationEnd))
+        if (MapLightSelection::showRadius(light.id, showAllMapLightRadii, _selected_map_light, hovered)
+            && light.attenuationEnd > 0.f && std::isfinite(light.attenuationEnd))
         {
           if (!render_settings.draw_wireframe_light_sphere)
             _sphere_render.draw(mvp, light.position, tint, light.attenuationEnd, 32, 18,
@@ -1743,7 +2053,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
           glm::vec4 const outline = selected ? selectionColor
               : glm::vec4(glm::mix(glm::vec3(tint), glm::vec3(1.f), .25f), std::min(1.f, alpha * 2.f));
           _sphere_render.drawRings(mvp, light.position, outline, light.attenuationEnd);
-          if (selected && light.attenuationStart > 0.f && light.attenuationStart < light.attenuationEnd)
+          if (focused && light.attenuationStart > 0.f && light.attenuationStart < light.attenuationEnd)
             _sphere_render.drawRings(mvp, light.position, selectionColor, light.attenuationStart);
         }
         auto const clip = mvp * glm::vec4(light.position, 1.f);
@@ -1754,17 +2064,7 @@ void WorldRender::draw (glm::mat4x4 const& model_view
                               32, 18, std::max(.6f, alpha), false, false);
         }
       };
-      for (auto const& range : _lighting_ubo_data.MapLightRanges)
-        for (int i = 0; i < range.y; ++i)
-          drawVolume(_map_light_preview[range.x + i]);
-      // A light can still be edited while its intensity or radius is zero.
-      if (_selected_map_light && _map_lights && _map_lights->lights)
-      {
-        auto const& lights = *_map_lights->lights;
-        auto const selected = std::ranges::find(lights, *_selected_map_light,
-          &Formats::RetailMapLights::PointLight::id);
-        if (selected != lights.end()) drawVolume(*selected);
-      }
+      for (auto const& light : _map_light_handles) drawVolume(light);
       return;
     }
 
@@ -1925,6 +2225,45 @@ void WorldRender::draw (glm::mat4x4 const& model_view
   }
 }
 
+namespace
+{
+  bool storageLights()
+  {
+    auto* ctx = QOpenGLContext::currentContext();
+    if (!ctx || ctx->format().version() < qMakePair(4, 3)) return false;
+    GLint blocks = 0;
+    glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
+    return blocks >= 2; // The material table also uses a fragment block.
+  }
+
+  std::string lightShader(std::string source)
+  {
+    if (storageLights())
+    {
+      auto const pos = source.find("#version");
+      auto const end = source.find('\n', pos);
+      if (source.compare(pos, 12, "#version 460") != 0)
+        source.replace(pos, end - pos, "#version 430 core");
+      source.insert(source.find('\n', pos) + 1, "#define STORAGE_LIGHTS\n");
+    }
+    return source;
+  }
+
+  std::string meshShader(int kind, char const* name, std::vector<std::string> defines = {}, bool fragment = false)
+  {
+    bool const shared = !fragment && GeometryPass::enabled(kind);
+    bool const batch = MaterialBatch::enabled(kind);
+    if (shared) defines.emplace_back("SHARED_GEOMETRY");
+    auto source = OpenGL::shader::src_from_qrc(name, defines);
+    if (shared || batch)
+    {
+      auto const pos = source.find("#version");
+      source.replace(pos, source.find('\n', pos) - pos, std::string("#version 460 core") + (batch ? materialShaderPrefix : ""));
+    }
+    return fragment ? lightShader(std::move(source)) : source;
+  }
+}
+
 void WorldRender::upload()
 {
   ZoneScoped;
@@ -1940,10 +2279,14 @@ void WorldRender::upload()
     _horizon_render = std::make_unique<Noggit::map_horizon::render>(_world->horizon);
   }
 
+  if (_skies) initialPreviewCondition = _skies->previewCondition();
   _skies = std::make_unique<Skies>(_world->mapIndex._map_id, _world->_context);
+  if (!_world->horizon.skyScenes().empty()) _skies->setSkyScenes(_world->horizon.skyScenes());
+  _skies->setPreviewCondition(initialPreviewCondition);
 
   _outdoor_lighting = std::make_unique<OutdoorLighting>();
 
+  _storage_lights = storageLights();
   _m2_program.reset
     ( new OpenGL::program
           { { GL_VERTEX_SHADER,   OpenGL::shader::src_from_qrc("m2_vs") }
@@ -1953,8 +2296,8 @@ void WorldRender::upload()
 
   _m2_instanced_program.reset
       ( new OpenGL::program
-            { { GL_VERTEX_SHADER,   OpenGL::shader::src_from_qrc("m2_vs", {"instanced"}) }
-                , { GL_FRAGMENT_SHADER, OpenGL::shader::src_from_qrc("m2_fs", {"instanced"}) }
+            { { GL_VERTEX_SHADER,   meshShader(GeometryPass::M2, "m2_vs", {"instanced"}) }
+                , { GL_FRAGMENT_SHADER, meshShader(GeometryPass::M2, "m2_fs", {"instanced", "NOGGIT_DYNAMIC_SHADOWS"}, true) }
             }
       );
 
@@ -1979,10 +2322,19 @@ void WorldRender::upload()
             }
       );
 
+  GLint fragmentUnits = 0;
+  gl.getIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &fragmentUnits);
+  // GL 4.1 guarantees only 16 fragment samplers. Use the vertex stage for
+  // the extra comparison sampler on devices with that limit.
+  std::vector<std::string> terrainDefines;
+  if (qEnvironmentVariableIntValue("NOGGIT_TERRAIN_DEBUG") > 0) terrainDefines.emplace_back("NOGGIT_TERRAIN_DEBUG");
+  if (fragmentUnits <= 16) terrainDefines.emplace_back("NOGGIT_VERTEX_SHADOWS");
+  auto const terrainVertex = OpenGL::shader::src_from_qrc("terrain_vs", terrainDefines);
+  if (fragmentUnits > 16) terrainDefines.emplace_back("NOGGIT_DYNAMIC_SHADOWS");
   _mcnk_program.reset
       ( new OpenGL::program
-            { { GL_VERTEX_SHADER,   OpenGL::shader::src_from_qrc("terrain_vs") }
-                , { GL_FRAGMENT_SHADER, OpenGL::shader::src_from_qrc("terrain_fs") }
+            { { GL_VERTEX_SHADER,   terrainVertex }
+                , { GL_FRAGMENT_SHADER, lightShader(OpenGL::shader::src_from_qrc("terrain_fs", terrainDefines)) }
             }
       );
 
@@ -1995,8 +2347,8 @@ void WorldRender::upload()
 
   _wmo_program.reset
       ( new OpenGL::program
-            { { GL_VERTEX_SHADER,   OpenGL::shader::src_from_qrc("wmo_vs") }
-                , { GL_FRAGMENT_SHADER, OpenGL::shader::src_from_qrc("wmo_fs") }
+            { { GL_VERTEX_SHADER,   meshShader(GeometryPass::WMO, "wmo_vs") }
+                , { GL_FRAGMENT_SHADER, meshShader(GeometryPass::WMO, "wmo_fs", {"NOGGIT_DYNAMIC_SHADOWS"}, true) }
             }
       );
 
@@ -2026,6 +2378,8 @@ void WorldRender::upload()
     m2_shader.uniform("bone_matrices", 0);
     m2_shader.uniform("tex1", 1);
     m2_shader.uniform("tex2", 2);
+    m2_shader.uniform("tex3", 3);
+    m2_shader.uniform("tex4", 4);
 
     m2_shader.bind_uniform_block("matrices", 0);
     gl.bindBuffer(GL_UNIFORM_BUFFER, _mvp_ubo);
@@ -2088,15 +2442,19 @@ void WorldRender::upload()
     m2_shader_instanced.uniform("bone_matrices", 0);
     m2_shader_instanced.uniform("tex1", 1);
     m2_shader_instanced.uniform("tex2", 2);
+    m2_shader_instanced.uniform("tex3", 3);
+    m2_shader_instanced.uniform("tex4", 4);
   }
 
   {
     OpenGL::Scoped::use_program particles_shader {*_m2_particles_program.get()};
+    particles_shader.bind_uniform_block("lighting", 1);
     particles_shader.uniform("tex", 0);
   }
 
   {
     OpenGL::Scoped::use_program ribbon_shader {*_m2_ribbons_program.get()};
+    ribbon_shader.bind_uniform_block("lighting", 1);
     ribbon_shader.uniform("tex", 0);
   }
 
@@ -2106,12 +2464,15 @@ void WorldRender::upload()
     setupLiquidChunkBuffers();
     setupLiquidChunkVAO(liquid_render);
 
-    static std::vector<int> samplers {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    static std::vector<int> samplers {2, 3, 4, 5, 6, 7};
 
     liquid_render.bind_uniform_block("matrices", 0);
     liquid_render.bind_uniform_block("lighting", 1);
     liquid_render.bind_uniform_block("liquid_layers_params", 4);
     liquid_render.uniform("vertex_data", 0);
+    liquid_render.uniform("opaque_depth", 1);
+    liquid_render.uniform("scene_color", 8);
+    liquid_render.uniform("has_opaque_depth", false);
     liquid_render.uniform("texture_samplers", samplers);
 
   }
@@ -2134,9 +2495,21 @@ void WorldRender::upload()
 
 }
 
+void WorldRender::unloadPreviewEffects()
+{
+  LiquidDepth::unload();
+  _dynamicShadows.unload();
+}
+
 void WorldRender::unload()
 {
   ZoneScoped;
+  GpuVisibility::unload();
+  HiZ::unload();
+  unloadPreviewEffects();
+  _farObjects.unload();
+  _particulates.unload();
+  MaterialStream::unload();
   _mcnk_program.reset();
   _mfbo_program.reset();
   _m2_program.reset();
@@ -2198,6 +2571,23 @@ void WorldRender::updateLightingUniformBlock(bool draw_fog, glm::vec3 const& cam
 
   _lighting_ubo_data.DiffuseColor_FogStart = {diffuse.x,diffuse.y,diffuse.z, _skies->fog_distance_start()};
   _lighting_ubo_data.AmbientColor_FogEnd = {ambient.x,ambient.y,ambient.z, _skies->fog_distance_end()};
+  auto const& fog = _skies->retailFog();
+  _lighting_ubo_data.FogDensity_Height = fog.density;
+  _lighting_ubo_data.FogRange_Weight = fog.range;
+  _lighting_ubo_data.FogFar_CameraY = {fog.farColor, camera_pos.y};
+  _lighting_ubo_data.FogGround = {fog.groundColor, camera_pos.x};
+  _lighting_ubo_data.FogGroundFar = {fog.farGroundColor, camera_pos.z};
+  _lighting_ubo_data.FogHeightCurve = fog.heightCurve;
+  _lighting_ubo_data.FogMainCurve = fog.mainCurve;
+  _lighting_ubo_data.FogDensityCurve = fog.densityCurve;
+  _lighting_ubo_data.FogSun = fog.sun;
+  _lighting_ubo_data.FogParams = fog.params;
+  // FogScaler is relative to the far plane, excluding the ADT culling margin.
+  float const farPlane = std::clamp(_view_distance - static_cast<float>(TILE_RADIUS), 0.f, 3000.f);
+  _lighting_ubo_data.FogParams.w *= farPlane;
+  // Convert the terrain lighting basis (-z,y,-x) to a world ray towards the sun.
+  auto const& sun = _outdoor_light_stats.dayDir;
+  _lighting_ubo_data.FogSunDir_Weight = {sun.z, -sun.y, sun.x, fog.curveWeight};
   _lighting_ubo_data.FogColor_FogOn = {fog_color.x,fog_color.y,fog_color.z, static_cast<float>(draw_fog)};
 
   if (directional_lightning)
@@ -2572,6 +2962,12 @@ void WorldRender::drawMinimap ( MapTile *tile
   renderParams.draw_wmo_exterior = true;
 
   std::array<MapTile*, 2> const export_tiles{tile, north_tile};
+  // All export passes, including texture retries, share a temporary set of flags.
+  auto const savedTerrain = _terrain_params_ubo_data;
+  auto const restoreTerrain = qScopeGuard([&] {
+    _terrain_params_ubo_data = savedTerrain;
+    markTerrainParamsUniformBlockDirty();
+  });
   auto const terrain_tiles = terrainOnly ? std::span<MapTile* const>(export_tiles)
                                        : std::span<MapTile* const>{};
   draw(model_view, projection, glm::vec3(), glm::vec4(),
