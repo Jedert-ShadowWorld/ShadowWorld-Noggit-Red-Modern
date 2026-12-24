@@ -4,6 +4,36 @@ ShadowWorld Noggit Red Modern is a multi-client World of Warcraft map editor. On
 
 [Download the Windows build and complete source](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/releases/latest)
 
+## Screenshots and videos
+
+The gallery includes earlier editor versions and shows terrain, object placement and the development of the lighting tools.
+
+![Terrain and settlement in Noggit](docs/images/showcase/terrain-and-settlement.png)
+
+![Noggit terrain texture layer authoring](docs/images/shadowworld-noggit-red-modern-editor-16layer.png)
+
+*The editor can preserve up to 16 layers per chunk. Retail displays slots 1–8.*
+
+<details>
+<summary>Five more lighting screenshots</summary>
+
+| Lighting volume | Wireframe preview |
+| --- | --- |
+| ![Lighting volume](docs/images/showcase/lighting-volume.png) | ![Lighting wireframe](docs/images/showcase/lighting-wireframe.png) |
+| **Light parameters** | **Settlement lighting preview** |
+| ![Light parameters](docs/images/showcase/light-parameters.png) | ![Settlement lighting preview](docs/images/showcase/settlement-light-preview.png) |
+| **Active map lights** | |
+| ![Active map lights](docs/images/showcase/active-map-lights.png) | |
+
+</details>
+
+### Recorded demos
+
+- [2026-12-23 at 18:10:17](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/releases/download/v1.4.8-update1/noggit-demo-2026-12-23-18-10-17.mp4)
+- [2026-11-12 at 14:01:21](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/releases/download/v1.4.8-update1/noggit-demo-2026-11-12-14-01-21.mp4)
+- [2026-11-27 at 19:33:41](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/releases/download/v1.4.8-update1/noggit-demo-2026-11-27-19-33-41.mp4)
+- [2026-12-23 at 18:51:02](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/releases/download/v1.4.8-update1/noggit-demo-2026-12-23-18-51-02.mp4)
+
 ## Supported clients
 
 | Client | Storage | Editing and saving |
