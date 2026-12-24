@@ -27,7 +27,7 @@ namespace Noggit
         ZoneMusicPickerWindow::ZoneMusicPickerWindow(QPushButton* button, QWidget* parent)
             : QWidget(parent)
         {
-            setWindowTitle("Zone Music Picker");
+            setWindowTitle(QObject::tr("Zone Music Picker"));
             setWindowFlags(Qt::Dialog);
 
             auto layout = new QHBoxLayout(this);
@@ -60,31 +60,31 @@ namespace Noggit
                 _picker_listview->addItem(item);
             }
 
-            auto select_entry_btn = new QPushButton("Select Entry", this);
+            auto select_entry_btn = new QPushButton(QObject::tr("Select Entry"), this);
             select_entry_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::check));
-            auto select_entry_none_btn = new QPushButton("Select -NONE-", this);
+            auto select_entry_none_btn = new QPushButton(QObject::tr("Select -NONE-"), this);
             select_entry_none_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::check));
-            auto duplicate_entry_btn = new QPushButton("Duplicate selected Entry (create new)", this);
+            auto duplicate_entry_btn = new QPushButton(QObject::tr("Duplicate selected Entry (create new)"), this);
             duplicate_entry_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::plus));
             list_layout->addWidget(duplicate_entry_btn);
             list_layout->addWidget(select_entry_btn);
             list_layout->addWidget(select_entry_none_btn);
 
             // Editor frame
-            QGroupBox* editor_group = new QGroupBox("Edit Selected Entry", this);
+            QGroupBox* editor_group = new QGroupBox(QObject::tr("Edit Selected Entry"), this);
             Editor_layout->addWidget(editor_group);
 
             auto editor_form_layout = new QFormLayout(editor_group);
 
             _entry_id_lbl = new QLabel(this);
-            editor_form_layout->addRow("Id:", _entry_id_lbl);
+            editor_form_layout->addRow(QObject::tr("Id:"), _entry_id_lbl);
             _entry_id_lbl->setEnabled(false);
 
             _name_ledit = new QLineEdit(this);
-            editor_form_layout->addRow("Music Set Name:", _name_ledit);
+            editor_form_layout->addRow(QObject::tr("Music Set Name:"), _name_ledit);
 
 
-            _day_music_button = new QPushButton("-NONE-", this);
+            _day_music_button = new QPushButton(QObject::tr("-NONE-"), this);
             _day_music_button->setProperty("id", 0);
             connect(_day_music_button, &QPushButton::clicked, [=]() {
                 auto window = new SoundEntryPickerWindow(_day_music_button, SoundEntryTypes::ZONE_MUSIC_FILES, true, this);
@@ -94,12 +94,12 @@ namespace Noggit
             auto day_music_layout = new QHBoxLayout(this);
             auto play_day_music_button = new QToolButton(this);
             play_day_music_button->setIcon(Noggit::Ui::FontAwesomeIcon(FontAwesome::play));
-            day_music_layout->addWidget(new QLabel("Day Music:"));
+            day_music_layout->addWidget(new QLabel(QObject::tr("Day Music:")));
             day_music_layout->addWidget(_day_music_button);
             day_music_layout->addWidget(play_day_music_button);
             editor_form_layout->addRow(day_music_layout);
 
-            _night_music_button = new QPushButton("-NONE-", this);
+            _night_music_button = new QPushButton(QObject::tr("-NONE-"), this);
             _night_music_button->setProperty("id", 0);
             connect(_night_music_button, &QPushButton::clicked, [=]() {
                 auto window = new SoundEntryPickerWindow(_night_music_button, SoundEntryTypes::ZONE_MUSIC_FILES, true, this);
@@ -109,41 +109,41 @@ namespace Noggit
             auto night_music_layout = new QHBoxLayout(this);
             auto play_night_music_button = new QToolButton(this);
             play_night_music_button->setIcon(Noggit::Ui::FontAwesomeIcon(FontAwesome::play));
-            night_music_layout->addWidget(new QLabel("Night Music:"));
+            night_music_layout->addWidget(new QLabel(QObject::tr("Night Music:")));
             night_music_layout->addWidget(_night_music_button);
             night_music_layout->addWidget(play_night_music_button);
             editor_form_layout->addRow(night_music_layout);
             // editor_form_layout->addRow("Night Music:", _night_music_button);
 
-            QGroupBox* silence_intervals_group = new QGroupBox("Silence Intervals", this);
+            QGroupBox* silence_intervals_group = new QGroupBox(QObject::tr("Silence Intervals"), this);
             Editor_layout->addWidget(silence_intervals_group);
             auto silence_interval_layout = new QVBoxLayout(silence_intervals_group);
 
-            silence_interval_layout->addWidget(new QLabel("Day:"));
+            silence_interval_layout->addWidget(new QLabel(QObject::tr("Day:")));
             auto day_silence_intervals_layout = new QHBoxLayout(this);
             silence_interval_layout->addLayout(day_silence_intervals_layout);
-            day_silence_intervals_layout->addWidget(new QLabel("Min:"));
+            day_silence_intervals_layout->addWidget(new QLabel(QObject::tr("Min:")));
             _day_min_interval_spinbox = new QSpinBox(this);
             _day_min_interval_spinbox->setMaximum(600000);
             day_silence_intervals_layout->addWidget(_day_min_interval_spinbox);
-            day_silence_intervals_layout->addWidget(new QLabel("Max:"));
+            day_silence_intervals_layout->addWidget(new QLabel(QObject::tr("Max:")));
             _day_max_interval_spinbox = new QSpinBox(this);
             _day_max_interval_spinbox->setMaximum(600000);
             day_silence_intervals_layout->addWidget(_day_max_interval_spinbox);
 
-            silence_interval_layout->addWidget(new QLabel("Night:"));
+            silence_interval_layout->addWidget(new QLabel(QObject::tr("Night:")));
             auto night_silence_intervals_layout = new QHBoxLayout(this);
             silence_interval_layout->addLayout(night_silence_intervals_layout);
-            night_silence_intervals_layout->addWidget(new QLabel("Min:"));
+            night_silence_intervals_layout->addWidget(new QLabel(QObject::tr("Min:")));
             _night_min_interval_spinbox = new QSpinBox(this);
             _night_min_interval_spinbox->setMaximum(600000);
             night_silence_intervals_layout->addWidget(_night_min_interval_spinbox);
-            night_silence_intervals_layout->addWidget(new QLabel("Max:"));
+            night_silence_intervals_layout->addWidget(new QLabel(QObject::tr("Max:")));
             _night_max_interval_spinbox = new QSpinBox(this);
             _night_max_interval_spinbox->setMaximum(600000);
             night_silence_intervals_layout->addWidget(_night_max_interval_spinbox);
 
-            auto save_music_entry_btn = new QPushButton("Save changes", this);
+            auto save_music_entry_btn = new QPushButton(QObject::tr("Save changes"), this);
             Editor_layout->addWidget(save_music_entry_btn, 0, Qt::AlignRight);
 
             Editor_layout->addStretch();
@@ -196,7 +196,7 @@ namespace Noggit
                 });
 
             connect(select_entry_none_btn, &QPushButton::clicked, [=]() {
-                button->setText("-NONE-");
+                button->setText(QObject::tr("-NONE-"));
                 button->setProperty("id", 0);
                 this->close();
                 });
@@ -230,7 +230,7 @@ namespace Noggit
 
             auto new_record = gZoneMusicDB.addRecord(new_id);
 
-                _name_ledit->setText("Noggit Unnamed entry");
+                _name_ledit->setText(QObject::tr("Noggit Unnamed entry"));
 
                 save_entry(new_id);
 
@@ -290,7 +290,7 @@ namespace Noggit
                 }
                 else
                 {
-                    _day_music_button->setText("-NONE-");
+                    _day_music_button->setText(QObject::tr("-NONE-"));
                     _day_music_button->setProperty("id", 0);
                 }
 
@@ -304,7 +304,7 @@ namespace Noggit
                 }
                 else
                 {
-                    _night_music_button->setText("-NONE-");
+                    _night_music_button->setText(QObject::tr("-NONE-"));
                     _night_music_button->setProperty("id", 0);
                 }
 

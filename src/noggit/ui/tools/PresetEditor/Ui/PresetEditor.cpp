@@ -65,7 +65,7 @@ namespace
 PresetEditorWidget::PresetEditorWidget(std::shared_ptr<Project::NoggitProject> project, QWidget *parent)
 : QMainWindow(parent, Qt::Window), _project(project)
 {
-  setWindowTitle("Preset Editor");
+  setWindowTitle(QObject::tr("Preset Editor"));
 
   auto body = new QWidget(this);
   ui = new ::Ui::PresetEditor;
@@ -141,7 +141,7 @@ PresetEditorWidget::PresetEditorWidget(std::shared_ptr<Project::NoggitProject> p
   setupConnectsCommon();
 
   // Fill selector combo
-  ui->worldSelector->addItem("None");
+  ui->worldSelector->addItem(QObject::tr("None"));
   ui->worldSelector->setItemData(0, QVariant(-1));
 
   const auto& table = std::string("Map");

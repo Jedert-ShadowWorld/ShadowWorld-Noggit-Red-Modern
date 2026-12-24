@@ -22,29 +22,29 @@ namespace Noggit
     rotation_editor::rotation_editor(QWidget* parent, World* world)
       : QWidget (parent)
     {
-      setWindowTitle("Pos/Rotation Editor");
+      setWindowTitle(QObject::tr("Pos/Rotation Editor"));
       setWindowFlags(Qt::Tool | Qt::WindowStaysOnTopHint);
 
       auto layout (new QFormLayout (this));
 
-      layout->addRow (new QLabel ("Tilt", this));
+      layout->addRow (new QLabel (QObject::tr("Tilt"), this));
       layout->addRow ("X", _rotation_x = new QDoubleSpinBox (this));
       layout->addRow ("Z", _rotation_z = new QDoubleSpinBox (this));
 
-      layout->addRow (new QLabel ("Rotation", this));
+      layout->addRow (new QLabel (QObject::tr("Rotation"), this));
       layout->addRow ("", _rotation_y = new QDoubleSpinBox (this));
 
-      layout->addRow (new QLabel ("Position", this));
+      layout->addRow (new QLabel (QObject::tr("Position"), this));
       layout->addRow ("X", _position_x = new QDoubleSpinBox (this));
       layout->addRow ("Z", _position_z = new QDoubleSpinBox (this));
       layout->addRow ("H", _position_y = new QDoubleSpinBox (this));
 
-      layout->addRow (new QLabel ("Scale", this));
+      layout->addRow (new QLabel (QObject::tr("Scale"), this));
       layout->addRow ("", _scale = new QDoubleSpinBox (this));
 
-      layout->addRow(new QLabel("Multi selection warning:", this));
-      layout->addRow(new QLabel("- rotation and scale only\n  change when pressing enter", this));
-      layout->addRow(new QLabel("- scaling is multiplicative", this));
+      layout->addRow(new QLabel(QObject::tr("Multi selection warning:"), this));
+      layout->addRow(new QLabel(QObject::tr("- rotation and scale only\n  change when pressing enter"), this));
+      layout->addRow(new QLabel(QObject::tr("- scaling is multiplicative"), this));
 
       _rotation_x->setRange (-180.f, 180.f);
       _rotation_x->setDecimals (3);

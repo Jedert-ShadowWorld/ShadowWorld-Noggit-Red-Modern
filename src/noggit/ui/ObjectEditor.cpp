@@ -82,7 +82,7 @@ namespace Noggit
       auto layout = new QVBoxLayout (this);
       layout->setAlignment(Qt::AlignTop);
 
-      QGroupBox* radius_group = new QGroupBox("Selection Brush Radius");
+      QGroupBox* radius_group = new QGroupBox(QObject::tr("Selection Brush Radius"));
       auto radius_layout = new QFormLayout(radius_group);
 
       _radius_spin = new QDoubleSpinBox (this);
@@ -99,7 +99,7 @@ namespace Noggit
       layout->addWidget(radius_group);
 
       /*
-      QGroupBox* drag_selection_depth_group = new QGroupBox("Drag Selection Depth");
+      QGroupBox* drag_selection_depth_group = new QGroupBox(QObject::tr("Drag Selection Depth"));
       auto drag_selection_depth_layout = new QFormLayout(drag_selection_depth_group);
 
       _drag_selection_depth_spin = new QDoubleSpinBox(this);
@@ -116,10 +116,10 @@ namespace Noggit
       drag_selection_depth_layout->addRow(_drag_selection_depth_spin);
       layout->addWidget(drag_selection_depth_group);*/
 
-      QPushButton* asset_browser_btn = new QPushButton("Asset browser", this);
+      QPushButton* asset_browser_btn = new QPushButton(QObject::tr("Asset browser"), this);
       asset_browser_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::file));
       layout->addWidget(asset_browser_btn);
-      QPushButton* object_palette_btn = new QPushButton("Object palette", this);
+      QPushButton* object_palette_btn = new QPushButton(QObject::tr("Object palette"), this);
       object_palette_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::palette));
       layout->addWidget(object_palette_btn);
       auto* prefabs = new QPushButton(tr("Prefabs"), this);
@@ -127,31 +127,31 @@ namespace Noggit
       layout->addWidget(prefabs);
       connect(prefabs, &QPushButton::clicked, this, [this] { Noggit::Ui::showPrefabLibrary(*_map_view); });
 
-      _wmo_group = new QGroupBox("Selected WMO Options");
+      _wmo_group = new QGroupBox(QObject::tr("Selected WMO Options"));
       auto wmo_layout = new QFormLayout(_wmo_group);
 
       _doodadSetSelector = new QComboBox(this);
       _nameSetSelector = new QComboBox(this);
 
-      QLabel* horizon_label = new QLabel("Low Res Model:", this);
+      QLabel* horizon_label = new QLabel(QObject::tr("Low Res Model:"), this);
 
       QHBoxLayout* horizon_layout = new QHBoxLayout;
 
       _horizonModel = new QLineEdit(this);
-      _horizonModel->setToolTip("Sets a model that will be rendered in the horizon fog, allowing to render further than normal render distance."
-                                "Used to show landmarks from far away.");
+      _horizonModel->setToolTip(QObject::tr("Sets a model that will be rendered in the horizon fog, allowing to render further than normal render distance."
+                                "Used to show landmarks from far away."));
       horizon_layout->addWidget(_horizonModel, 1);
 
       QToolButton* validateButton = new QToolButton;
       validateButton->setIcon(QApplication::style()->standardIcon(QStyle::SP_DialogApplyButton));
       // validateButton->setIconSize(QSize(24, 24));
       validateButton->setAutoRaise(true);  // Gives it a flat toolbar-style appearance
-      validateButton->setToolTip("Apply Low Res Model Filepath change.");
+      validateButton->setToolTip(QObject::tr("Apply Low Res Model Filepath change."));
       horizon_layout->addWidget(validateButton, 0);
 
       _previewButton = new QToolButton;
       _previewButton->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::Icons::VISIBILITY_HIDDEN_MODELS));
-      _previewButton->setToolTip("Preview Low Res Model");
+      _previewButton->setToolTip(QObject::tr("Preview Low Res Model"));
       _previewButton->setCheckable(true);
       _previewButton->setChecked(false);
       // previewButton->setIconSize(QSize(24, 24));  // Set icon size
@@ -160,12 +160,12 @@ namespace Noggit
 
       layout->addWidget(_wmo_group);
 
-      wmo_layout->addRow("Doodad Set:", _doodadSetSelector);
-      wmo_layout->addRow("Name Set:", _nameSetSelector);
+      wmo_layout->addRow(QObject::tr("Doodad Set:"), _doodadSetSelector);
+      wmo_layout->addRow(QObject::tr("Name Set:"), _nameSetSelector);
       wmo_layout->addRow(horizon_label);
       wmo_layout->addRow(horizon_layout);
 
-      auto clipboard_box = new QGroupBox("Clipboard");
+      auto clipboard_box = new QGroupBox(QObject::tr("Clipboard"));
       // clipboard_box->setWindowIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::clipboard));
       auto clipboard_layout = new QVBoxLayout(clipboard_box);
 
@@ -199,9 +199,9 @@ namespace Noggit
       copy_layout->setAlignment(Qt::AlignTop);
       copyBox->addPage(copyBox_content);
 
-      auto rotation_group (new QGroupBox ("Random rotation", copyBox));
-      auto tilt_group (new QGroupBox ("Random tilt", copyBox));
-      auto scale_group (new QGroupBox ("Random scale", copyBox));
+      auto rotation_group (new QGroupBox (QObject::tr("Random rotation"), copyBox));
+      auto tilt_group (new QGroupBox (QObject::tr("Random tilt"), copyBox));
+      auto scale_group (new QGroupBox (QObject::tr("Random scale"), copyBox));
       auto rotation_layout (new QGridLayout (rotation_group));
       auto tilt_layout (new QGridLayout(tilt_group));
       auto scale_layout (new QGridLayout(scale_group));
@@ -213,7 +213,7 @@ namespace Noggit
       scale_group->setCheckable(true);
       scale_group->setChecked(_settings->value ("model/random_size", false).toBool());
 
-      QCheckBox *copyAttributesCheck = new QCheckBox("Copy rotation, tilt, and scale", this);
+      QCheckBox *copyAttributesCheck = new QCheckBox(QObject::tr("Copy rotation, tilt, and scale"), this);
 
       QDoubleSpinBox *rotRangeStart = new QDoubleSpinBox(this);
       QDoubleSpinBox *rotRangeEnd = new QDoubleSpinBox(this);
@@ -265,11 +265,11 @@ namespace Noggit
       paste_layout->setAlignment(Qt::AlignTop);
 
 
-      QRadioButton *terrainButton = new QRadioButton("Terrain");
-      QRadioButton *selectionButton = new QRadioButton("Selection");
-      QRadioButton *cameraButton = new QRadioButton("Camera");
+      QRadioButton *terrainButton = new QRadioButton(QObject::tr("Terrain"));
+      QRadioButton *selectionButton = new QRadioButton(QObject::tr("Selection"));
+      QRadioButton *cameraButton = new QRadioButton(QObject::tr("Camera"));
 
-      QCheckBox* paste_override_rotate_cb = new QCheckBox("Rotate to Terrain", this);
+      QCheckBox* paste_override_rotate_cb = new QCheckBox(QObject::tr("Rotate to Terrain"), this);
 
       pasteModeGroup = new QButtonGroup(this);
       pasteModeGroup->addButton(terrainButton, 0);
@@ -284,7 +284,7 @@ namespace Noggit
 
       pasteBox->addPage(pasteBox_content);
 
-      auto object_movement_box (new QGroupBox("Single Selection Movement", this));
+      auto object_movement_box (new QGroupBox(QObject::tr("Single Selection Movement"), this));
       auto object_movement_layout = new QFormLayout (object_movement_box);
 
       // single model selection
@@ -325,7 +325,7 @@ namespace Noggit
       object_movement_layout->addRow(object_movement_snap_cb);
 
       // multi model selection
-      auto multi_select_movement_box(new QGroupBox("Multi Selection Movement", this));
+      auto multi_select_movement_box(new QGroupBox(QObject::tr("Multi Selection Movement"), this));
       auto multi_select_movement_layout = new QFormLayout(multi_select_movement_box);
 
       auto multi_select_movement_cb ( new CheckBox( "Mouse move snap\nmodels to the ground"
@@ -357,11 +357,11 @@ namespace Noggit
       selectionOptions_layout->addWidget(object_movement_box);
       selectionOptions_layout->addWidget(multi_select_movement_box);
 
-      QPushButton *rotEditorButton = new QPushButton("Pos/Rotation Editor", this);
+      QPushButton *rotEditorButton = new QPushButton(QObject::tr("Pos/Rotation Editor"), this);
       // replaced by a button
       // QPushButton *visToggleButton = new QPushButton("Toggle Hidden Models Visibility", this);
-      QPushButton *clearListButton = new QPushButton("Clear Hidden Models List", this);
-      QPushButton *clearGroupsButton = new QPushButton("Clear Selection Groups List", this);
+      QPushButton *clearListButton = new QPushButton(QObject::tr("Clear Hidden Models List"), this);
+      QPushButton *clearGroupsButton = new QPushButton(QObject::tr("Clear Selection Groups List"), this);
 
       auto importBox = new ExpanderWidget(this);
       auto importBox_content = new QWidget(this);
@@ -370,11 +370,11 @@ namespace Noggit
       importBox->setExpanderTitle("Import (old, use Asset Browser)");
       importBox->setExpanded(_settings->value ("object_editor/import_box", false).toBool());
 
-      QPushButton *toTxt = new QPushButton("To Text File", this);
-      QPushButton *fromTxt = new QPushButton("From Text File", this);
-      QPushButton *last_m2_from_wmv = new QPushButton("Last M2 from WMV", this);
-      QPushButton *last_wmo_from_wmv = new QPushButton("Last WMO from WMV", this);
-      QPushButton *helper_models_btn = new QPushButton("Helper Models", this);
+      QPushButton *toTxt = new QPushButton(QObject::tr("To Text File"), this);
+      QPushButton *fromTxt = new QPushButton(QObject::tr("From Text File"), this);
+      QPushButton *last_m2_from_wmv = new QPushButton(QObject::tr("Last M2 from WMV"), this);
+      QPushButton *last_wmo_from_wmv = new QPushButton(QObject::tr("Last WMO from WMV"), this);
+      QPushButton *helper_models_btn = new QPushButton(QObject::tr("Helper Models"), this);
 
       importBox_content_layout->addWidget(toTxt);
       importBox_content_layout->addWidget(fromTxt);
@@ -658,7 +658,7 @@ namespace Noggit
               {
                 QMessageBox::warning
                 (nullptr
-                  , "Warning"
+                  , QObject::tr("Warning")
                   , QString::fromStdString(_horizonModel->text().toStdString() + " not found.")
                 );
                 return;
@@ -890,9 +890,9 @@ namespace Noggit
           {
               QMessageBox::warning
               (nullptr
-                  , "Warning"
-                  , "You can't place M2 models inside WMO models interiors, they will not render."
-                  "\nTo place objects inside WMOs, use server side gameobjects or modify the WMO doodads(with wow blender studio)."
+                  , QObject::tr("Warning")
+                  , QObject::tr("You can't place M2 models inside WMO models interiors, they will not render."
+                  "\nTo place objects inside WMOs, use server side gameobjects or modify the WMO doodads(with wow blender studio).")
               );
           }
 
@@ -971,7 +971,7 @@ namespace Noggit
       {
         QMessageBox::warning
           ( nullptr
-          , "Warning"
+          , QObject::tr("Warning")
           , QString::fromStdString(filename + " not found.")
           );
 
@@ -1112,8 +1112,8 @@ namespace Noggit
       {
         QMessageBox::warning
           ( nullptr
-          , "Warning"
-          , "The wmv log file could not be opened"
+          , QObject::tr("Warning")
+          , QObject::tr("The wmv log file could not be opened")
           );
       }
 
@@ -1121,8 +1121,8 @@ namespace Noggit
       {
         QMessageBox::warning
           ( nullptr
-          , "Warning"
-          , "No corresponding model found in the wmv log file."
+          , QObject::tr("Warning")
+          , QObject::tr("No corresponding model found in the wmv log file.")
           );
       }
       else

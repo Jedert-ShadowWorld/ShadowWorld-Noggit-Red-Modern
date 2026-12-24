@@ -222,7 +222,7 @@ namespace
 
 #define DESTRUCTIVE_ACTION(ACTION_CODE)                                                                                \
 QMessageBox::StandardButton reply;                                                                                     \
-reply = QMessageBox::question(this, "Destructive action", "This action cannot be undone. Current change history will be lost. Continue?", \
+reply = QMessageBox::question(this, QObject::tr("Destructive action"), QObject::tr("This action cannot be undone. Current change history will be lost. Continue?"), \
 QMessageBox::Yes|QMessageBox::No);                                                                                     \
 if (reply == QMessageBox::Yes)                                                                                         \
 {                                                                                                                      \
@@ -241,7 +241,7 @@ ACTION_CODE                                                                     
 #define ADD_TOGGLE(menu_, name_, shortcut_, property_)            \
   do                                                              \
   {                                                               \
-    QAction* action (new QAction (name_, this));                  \
+    QAction* action (new QAction (tr(name_), this));                  \
     action->setShortcut (QKeySequence (shortcut_));               \
     action->setCheckable (true);                                  \
     action->setChecked (property_.get());                         \
@@ -259,7 +259,7 @@ ACTION_CODE                                                                     
 #define ADD_TOGGLE_NS(menu_, name_, property_)                    \
   do                                                              \
   {                                                               \
-    QAction* action (new QAction (name_, this));                  \
+    QAction* action (new QAction (tr(name_), this));                  \
     action->setCheckable (true);                                  \
     action->setChecked (property_.get());                         \
     menu_->addAction (action);                                    \
@@ -276,7 +276,7 @@ ACTION_CODE                                                                     
 #define ADD_TOGGLE_POST(menu_, name_, shortcut_, property_, post_)\
   do                                                              \
   {                                                               \
-    QAction* action (new QAction (name_, this));                  \
+    QAction* action (new QAction (tr(name_), this));                  \
     action->setShortcut (QKeySequence (shortcut_));               \
     action->setCheckable (true);                                  \
     action->setChecked (property_.get());                         \
@@ -298,7 +298,7 @@ ACTION_CODE                                                                     
 #define ADD_TOGGLE_NS_POST(menu_, name_, property_, code_)        \
   do                                                              \
   {                                                               \
-    QAction* action (new QAction (name_, this));                  \
+    QAction* action (new QAction (tr(name_), this));                  \
     action->setCheckable (true);                                  \
     action->setChecked (property_.get());                         \
     menu_->addAction (action);                                    \
@@ -394,7 +394,7 @@ void MapView::set_editing_mode(editing_mode mode)
   _toolbar->check_tool (mode);
   this->activateWindow();
 
-  _tool_panel_dock->setWindowTitle(activeTool()->name());
+  _tool_panel_dock->setWindowTitle(tr(activeTool()->name()));
 
   _world->renderer()->markTerrainParamsUniformBlockDirty();
 }
@@ -872,37 +872,37 @@ void MapView::setupMainToolbar()
     /*
     auto save_changed_btn = new QPushButton(this);
     save_changed_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::save));
-    save_changed_btn->setToolTip("Save Changed");
+    save_changed_btn->setToolTip(QObject::tr("Save Changed"));
     // save_changed_btn->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_S));
     _main_window->_app_toolbar->addWidget(save_changed_btn);
 
     auto undo_btn = new QPushButton(this);
     undo_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::undo));
-    undo_btn->setToolTip("Undo");
+    undo_btn->setToolTip(QObject::tr("Undo"));
     // undo_btn->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Z));
     _main_window->_app_toolbar->addWidget(undo_btn);
 
     auto redo_btn = new QPushButton(this);
     redo_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::redo));
-    redo_btn->setToolTip("Undo");
+    redo_btn->setToolTip(QObject::tr("Undo"));
     // redo_btn->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z));
     _main_window->_app_toolbar->addWidget(redo_btn);
 
     _main_window->_app_toolbar->addSeparator();
 
-    QAction* start_server_action = _main_window->_app_toolbar->addAction("Start Server");
-    start_server_action->setToolTip("Start World and Auth servers.");
+    QAction* start_server_action = _main_window->_app_toolbar->addAction(QObject::tr("Start Server"));
+    start_server_action->setToolTip(QObject::tr("Start World and Auth servers."));
     start_server_action->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::server));
     
-    QAction* extract_server_map_action = _main_window->_app_toolbar->addAction("Extract Server Map");
-    extract_server_map_action->setToolTip("Start server extractors for this map.");
+    QAction* extract_server_map_action = _main_window->_app_toolbar->addAction(QObject::tr("Extract Server Map"));
+    extract_server_map_action->setToolTip(QObject::tr("Start server extractors for this map."));
     // TODO idea : detect modified tiles and only extract those.
     extract_server_map_action->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::map));
 */
 
     auto build_data_btn = new QPushButton(this); 
     _main_window->_app_toolbar->addWidget(build_data_btn);
-    build_data_btn->setToolTip("Save content of project folder as MPQ patch in the client.");
+    build_data_btn->setToolTip(QObject::tr("Save content of project folder as MPQ patch in the client."));
     build_data_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::filearchive));
     connect(build_data_btn, &QPushButton::clicked
         , [=]()
@@ -913,7 +913,7 @@ void MapView::setupMainToolbar()
 
     auto start_wow_btn = new QPushButton(this);
     start_wow_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::play));
-    start_wow_btn->setToolTip("Launch the client");
+    start_wow_btn->setToolTip(QObject::tr("Launch the client"));
     _main_window->_app_toolbar->addWidget(start_wow_btn);
 
     connect(start_wow_btn, &QPushButton::clicked
@@ -1130,7 +1130,7 @@ void MapView::setupEditMenu()
   connect (this, &QObject::destroyed, edit_menu, &QObject::deleteLater);
 
   edit_menu->addSeparator();
-  edit_menu->addAction(createTextSeparator("Selected object"));
+  edit_menu->addAction(createTextSeparator(tr("Selected object")));
   edit_menu->addSeparator();
   ADD_ACTION(edit_menu, "Delete", Qt::Key_Delete, [this]
     {
@@ -1176,12 +1176,12 @@ void MapView::setupEditMenu()
               });
 
   edit_menu->addSeparator();
-  edit_menu->addAction(createTextSeparator("Options"));
+  edit_menu->addAction(createTextSeparator(tr("Options")));
   edit_menu->addSeparator();
   ADD_TOGGLE_NS (edit_menu, "Locked cursor mode", _locked_cursor_mode);
 
   edit_menu->addSeparator();
-  edit_menu->addAction(createTextSeparator("State"));
+  edit_menu->addAction(createTextSeparator(tr("State")));
   edit_menu->addSeparator();
   ADD_ACTION (edit_menu, "Undo", "Ctrl+Z", [this] { editHistory(*this, activeTool().get(), false); });
   ADD_ACTION (edit_menu, "Redo", "Ctrl+Shift+Z", [this] { editHistory(*this, activeTool().get(), true); });
@@ -1193,7 +1193,7 @@ void MapView::setupAssistMenu()
   connect (this, &QObject::destroyed, assist_menu, &QObject::deleteLater);
 
   assist_menu->addSeparator();
-  assist_menu->addAction(createTextSeparator("Current ADT"));
+  assist_menu->addAction(createTextSeparator(tr("Current ADT")));
   assist_menu->addSeparator();
 
   ADD_ACTION_NS ( assist_menu
@@ -1340,19 +1340,19 @@ void MapView::setupAssistMenu()
 
   QDialog* heightmap_export_params = new QDialog(this);
   heightmap_export_params->setWindowFlags(Qt::Popup);
-  heightmap_export_params->setWindowTitle("Heightmap Exporter");
+  heightmap_export_params->setWindowTitle(QObject::tr("Heightmap Exporter"));
   QVBoxLayout* heightmap_export_params_layout = new QVBoxLayout(heightmap_export_params);
 
-  heightmap_export_params_layout->addWidget(new QLabel("Import with the same values \nto keep the same coordinates.",
+  heightmap_export_params_layout->addWidget(new QLabel(QObject::tr("Import with the same values \nto keep the same coordinates."),
       heightmap_export_params));
 
-  heightmap_export_params_layout->addWidget(new QLabel("Min Height:", heightmap_export_params));
+  heightmap_export_params_layout->addWidget(new QLabel(QObject::tr("Min Height:"), heightmap_export_params));
   QDoubleSpinBox* heightmap_export_min = new QDoubleSpinBox(heightmap_export_params);
   heightmap_export_min->setRange(MIN_HEIGHT, MAX_HEIGHT);
   heightmap_export_min->setValue(DEFAULT_MIN_HEIGHT);
   heightmap_export_params_layout->addWidget(heightmap_export_min);
 
-  heightmap_export_params_layout->addWidget(new QLabel("Max Height:", heightmap_export_params));
+  heightmap_export_params_layout->addWidget(new QLabel(QObject::tr("Max Height:"), heightmap_export_params));
   QDoubleSpinBox* heightmap_export_max = new QDoubleSpinBox(heightmap_export_params);
   heightmap_export_max->setRange(MIN_HEIGHT, MAX_HEIGHT);
   heightmap_export_max->setValue(DEFAULT_MAX_HEIGHT);
@@ -1360,11 +1360,11 @@ void MapView::setupAssistMenu()
 
   std::string const autoheights_tooltip_str = "Sets fields to this tile's min and max heights\nDefaults : Min: "
       + std::to_string(DEFAULT_MIN_HEIGHT) + ", Max: " + std::to_string(DEFAULT_MAX_HEIGHT);
-  QPushButton* heightmap_export_params_auto_height = new QPushButton("Auto Heights", heightmap_export_params);
+  QPushButton* heightmap_export_params_auto_height = new QPushButton(QObject::tr("Auto Heights"), heightmap_export_params);
   heightmap_export_params_auto_height->setToolTip(autoheights_tooltip_str.c_str());
   heightmap_export_params_layout->addWidget(heightmap_export_params_auto_height);
 
-  QPushButton* heightmap_export_okay = new QPushButton("Okay", heightmap_export_params);
+  QPushButton* heightmap_export_okay = new QPushButton(QObject::tr("Okay"), heightmap_export_params);
   heightmap_export_params_layout->addWidget(heightmap_export_okay);
 
   connect(heightmap_export_min, qOverload<double>(&QDoubleSpinBox::valueChanged),
@@ -1445,20 +1445,20 @@ void MapView::setupAssistMenu()
 
   QDialog* adt_import_params = new QDialog(this);
   adt_import_params->setWindowFlags(Qt::Popup);
-  adt_import_params->setWindowTitle("Alphamap Importer");
+  adt_import_params->setWindowTitle(QObject::tr("Alphamap Importer"));
   QVBoxLayout* adt_import_params_layout = new QVBoxLayout(adt_import_params);
 
-  adt_import_params_layout->addWidget(new QLabel("Layer:", adt_import_params));
+  adt_import_params_layout->addWidget(new QLabel(QObject::tr("Layer:"), adt_import_params));
   QSpinBox* adt_import_params_layer = new QSpinBox(adt_import_params);
   adt_import_params_layer->setRange(1, MAX_ALPHAMAPS);
   adt_import_params_layout->addWidget(adt_import_params_layer);
 
-  QCheckBox* adt_import_params_cleanup_layers = new QCheckBox("Cleanup unused chunk layers", adt_import_params);
-  adt_import_params_cleanup_layers->setToolTip("Remove textures that have empty layers from chunks.");
+  QCheckBox* adt_import_params_cleanup_layers = new QCheckBox(QObject::tr("Cleanup unused chunk layers"), adt_import_params);
+  adt_import_params_cleanup_layers->setToolTip(QObject::tr("Remove textures that have empty layers from chunks."));
   adt_import_params_cleanup_layers->setChecked(false);
   adt_import_params_layout->addWidget(adt_import_params_cleanup_layers);
 
-  QPushButton* adt_import_params_okay = new QPushButton("Okay", adt_import_params);
+  QPushButton* adt_import_params_okay = new QPushButton(QObject::tr("Okay"), adt_import_params);
   adt_import_params_layout->addWidget(adt_import_params_okay);
 
   auto const alphamap_file_info_tooltip = "\nThe image file must be placed in the map's directory in the project"
@@ -1541,37 +1541,37 @@ void MapView::setupAssistMenu()
   // heightmaps
   QDialog* adt_import_height_params = new QDialog(this);
   adt_import_height_params->setWindowFlags(Qt::Popup);
-  adt_import_height_params->setWindowTitle("Heightmap Importer");
+  adt_import_height_params->setWindowTitle(QObject::tr("Heightmap Importer"));
   QVBoxLayout* adt_import_height_params_layout = new QVBoxLayout(adt_import_height_params);
 
   adt_import_height_params_layout->addWidget(new QLabel(heightmap_image_format, adt_import_height_params));
 
-  adt_import_height_params_layout->addWidget(new QLabel("Min Height:", adt_import_height_params));
+  adt_import_height_params_layout->addWidget(new QLabel(QObject::tr("Min Height:"), adt_import_height_params));
   QDoubleSpinBox* heightmap_import_min = new QDoubleSpinBox(adt_import_height_params);
   heightmap_import_min->setRange(MIN_HEIGHT, MAX_HEIGHT);
   heightmap_import_min->setValue(DEFAULT_MIN_HEIGHT);
   adt_import_height_params_layout->addWidget(heightmap_import_min);
 
-  adt_import_height_params_layout->addWidget(new QLabel("Max Height:", adt_import_height_params));
+  adt_import_height_params_layout->addWidget(new QLabel(QObject::tr("Max Height:"), adt_import_height_params));
   QDoubleSpinBox* heightmap_import_max = new QDoubleSpinBox(adt_import_height_params);
   heightmap_import_max->setRange(MIN_HEIGHT, MAX_HEIGHT);
   heightmap_import_max->setValue(DEFAULT_MAX_HEIGHT);
   adt_import_height_params_layout->addWidget(heightmap_import_max);
 
-  QPushButton* adt_import_height_params_auto_height = new QPushButton("Auto Heights", adt_import_height_params);
+  QPushButton* adt_import_height_params_auto_height = new QPushButton(QObject::tr("Auto Heights"), adt_import_height_params);
   adt_import_height_params_auto_height->setToolTip(autoheights_tooltip_str.c_str());
   adt_import_height_params_layout->addWidget(adt_import_height_params_auto_height);
 
-  adt_import_height_params_layout->addWidget(new QLabel("Mode:", adt_import_height_params));
+  adt_import_height_params_layout->addWidget(new QLabel(QObject::tr("Mode:"), adt_import_height_params));
   QComboBox* adt_import_height_params_mode = new QComboBox(adt_import_height_params);
   adt_import_height_params_layout->addWidget(adt_import_height_params_mode);
-  adt_import_height_params_mode->addItems({"Set", "Add", "Subtract", "Multiply" });
+  adt_import_height_params_mode->addItems({QObject::tr("Set"), QObject::tr("Add"), QObject::tr("Subtract"), QObject::tr("Multiply") });
 
-  QCheckBox* adt_import_height_tiled_edges = new QCheckBox("Tiled Edges", adt_import_height_params);
+  QCheckBox* adt_import_height_tiled_edges = new QCheckBox(QObject::tr("Tiled Edges"), adt_import_height_params);
   adt_import_height_tiled_edges->setToolTip(tiled_edges_tooltip_str);
   adt_import_height_params_layout->addWidget(adt_import_height_tiled_edges);
 
-  QPushButton* adt_import_height_params_okay = new QPushButton("Okay", adt_import_height_params);
+  QPushButton* adt_import_height_params_okay = new QPushButton(QObject::tr("Okay"), adt_import_height_params);
   adt_import_height_params_layout->addWidget(adt_import_height_params_okay);
   adt_import_height_params_okay->setToolTip(heightmap_file_info_tooltip);
 
@@ -1643,31 +1643,31 @@ void MapView::setupAssistMenu()
   // Watermap
   QDialog* adt_import_water_params = new QDialog(this);
   adt_import_water_params->setWindowFlags(Qt::Popup);
-  adt_import_water_params->setWindowTitle("Watermap Importer");
+  adt_import_water_params->setWindowTitle(QObject::tr("Watermap Importer"));
   QVBoxLayout* adt_import_water_params_layout = new QVBoxLayout(adt_import_water_params);
 
   // MIN MAX
-  adt_import_water_params_layout->addWidget(new QLabel("Min Height:", adt_import_water_params));
+  adt_import_water_params_layout->addWidget(new QLabel(QObject::tr("Min Height:"), adt_import_water_params));
   QDoubleSpinBox* watermap_import_min = new QDoubleSpinBox(adt_import_water_params);
   watermap_import_min->setRange(MIN_HEIGHT, MAX_HEIGHT);
   watermap_import_min->setValue(MIN_HEIGHT);
   adt_import_water_params_layout->addWidget(watermap_import_min);
 
-  adt_import_water_params_layout->addWidget(new QLabel("Max Height:", adt_import_water_params));
+  adt_import_water_params_layout->addWidget(new QLabel(QObject::tr("Max Height:"), adt_import_water_params));
   QDoubleSpinBox* watermap_import_max = new QDoubleSpinBox(adt_import_water_params);
   watermap_import_max->setRange(MIN_HEIGHT, MAX_HEIGHT);
   watermap_import_max->setValue(MAX_HEIGHT);
   adt_import_water_params_layout->addWidget(watermap_import_max);
 
-  adt_import_water_params_layout->addWidget(new QLabel("Mode:", adt_import_water_params));
+  adt_import_water_params_layout->addWidget(new QLabel(QObject::tr("Mode:"), adt_import_water_params));
   QComboBox* adt_import_water_params_mode = new QComboBox(adt_import_water_params);
   adt_import_water_params_layout->addWidget(adt_import_water_params_mode);
-  adt_import_water_params_mode->addItems({ "Set", "Add", "Subtract", "Multiply" });
+  adt_import_water_params_mode->addItems({ QObject::tr("Set"), QObject::tr("Add"), QObject::tr("Subtract"), QObject::tr("Multiply") });
 
-  QCheckBox* adt_import_water_tiled_edges = new QCheckBox("Tiled Edges", adt_import_water_params);
+  QCheckBox* adt_import_water_tiled_edges = new QCheckBox(QObject::tr("Tiled Edges"), adt_import_water_params);
   adt_import_water_params_layout->addWidget(adt_import_water_tiled_edges);
 
-  QPushButton* adt_import_water_params_okay = new QPushButton("Okay", adt_import_water_params);
+  QPushButton* adt_import_water_params_okay = new QPushButton(QObject::tr("Okay"), adt_import_water_params);
   adt_import_water_params_layout->addWidget(adt_import_water_params_okay);
 
   connect(adt_import_water_params_okay, &QPushButton::clicked
@@ -1710,18 +1710,18 @@ void MapView::setupAssistMenu()
   // Vertex Colors
   QDialog* adt_import_vcol_params = new QDialog(this);
   adt_import_vcol_params->setWindowFlags(Qt::Popup);
-  adt_import_vcol_params->setWindowTitle("Vertex Color Map Importer");
+  adt_import_vcol_params->setWindowTitle(QObject::tr("Vertex Color Map Importer"));
   QVBoxLayout* adt_import_vcol_params_layout = new QVBoxLayout(adt_import_vcol_params);
 
-  adt_import_vcol_params_layout->addWidget(new QLabel("Mode:", adt_import_vcol_params));
+  adt_import_vcol_params_layout->addWidget(new QLabel(QObject::tr("Mode:"), adt_import_vcol_params));
   QComboBox* adt_import_vcol_params_mode = new QComboBox(adt_import_vcol_params);
   adt_import_vcol_params_layout->addWidget(adt_import_vcol_params_mode);
-  adt_import_vcol_params_mode->addItems({"Set", "Add", "Subtract", "Multiply"});
+  adt_import_vcol_params_mode->addItems({QObject::tr("Set"), QObject::tr("Add"), QObject::tr("Subtract"), QObject::tr("Multiply")});
 
-  QCheckBox* adt_import_vcol_params_mode_tiled_edges = new QCheckBox("Tiled Edges", adt_import_vcol_params);
+  QCheckBox* adt_import_vcol_params_mode_tiled_edges = new QCheckBox(QObject::tr("Tiled Edges"), adt_import_vcol_params);
   adt_import_vcol_params_layout->addWidget(adt_import_vcol_params_mode_tiled_edges);
 
-  QPushButton* adt_import_vcol_params_okay = new QPushButton("Okay", adt_import_vcol_params);
+  QPushButton* adt_import_vcol_params_okay = new QPushButton(QObject::tr("Okay"), adt_import_vcol_params);
   adt_import_vcol_params_layout->addWidget(adt_import_vcol_params_okay);
 
   connect(adt_import_vcol_params_okay, &QPushButton::clicked
@@ -1779,7 +1779,7 @@ void MapView::setupAssistMenu()
 
 
   assist_menu->addSeparator();
-  assist_menu->addAction(createTextSeparator("Loaded ADTs"));
+  assist_menu->addAction(createTextSeparator(tr("Loaded ADTs")));
   assist_menu->addSeparator();
   ADD_ACTION_NS ( assist_menu
   , "Fix terrain gaps between chunks"
@@ -1818,7 +1818,7 @@ void MapView::setupAssistMenu()
   );
 
   assist_menu->addSeparator();
-  assist_menu->addAction(createTextSeparator("Global"));
+  assist_menu->addAction(createTextSeparator(tr("Global")));
   assist_menu->addSeparator();
   ADD_ACTION_NS ( assist_menu
   , "Convert Map to 8bits alphamaps"
@@ -1831,8 +1831,8 @@ void MapView::setupAssistMenu()
         if (_world->mapIndex.hasBigAlpha())
         {
             QMessageBox::information(this
-                , "Noggit"
-                , "Map is already Big Alpha."
+                , QObject::tr("Noggit")
+                , QObject::tr("Map is already Big Alpha.")
                 , QMessageBox::Ok
             );
         }
@@ -1857,8 +1857,8 @@ void MapView::setupAssistMenu()
         if (!_world->mapIndex.hasBigAlpha())
         {
             QMessageBox::information(this
-                , "Noggit"
-                , "Map is already Old Alpha."
+                , QObject::tr("Noggit")
+                , QObject::tr("Map is already Old Alpha.")
                 , QMessageBox::Ok
             );
         }
@@ -2066,7 +2066,7 @@ void MapView::setupViewMenu()
   connect (this, &QObject::destroyed, view_menu, &QObject::deleteLater);
 
   view_menu->addSeparator();
-  view_menu->addAction(createTextSeparator("Drawing"));
+  view_menu->addAction(createTextSeparator(tr("Drawing")));
   view_menu->addSeparator();
   ADD_TOGGLE (view_menu, "Doodads",     Qt::Key_F1, _draw_models);
   ADD_TOGGLE (view_menu, "WMO doodads", Qt::Key_F2, _draw_wmo_doodads);
@@ -2181,8 +2181,8 @@ void MapView::setupViewMenu()
           _world->renderer()->markTerrainParamsUniformBlockDirty();
       });
 
-  ADD_TOGGLE(view_menu, tr("Baked Shadows (MCSH)"), Qt::SHIFT | Qt::Key_F4, _draw_baked_shadows);
-  ADD_TOGGLE_NS(view_menu, tr("Dynamic Shadows"), _draw_dynamic_shadows);
+  ADD_TOGGLE(view_menu, "Baked Shadows (MCSH)", Qt::SHIFT | Qt::Key_F4, _draw_baked_shadows);
+  ADD_TOGGLE_NS(view_menu, "Dynamic Shadows", _draw_dynamic_shadows);
   connect(&_draw_baked_shadows, &Noggit::BoolToggleProperty::changed, this, [this](bool enabled)
   {
     _world->renderer()->getTerrainParamsUniformBlock()->draw_shadows = enabled;
@@ -2213,7 +2213,7 @@ void MapView::setupViewMenu()
   ADD_TOGGLE_NS (debug_menu, "Occlusion boxes", _draw_occlusion_boxes);
 
   view_menu->addSeparator();
-  view_menu->addAction(createTextSeparator("Tools"));
+  view_menu->addAction(createTextSeparator(tr("Tools")));
   view_menu->addSeparator();
 
   ADD_TOGGLE (view_menu, "Show Node Editor", "Shift+N", _show_node_editor);
@@ -2221,7 +2221,7 @@ void MapView::setupViewMenu()
   // ADD_TOGGLE_NS(view_menu, "Game View", _game_mode_camera);
 
   view_menu->addSeparator();
-  view_menu->addAction(createTextSeparator("Minimap"));
+  view_menu->addAction(createTextSeparator(tr("Minimap")));
   view_menu->addSeparator();
 
   ADD_TOGGLE (view_menu, "Show", Qt::Key_M, _show_minimap_window);
@@ -2232,7 +2232,7 @@ void MapView::setupViewMenu()
   ADD_TOGGLE_NS(view_menu, "Show light zones", _show_minimap_skies);
 
   view_menu->addSeparator();
-  view_menu->addAction(createTextSeparator("Windows"));
+  view_menu->addAction(createTextSeparator(tr("Windows")));
   view_menu->addSeparator();
 
   auto hide_widgets = [=]
@@ -2288,6 +2288,19 @@ void MapView::setupViewMenu()
     , [this] { return activeTool()->hotkeyCondition("toggleTexturePalette"_hash); }
   );
 
+  if (qEnvironmentVariableIntValue("NOGGIT_TERRAIN_DEBUG") > 0)
+  {
+    auto* diagnostic = view_menu->addAction(tr("Cycle terrain lighting diagnostics"));
+    diagnostic->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F9));
+    connect(diagnostic, &QAction::triggered, this, [this] {
+      int const current = qEnvironmentVariableIntValue("NOGGIT_TERRAIN_DEBUG");
+      int const next = current >= 25 && current < 30 ? current + 1 : 25;
+      qputenv("NOGGIT_TERRAIN_DEBUG", QByteArray::number(next));
+      LogDebug << "[Terrain diagnostic] Stage " << next << std::endl;
+      update();
+    });
+  }
+
   ADD_ACTION (view_menu, "Increase time speed", Qt::Key_N, [this] { mTimespeed += 90.0f; });
   ADD_ACTION (view_menu, "Decrease time speed", Qt::Key_B, [this] { mTimespeed = std::max (0.0f, mTimespeed - 90.0f); });
   ADD_ACTION (view_menu, "Pause time", Qt::Key_J, [this] { mTimespeed = 0.0f; });
@@ -2327,7 +2340,7 @@ void MapView::setupViewMenu()
   );
 
   view_menu->addSeparator();
-  view_menu->addAction(createTextSeparator("Camera Modes"));
+  view_menu->addAction(createTextSeparator(tr("Camera Modes")));
   view_menu->addSeparator();
 
   /* // TODO, doesn't work for some reason.
@@ -2442,12 +2455,12 @@ void MapView::setupClientMenu()
   connect(this, &QObject::destroyed, client_menu, &QObject::deleteLater); // to remove from main menu
 
   // ADD_ACTION_NS(client_menu, "Start Client",  [this] { _main_window->startWowClient(); });
-  auto start_client_action(client_menu->addAction("Start Client"));
+  auto start_client_action(client_menu->addAction(QObject::tr("Start Client")));
   connect(start_client_action, &QAction::triggered, [this] { _main_window->startWowClient(); });
 
   // ADD_ACTION_NS(client_menu, "Patch Client", [this] { _main_window->patchWowClient(); });
-  auto pack_client_action(client_menu->addAction("Patch Client"));
-  pack_client_action->setToolTip("Save content of project folder as MPQ patch in the client.");
+  auto pack_client_action(client_menu->addAction(QObject::tr("Patch Client")));
+  pack_client_action->setToolTip(QObject::tr("Save content of project folder as MPQ patch in the client."));
   connect(pack_client_action, &QAction::triggered, [this] { _main_window->patchWowClient(); });
 
 }
@@ -3132,10 +3145,10 @@ void MapView::initializeGL()
   {
     QMessageBox::warning
       ( nullptr
-      , "UID Warning"
-      , "Some models were missing or couldn't be loaded. "
+      , QObject::tr("UID Warning")
+      , QObject::tr("Some models were missing or couldn't be loaded. "
         "This will lead to culling (visibility) errors in game\n"
-        "It is recommended to fix those models (listed in the log file) and run the uid fix all again."
+        "It is recommended to fix those models (listed in the log file) and run the uid fix all again.")
       , QMessageBox::Ok
       );
   }
@@ -3322,10 +3335,10 @@ void MapView::paintGL()
     _uid_duplicate_warning_shown = true;
 
     QMessageBox::critical( this
-        , "UID ALREADY IN USE"
-        , "Please enable 'Always check for max UID', mysql uid store or synchronize your "
+        , QObject::tr("UID ALREADY IN USE")
+        , QObject::tr("Please enable 'Always check for max UID', mysql uid store or synchronize your "
           "uid.ini file if you're sharing the map between several mappers.\n\n"
-          "Use 'Editor > Force uid check on next opening' to fix the issue."
+          "Use 'Editor > Force uid check on next opening' to fix the issue.")
     );
   }
 
@@ -4903,7 +4916,7 @@ void MapView::selectTileOperation(bool saving)
       entry->setCheckState(tile == current ? Qt::Checked : Qt::Unchecked);
     }
   layout->addWidget(list);
-  auto* includeRelated = new QCheckBox("Include tiles with related object edits", &dialog);
+  auto* includeRelated = new QCheckBox(QObject::tr("Include tiles with related object edits"), &dialog);
   if (saving)
     layout->addWidget(includeRelated);
   else
@@ -4979,7 +4992,7 @@ bool MapView::save(save_mode mode, bool interactive, QStringList* objectWarnings
       warning.setTextFormat(Qt::PlainText);
       warning.setDetailedText(details.join("\n\n"));
       auto cancel = warning.addButton(QMessageBox::Cancel);
-      auto proceed = warning.addButton("Save anyway", QMessageBox::AcceptRole);
+      auto proceed = warning.addButton(QObject::tr("Save anyway"), QMessageBox::AcceptRole);
       warning.setDefaultButton(cancel);
       warning.setEscapeButton(cancel);
       warning.exec();
@@ -5000,14 +5013,14 @@ bool MapView::save(save_mode mode, bool interactive, QStringList* objectWarnings
       QMessageBox first_warning;
       first_warning.setIcon(QMessageBox::Critical);
       first_warning.setWindowIcon(QIcon (":/icon"));
-      first_warning.setWindowTitle("Some models couldn't be loaded");
-      first_warning.setText("Error:\nSome models could not be loaded and saving will cause collision and culling issues,"
+      first_warning.setWindowTitle(QObject::tr("Some models couldn't be loaded"));
+      first_warning.setText(QObject::tr("Error:\nSome models could not be loaded and saving will cause collision and culling issues,"
         " this is most likely caused by missing or corrupted models."
         "\nCheck the log file for the list of model errors and fix them."
-        "\nWould you still like to save ?");
+        "\nWould you still like to save ?"));
       // roles are swapped to force the user to pay attention and both are "accept" roles so that escape does nothing
-      no = first_warning.addButton("No", QMessageBox::ButtonRole::AcceptRole);
-      yes = first_warning.addButton("Yes", QMessageBox::ButtonRole::YesRole);
+      no = first_warning.addButton(QObject::tr("No"), QMessageBox::ButtonRole::AcceptRole);
+      yes = first_warning.addButton(QObject::tr("Yes"), QMessageBox::ButtonRole::YesRole);
       first_warning.setDefaultButton(no);
 
       first_warning.exec();
@@ -5017,13 +5030,13 @@ bool MapView::save(save_mode mode, bool interactive, QStringList* objectWarnings
         QMessageBox second_warning;
         second_warning.setIcon(QMessageBox::Warning);
         second_warning.setWindowIcon(QIcon (":/icon"));
-        second_warning.setWindowTitle("Are you sure ?");
-        second_warning.setText( "If you save you will have to save again all the adt containing the defective/missing models once you've fixed said models to correct all the issues.\n"
+        second_warning.setWindowTitle(QObject::tr("Are you sure ?"));
+        second_warning.setText( QObject::tr("If you save you will have to save again all the adt containing the defective/missing models once you've fixed said models to correct all the issues.\n"
                                 "By clicking yes you accept to bear all the consequences of your action and forfeit the right to complain to the developers about any culling and collision issues.\n\n"
-                                "So... do you REALLY want to save ?"
+                                "So... do you REALLY want to save ?")
                               );
-        no = second_warning.addButton("No", QMessageBox::ButtonRole::YesRole);
-        yes = second_warning.addButton("Yes", QMessageBox::ButtonRole::AcceptRole);
+        no = second_warning.addButton(QObject::tr("No"), QMessageBox::ButtonRole::YesRole);
+        yes = second_warning.addButton(QObject::tr("Yes"), QMessageBox::ButtonRole::AcceptRole);
         second_warning.setDefaultButton(no);
 
         second_warning.exec();
@@ -5041,10 +5054,10 @@ bool MapView::save(save_mode mode, bool interactive, QStringList* objectWarnings
     && save 
     && (QMessageBox::warning
           (nullptr
-          , "Save current map tile only"
-          , "This can cause a collision bug when placing objects between two ADT borders!\n\n"
+          , QObject::tr("Save current map tile only")
+          , QObject::tr("This can cause a collision bug when placing objects between two ADT borders!\n\n"
             "We recommend you to use the normal save function rather than "
-            "this one to get the collisions right."
+            "this one to get the collisions right.")
           , QMessageBox::Save | QMessageBox::Cancel
           , QMessageBox::Cancel
           ) == QMessageBox::Cancel
@@ -5086,9 +5099,9 @@ bool MapView::save(save_mode mode, bool interactive, QStringList* objectWarnings
       if (!tiles_saved)
       {
         _main_window->statusBar()->showMessage("Map save incomplete", 10000);
-        if (interactive) QMessageBox::warning(this, "Map save incomplete",
-          "One or more tiles could not be saved. Failed tiles remain marked as changed.\n\n"
-          "Keep the map open and check log.txt for the failing tile and reason before retrying.");
+        if (interactive) QMessageBox::warning(this, QObject::tr("Map save incomplete"),
+          QObject::tr("One or more tiles could not be saved. Failed tiles remain marked as changed.\n\n"
+          "Keep the map open and check log.txt for the failing tile and reason before retrying."));
         return false;
       }
       // Update the WDL only after every requested tile has been saved.
@@ -5103,7 +5116,7 @@ bool MapView::save(save_mode mode, bool interactive, QStringList* objectWarnings
     {
       LogError << "[Map Save] Save incomplete: " << error.what() << std::endl;
       _main_window->statusBar()->showMessage("Map save incomplete", 10000);
-      if (interactive) QMessageBox::warning(this, "Map save incomplete",
+      if (interactive) QMessageBox::warning(this, QObject::tr("Map save incomplete"),
         QString("Saving failed: %1\n\nKeep the map open and retry after resolving the error.")
           .arg(QString::fromUtf8(error.what())));
       return false;
@@ -5120,7 +5133,7 @@ bool MapView::save(save_mode mode, bool interactive, QStringList* objectWarnings
       catch (std::exception const& error)
       {
         LogError << "[Map Copy] " << error.what() << std::endl;
-        QMessageBox::warning(this, "Source saved; map sync incomplete", QString::fromUtf8(error.what()));
+        QMessageBox::warning(this, QObject::tr("Source saved; map sync incomplete"), QString::fromUtf8(error.what()));
       }
     }
     if (!retail)
@@ -5155,8 +5168,8 @@ bool MapView::save(save_mode mode, bool interactive, QStringList* objectWarnings
   {
     QMessageBox::warning
       ( nullptr
-      , "Map NOT saved"
-      , "The map was NOT saved, don't forget to save before leaving"
+      , QObject::tr("Map NOT saved")
+      , QObject::tr("The map was NOT saved, don't forget to save before leaving")
       , QMessageBox::Ok
       );
   }
@@ -5373,7 +5386,7 @@ void MapView::ShowContextMenu(QPoint pos)
     QMenu* menu = new QMenu(this);
 
     // Undo
-    QAction action_undo("Undo", this);
+    QAction action_undo(QObject::tr("Undo"), this);
     menu->addAction(&action_undo);
     action_undo.setShortcut(QKeySequence::Undo);
     QObject::connect(&action_undo, &QAction::triggered, [=]()
@@ -5381,7 +5394,7 @@ void MapView::ShowContextMenu(QPoint pos)
             editHistory(*this, activeTool().get(), false);
         });
     // Redo
-    QAction action_redo("Redo", this);
+    QAction action_redo(QObject::tr("Redo"), this);
     menu->addAction(&action_redo);
     action_redo.setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z));
     QObject::connect(&action_redo, &QAction::triggered, [=]()

@@ -183,7 +183,7 @@ protected:
                 if (projectActions >= 2)
                 {
                     dialog->setObjectName("shadowworld_welcome");
-                    dialog->setWindowTitle("Noggit — ShadowWorld");
+                    dialog->setWindowTitle(QObject::tr("Noggit — ShadowWorld"));
                     dialog->setWindowIcon(QIcon(":/icon-shadow"));
                     dialog->setMinimumSize(1050, 650);
                 }

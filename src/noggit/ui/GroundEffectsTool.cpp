@@ -251,7 +251,7 @@ namespace Noggit
                 setupCellBrush();
                 return;
             }
-            setWindowTitle("Ground Effects Tool");
+            setWindowTitle(QObject::tr("Ground Effects Tool"));
             setMinimumSize(750, 600);
             // Qt::Tool keeps the window above the noggit main window only;
             // WindowStaysOnTopHint would be OS-global topmost (covers other
@@ -266,7 +266,7 @@ namespace Noggit
 
             // Render modes.
             {
-                _render_group_box = new QGroupBox("Render Mode", this);
+                _render_group_box = new QGroupBox(QObject::tr("Render Mode"), this);
                 _render_group_box->setCheckable(true);
                 _render_group_box->setChecked(true);
                 left_side_layout->addWidget(_render_group_box);
@@ -276,8 +276,8 @@ namespace Noggit
 
                 _render_type_group = new QButtonGroup(_render_group_box);
 
-                _render_active_sets = new QRadioButton("Effect Id/Set", this);
-                _render_active_sets->setToolTip("Render all the loaded effect sets for this texture in matching colors");
+                _render_active_sets = new QRadioButton(QObject::tr("Effect Id/Set"), this);
+                _render_active_sets->setToolTip(QObject::tr("Render all the loaded effect sets for this texture in matching colors"));
                 _render_type_group->addButton(_render_active_sets);
                 render_layout->addWidget(_render_active_sets, 0, 0);
 
@@ -287,7 +287,7 @@ namespace Noggit
                 // render_layout->addWidget(_render_exclusion_map, 0, 1);
 
                 // If chunk contains Texture/Effect : Render as green or red if the effect layer is active or not.
-                _render_placement_map = new QRadioButton("Selected Texture state", this);
+                _render_placement_map = new QRadioButton(QObject::tr("Selected Texture state"), this);
                 _render_placement_map->setToolTip("Render chunk unit as red if texture is present in the chunk and NOT the current \
                 active layer, render as green if it's active. \nThis defines which of the 4 textures' set is currently active,\
                 this is determined by which has the highest opacity.");
@@ -297,22 +297,22 @@ namespace Noggit
                 _render_active_sets->setChecked(true);
             }
 
-            _chkbox_merge_duplicates = new QCheckBox("Ignore duplicates", this);
+            _chkbox_merge_duplicates = new QCheckBox(QObject::tr("Ignore duplicates"), this);
             _chkbox_merge_duplicates->setChecked(true);
             left_side_layout->addWidget(_chkbox_merge_duplicates);
 
-            auto button_scan_adt = new QPushButton("Scan for sets in curr tile", this);
+            auto button_scan_adt = new QPushButton(QObject::tr("Scan for sets in curr tile"), this);
             left_side_layout->addWidget(button_scan_adt);
 
-            auto button_scan_adt_loaded = new QPushButton("Scan for sets in loaded Tiles", this);
+            auto button_scan_adt_loaded = new QPushButton(QObject::tr("Scan for sets in loaded Tiles"), this);
             left_side_layout->addWidget(button_scan_adt_loaded);
 
-            auto button_load_all_dbc = new QPushButton("Load all sets from DBC", this);
-            button_load_all_dbc->setToolTip("Adds every GroundEffectTexture.dbc record to the list, not just the ones found by scanning.");
+            auto button_load_all_dbc = new QPushButton(QObject::tr("Load all sets from DBC"), this);
+            button_load_all_dbc->setToolTip(QObject::tr("Adds every GroundEffectTexture.dbc record to the list, not just the ones found by scanning."));
             left_side_layout->addWidget(button_load_all_dbc);
 
             // Selection.
-            auto selection_group = new QGroupBox("Effect Set Selection", this);
+            auto selection_group = new QGroupBox(QObject::tr("Effect Set Selection"), this);
             selection_group->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
             left_side_layout->addWidget(selection_group);
             auto selection_layout(new QVBoxLayout(selection_group));
@@ -323,14 +323,14 @@ namespace Noggit
             set_buttons_layout->setContentsMargins(0, 0, 0, 0);
             selection_layout->addWidget(set_buttons_widget);
 
-            auto button_create_new = new QPushButton("Create New", this);
+            auto button_create_new = new QPushButton(QObject::tr("Create New"), this);
             set_buttons_layout->addWidget(button_create_new);
 
-            auto button_duplicate = new QPushButton("Duplicate", this);
-            button_duplicate->setToolTip("Copies the selected set into a new unsaved set to edit from.");
+            auto button_duplicate = new QPushButton(QObject::tr("Duplicate"), this);
+            button_duplicate->setToolTip(QObject::tr("Copies the selected set into a new unsaved set to edit from."));
             set_buttons_layout->addWidget(button_duplicate);
 
-            auto button_delete = new QPushButton("Delete", this);
+            auto button_delete = new QPushButton(QObject::tr("Delete"), this);
             button_delete->setToolTip("Removes the selected set's GroundEffectTexture record from the dbc.\
             \nChunks still referencing the id simply spawn nothing, like the client with a missing record.");
             set_buttons_layout->addWidget(button_delete);
@@ -350,13 +350,13 @@ namespace Noggit
 
             // Effect settings.
             {
-                auto settings_group = new QGroupBox("Selected Set Settings", this);
+                auto settings_group = new QGroupBox(QObject::tr("Selected Set Settings"), this);
                 settings_group->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
                 right_side_layout->addWidget(settings_group);
                 auto settings_layout(new QFormLayout(settings_group));
                 settings_group->setLayout(settings_layout);
 
-                auto set_help_label = new QLabel("A ground Effect Set contains up to 4 different doodads.\nTerrain Type is used for footprints and sounds.");
+                auto set_help_label = new QLabel(QObject::tr("A ground Effect Set contains up to 4 different doodads.\nTerrain Type is used for footprints and sounds."));
                 settings_layout->addRow(set_help_label);
 
                 _object_list = new QListWidget(this);
@@ -393,7 +393,7 @@ namespace Noggit
                     _weight_spinboxes[i]->setRange(0, 100);
                     _weight_spinboxes[i]->setValue(1);
                     _weight_spinboxes[i]->setPrefix("Weight : ");
-                    _weight_spinboxes[i]->setToolTip("Relative chance of this doodad being picked for a placement.");
+                    _weight_spinboxes[i]->setToolTip(QObject::tr("Relative chance of this doodad being picked for a placement."));
                     _weight_spinboxes[i]->setFixedWidth(_object_list->iconSize().width());
                     weights_layout->addWidget(_weight_spinboxes[i]);
 
@@ -451,9 +451,9 @@ namespace Noggit
                 _spinbox_doodads_amount = new QSpinBox(this);
                 _spinbox_doodads_amount->setRange(0, 24);
                 _spinbox_doodads_amount->setValue(8);
-                settings_layout->addRow("Doodads amount : ", _spinbox_doodads_amount);
+                settings_layout->addRow(QObject::tr("Doodads amount : "), _spinbox_doodads_amount);
                 _cbbox_terrain_type = new QComboBox(this);
-                settings_layout->addRow("Terrain Type", _cbbox_terrain_type);
+                settings_layout->addRow(QObject::tr("Terrain Type"), _cbbox_terrain_type);
 
                 for (auto it = gTerrainTypeDB.begin(); it != gTerrainTypeDB.end(); ++it)
                 {
@@ -463,7 +463,7 @@ namespace Noggit
                         QVariant(terrain_type_record.getUInt(TerrainTypeDB::TerrainId)));
                 }
 
-                auto button_save_settings = new QPushButton("Save Set", this);
+                auto button_save_settings = new QPushButton(QObject::tr("Save Set"), this);
                 settings_layout->addRow(button_save_settings);
                 button_save_settings->setBaseSize(button_save_settings->size() / 2.0);
 
@@ -472,7 +472,7 @@ namespace Noggit
 
 
             // Apply group.
-            auto apply_group = new QGroupBox("Apply Ground Effect", this);
+            auto apply_group = new QGroupBox(QObject::tr("Apply Ground Effect"), this);
             right_side_layout->addWidget(apply_group);
 
             auto apply_layout(new QVBoxLayout(apply_group));
@@ -485,23 +485,23 @@ namespace Noggit
 
                 _generate_type_group = new QButtonGroup(apply_group);
 
-                auto generate_effect_zone = new QRadioButton("Current Zone", this);
-                generate_effect_zone->setToolTip("Only affects currently LOADED tiles of the zone; undoable.\nCheck \"Include unloaded tiles\" to sweep the whole zone on disk.");
+                auto generate_effect_zone = new QRadioButton(QObject::tr("Current Zone"), this);
+                generate_effect_zone->setToolTip(QObject::tr("Only affects currently LOADED tiles of the zone; undoable.\nCheck \"Include unloaded tiles\" to sweep the whole zone on disk."));
                 _generate_type_group->addButton(generate_effect_zone, 0);
                 buttons_layout->addWidget(generate_effect_zone, 0, 0);
 
-                auto generate_effect_area = new QRadioButton("Current Area (Subzone)", this);
-                generate_effect_area->setToolTip("Only affects currently LOADED tiles of the area; undoable.\nCheck \"Include unloaded tiles\" to sweep the whole area on disk.");
+                auto generate_effect_area = new QRadioButton(QObject::tr("Current Area (Subzone)"), this);
+                generate_effect_area->setToolTip(QObject::tr("Only affects currently LOADED tiles of the area; undoable.\nCheck \"Include unloaded tiles\" to sweep the whole area on disk."));
                 _generate_type_group->addButton(generate_effect_area, 1);
                 buttons_layout->addWidget(generate_effect_area, 0, 1);
 
-                auto generate_effect_adt = new QRadioButton("Current ADT (Tile)", this);
-                generate_effect_adt->setToolTip("The tile under the camera; undoable.");
+                auto generate_effect_adt = new QRadioButton(QObject::tr("Current ADT (Tile)"), this);
+                generate_effect_adt->setToolTip(QObject::tr("The tile under the camera; undoable."));
                 _generate_type_group->addButton(generate_effect_adt, 2);
                 buttons_layout->addWidget(generate_effect_adt, 1, 0);
 
-                auto generate_effect_global = new QRadioButton("Global (Entire Map)", this);
-                generate_effect_global->setToolTip("Sweeps all 64x64 ADTs on disk. Changed tiles are written immediately; NOT undoable.");
+                auto generate_effect_global = new QRadioButton(QObject::tr("Global (Entire Map)"), this);
+                generate_effect_global->setToolTip(QObject::tr("Sweeps all 64x64 ADTs on disk. Changed tiles are written immediately; NOT undoable."));
                 _generate_type_group->addButton(generate_effect_global, 3);
                 buttons_layout->addWidget(generate_effect_global, 1, 1);
 
@@ -509,12 +509,12 @@ namespace Noggit
                 generate_effect_zone->setAutoExclusive(true);
             }
 
-            _apply_override_cb = new QCheckBox("Override", this);
-            _apply_override_cb->setToolTip("If the texture already had a ground effect, replace it.");
+            _apply_override_cb = new QCheckBox(QObject::tr("Override"), this);
+            _apply_override_cb->setToolTip(QObject::tr("If the texture already had a ground effect, replace it."));
             _apply_override_cb->setChecked(true);
             apply_layout->addWidget(_apply_override_cb);
 
-            _scope_disk_sweep_cb = new QCheckBox("Include unloaded tiles (disk sweep)", this);
+            _scope_disk_sweep_cb = new QCheckBox(QObject::tr("Include unloaded tiles (disk sweep)"), this);
             _scope_disk_sweep_cb->setToolTip("Zone/Area scope: sweeps every ADT of the map on disk instead of only loaded tiles,\
             \nkeeping chunks whose area matches. Changed tiles are written immediately; NOT undoable.");
             _scope_disk_sweep_cb->setChecked(false);
@@ -522,7 +522,7 @@ namespace Noggit
 
             // In-world preview of the detail doodads the client would generate.
             {
-                auto preview_group = new QGroupBox("Render Detail Doodads", this);
+                auto preview_group = new QGroupBox(QObject::tr("Render Detail Doodads"), this);
                 preview_group->setCheckable(true);
                 auto* renderer = _map_view->getWorld()->renderer();
                 preview_group->setChecked(renderer->_draw_detail_doodads);
@@ -536,14 +536,14 @@ namespace Noggit
                 auto preview_density_spin = new QSpinBox(this);
                 preview_density_spin->setRange(16, 256);
                 preview_density_spin->setValue(renderer->_detail_doodad_density);
-                preview_density_spin->setToolTip("Number of cell picks per chunk (groundEffectDensity).");
-                preview_layout->addRow("Density : ", preview_density_spin);
+                preview_density_spin->setToolTip(QObject::tr("Number of cell picks per chunk (groundEffectDensity)."));
+                preview_layout->addRow(QObject::tr("Density : "), preview_density_spin);
 
                 auto preview_distance_spin = new QSpinBox(this);
                 preview_distance_spin->setRange(0, 2000);
                 preview_distance_spin->setValue(static_cast<int>(renderer->_detail_doodad_distance));
-                preview_distance_spin->setToolTip("Draw distance in yards (groundEffectDist).");
-                preview_layout->addRow("Draw distance : ", preview_distance_spin);
+                preview_distance_spin->setToolTip(QObject::tr("Draw distance in yards (groundEffectDist)."));
+                preview_layout->addRow(QObject::tr("Draw distance : "), preview_distance_spin);
 
                 connect(preview_group, &QGroupBox::clicked, [this](bool checked)
                     {
@@ -559,18 +559,18 @@ namespace Noggit
                     });
             }
 
-            auto button_generate = new QPushButton("Apply to Texture", this);
+            auto button_generate = new QPushButton(QObject::tr("Apply to Texture"), this);
             apply_layout->addWidget(button_generate);
 
             connect(button_generate, &QPushButton::clicked, [this]() { applySelectedSet(); });
 
-            auto button_clear = new QPushButton("Clear Effects", this);
+            auto button_clear = new QPushButton(QObject::tr("Clear Effects"), this);
             button_clear->setToolTip("Removes ground effect assignments (e.g. Blizzard's) at the selected scope.\
             \nBy default only from the selected texture's layers; check \"All textures\" to strip every layer.");
             apply_layout->addWidget(button_clear);
 
-            _clear_all_textures_cb = new QCheckBox("All textures", this);
-            _clear_all_textures_cb->setToolTip("Clear the effects of every texture layer, not just the selected texture.");
+            _clear_all_textures_cb = new QCheckBox(QObject::tr("All textures"), this);
+            _clear_all_textures_cb->setToolTip(QObject::tr("Clear the effects of every texture layer, not just the selected texture."));
             _clear_all_textures_cb->setChecked(false);
             apply_layout->addWidget(_clear_all_textures_cb);
 
@@ -578,7 +578,7 @@ namespace Noggit
 
             // Brush modes.
             {
-                _brush_grup_box = new QGroupBox("Brush Mode", this);
+                _brush_grup_box = new QGroupBox(QObject::tr("Brush Mode"), this);
                 _brush_grup_box->setCheckable(true);
                 _brush_grup_box->setChecked(false);
                 left_side_layout->addWidget(_brush_grup_box);
@@ -590,17 +590,17 @@ namespace Noggit
                 brush_layout->addLayout(brush_buttons_layout);
                 _brush_type_group = new QButtonGroup(_brush_grup_box);
 
-                _paint_effect = new QRadioButton("Paint Effect", this);
+                _paint_effect = new QRadioButton(QObject::tr("Paint Effect"), this);
                 _brush_type_group->addButton(_paint_effect);
                 brush_buttons_layout->addWidget(_paint_effect);
-                _paint_exclusion = new QRadioButton("Paint Exclusion", this);
+                _paint_exclusion = new QRadioButton(QObject::tr("Paint Exclusion"), this);
                 _brush_type_group->addButton(_paint_exclusion);
                 brush_buttons_layout->addWidget(_paint_exclusion);
 
                 _paint_effect->setChecked(true);
                 _paint_effect->setAutoExclusive(true);
 
-                brush_layout->addWidget(new QLabel("Radius:", _brush_grup_box));
+                brush_layout->addWidget(new QLabel(QObject::tr("Radius:"), _brush_grup_box));
                 _effect_radius_slider = new Noggit::Ui::Tools::UiCommon::ExtendedSlider(_brush_grup_box);
                 _effect_radius_slider->setPrefix("");
                 _effect_radius_slider->setRange(0, 1000);
@@ -744,7 +744,7 @@ namespace Noggit
                         return;
 
                     QMenu menu(_object_list);
-                    QAction* clear_action = menu.addAction("Clear slot");
+                    QAction* clear_action = menu.addAction(QObject::tr("Clear slot"));
                     if (menu.exec(_object_list->mapToGlobal(pos)) == clear_action)
                     {
                         item->setText(STRING_EMPTY_DISPLAY);
@@ -1371,7 +1371,7 @@ namespace Noggit
             normalized.replace('\\', '/');
             if (!normalized.startsWith("world/nodxt/detail/", Qt::CaseInsensitive))
             {
-                QMessageBox::warning(this, "Ground Effect Doodad"
+                QMessageBox::warning(this, QObject::tr("Ground Effect Doodad")
                     , "Detail doodads must be models under world\\nodxt\\detail\\.\nThe client resolves the dbc filename relative to that folder, so this model would never render.");
                 return;
             }
@@ -1561,7 +1561,7 @@ namespace Noggit
             int const index = _effect_sets_list->currentIndex().row();
             if (_loaded_effects.empty() || index < 0 || index >= static_cast<int>(_loaded_effects.size()))
             {
-                QMessageBox::information(this, "Duplicate Ground Effect Set", "Select a set to duplicate first.");
+                QMessageBox::information(this, QObject::tr("Duplicate Ground Effect Set"), QObject::tr("Select a set to duplicate first."));
                 return;
             }
 
@@ -1578,7 +1578,7 @@ namespace Noggit
             int const index = _effect_sets_list->currentIndex().row();
             if (_loaded_effects.empty() || index < 0 || index >= static_cast<int>(_loaded_effects.size()))
             {
-                QMessageBox::information(this, "Delete Ground Effect Set", "Select a set to delete first.");
+                QMessageBox::information(this, QObject::tr("Delete Ground Effect Set"), QObject::tr("Select a set to delete first."));
                 return;
             }
 
@@ -1587,7 +1587,7 @@ namespace Noggit
             if (set.ID)
             {
                 if (QMessageBox::question(this
-                    , "Delete Ground Effect Set"
+                    , QObject::tr("Delete Ground Effect Set")
                     , QString("Delete GroundEffectTexture record %1 from the dbc?\nEvery map using this id loses its effect (chunks referencing it spawn nothing).\nThis cannot be undone.").arg(set.ID)
                     , QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
                 {
@@ -1690,7 +1690,7 @@ namespace Noggit
             int const index = _effect_sets_list->currentIndex().row();
             if (_loaded_effects.empty() || index < 0 || index >= static_cast<int>(_loaded_effects.size()))
             {
-                QMessageBox::information(this, "Save Ground Effect Set", "Select or create a set first.");
+                QMessageBox::information(this, QObject::tr("Save Ground Effect Set"), QObject::tr("Select or create a set first."));
                 return;
             }
 
@@ -1709,7 +1709,7 @@ namespace Noggit
 
             if (!any_doodad)
             {
-                QMessageBox::information(this, "Save Ground Effect Set", "The set needs at least one doodad.");
+                QMessageBox::information(this, QObject::tr("Save Ground Effect Set"), QObject::tr("The set needs at least one doodad."));
                 return;
             }
 
@@ -1717,15 +1717,15 @@ namespace Noggit
 
             QDialog save_dialog(this);
             save_dialog.setWindowFlags(Qt::Dialog | Qt::WindowCloseButtonHint);
-            save_dialog.setWindowTitle("Save Ground Effect Set");
+            save_dialog.setWindowTitle(QObject::tr("Save Ground Effect Set"));
             auto dialog_layout = new QVBoxLayout(&save_dialog);
-            dialog_layout->addWidget(new QLabel("GroundEffectTexture Id : ", &save_dialog));
+            dialog_layout->addWidget(new QLabel(QObject::tr("GroundEffectTexture Id : "), &save_dialog));
             auto id_spinbox = new QSpinBox(&save_dialog);
             id_spinbox->setRange(1, std::numeric_limits<int>::max());
             id_spinbox->setValue(set.ID ? static_cast<int>(set.ID) : gGroundEffectTextureDB.getEmptyRecordID());
             dialog_layout->addWidget(id_spinbox);
-            dialog_layout->addWidget(new QLabel("Saving to an id that already exists overwrites that record\nfor every map using it.", &save_dialog));
-            auto save_button = new QPushButton("Save", &save_dialog);
+            dialog_layout->addWidget(new QLabel(QObject::tr("Saving to an id that already exists overwrites that record\nfor every map using it."), &save_dialog));
+            auto save_button = new QPushButton(QObject::tr("Save"), &save_dialog);
             dialog_layout->addWidget(save_button);
             connect(save_button, &QPushButton::clicked, &save_dialog, &QDialog::accept);
 
@@ -1791,14 +1791,14 @@ namespace Noggit
             auto effect = getSelectedGroundEffect();
             if (!effect.has_value() || !effect->ID)
             {
-                QMessageBox::information(this, "Apply Ground Effect", "Select a saved set first (unsaved sets have no id to apply).");
+                QMessageBox::information(this, QObject::tr("Apply Ground Effect"), QObject::tr("Select a saved set first (unsaved sets have no id to apply)."));
                 return;
             }
 
             std::string const texture = _texturing_tool->_current_texture->filename();
             if (texture.empty() || texture == STRING_EMPTY_TEXTURE)
             {
-                QMessageBox::information(this, "Apply Ground Effect", "Select a texture first.");
+                QMessageBox::information(this, QObject::tr("Apply Ground Effect"), QObject::tr("Select a texture first."));
                 return;
             }
 
@@ -1816,7 +1816,7 @@ namespace Noggit
                 texture = _texturing_tool->_current_texture->filename();
                 if (texture.empty() || texture == STRING_EMPTY_TEXTURE)
                 {
-                    QMessageBox::information(this, "Clear Ground Effects", "Select a texture first, or check \"All textures\".");
+                    QMessageBox::information(this, QObject::tr("Clear Ground Effects"), QObject::tr("Select a texture first, or check \"All textures\"."));
                     return;
                 }
             }
@@ -1842,7 +1842,7 @@ namespace Noggit
                 auto area_id = world->for_maybe_chunk_at(camera_pos, [](MapChunk* chunk) { return chunk->getAreaID(); });
                 if (!area_id.has_value())
                 {
-                    QMessageBox::information(this, "Apply Ground Effect", "The camera is not over a loaded tile.");
+                    QMessageBox::information(this, QObject::tr("Apply Ground Effect"), QObject::tr("The camera is not over a loaded tile."));
                     return;
                 }
 

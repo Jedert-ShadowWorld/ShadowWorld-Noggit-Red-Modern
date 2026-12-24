@@ -88,9 +88,9 @@ namespace Noggit::Application
 			{
 				QMessageBox msgBox;
 				msgBox.setIcon(QMessageBox::Critical);
-				msgBox.setWindowTitle("Application Path Error");
-				msgBox.setText("Application execution path contains special characters, noggit only supports standard english characters, move Noggit to a valid path."
-					"\nThe application will now close.");
+				msgBox.setWindowTitle(QObject::tr("Application Path Error"));
+				msgBox.setText(QObject::tr("Application execution path contains special characters, noggit only supports standard english characters, move Noggit to a valid path."
+					"\nThe application will now close."));
 				msgBox.setStandardButtons(QMessageBox::Ok);
 				msgBox.exec();
 
@@ -189,7 +189,7 @@ namespace Noggit::Application
  					  {
  						QMessageBox msgBox;
  						msgBox.setIcon(QMessageBox::Critical);
- 						msgBox.setWindowTitle("Outdated Redistributable");
+						msgBox.setWindowTitle(QObject::tr("Outdated Redistributable"));
  						msgBox.setTextFormat(Qt::RichText);   //this is what makes the links clickable
  
  						QString message = "Your Microsoft Visual C++ Redistributable x64 is outdated. "
@@ -235,8 +235,8 @@ namespace Noggit::Application
     if (!probe)
     {
       LogError << "Cannot initialize desktop OpenGL 4.1 Core or newer." << std::endl;
-      QMessageBox::critical(nullptr, "OpenGL Context Error",
-                            "Noggit requires OpenGL 4.1 Core or newer. Check your graphics driver.");
+      QMessageBox::critical(nullptr, QObject::tr("OpenGL Context Error"),
+                            QObject::tr("Noggit requires OpenGL 4.1 Core or newer. Check your graphics driver."));
       return false;
     }
 
@@ -273,7 +273,7 @@ namespace Noggit::Application
 	  if (qApp)
 	  {
 		  QMessageBox::critical(nullptr
-			  , "std::terminate"
+			  , QObject::tr("std::terminate")
 			  , QString::fromStdString(reason)
 			  , QMessageBox::Close
 			  , QMessageBox::Close

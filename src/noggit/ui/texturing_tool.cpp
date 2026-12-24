@@ -91,7 +91,7 @@ namespace Noggit
       auto slider_layout_right(new QVBoxLayout(tool_widget));
       slider_layout->addLayout(slider_layout_right, 0, 1);
 
-      slider_layout_left->addWidget(new QLabel("Hardness:", tool_widget));
+      slider_layout_left->addWidget(new QLabel(QObject::tr("Hardness:"), tool_widget));
       _hardness_slider = new Noggit::Ui::Tools::UiCommon::ExtendedSlider(tool_widget);
       _hardness_slider->setPrefix("");
       _hardness_slider->setRange (0, 1);
@@ -100,7 +100,7 @@ namespace Noggit
       _hardness_slider->setValue(0.5f);
       slider_layout_left->addWidget(_hardness_slider);
 
-      slider_layout_left->addWidget(new QLabel("Radius:", tool_widget));
+      slider_layout_left->addWidget(new QLabel(QObject::tr("Radius:"), tool_widget));
       _radius_slider = new Noggit::Ui::Tools::UiCommon::ExtendedSlider(tool_widget);
       _radius_slider->setPrefix("");
       _radius_slider->setRange (0, 1000);
@@ -108,7 +108,7 @@ namespace Noggit
       _radius_slider->setValue(_texture_brush.getRadius());
       slider_layout_left->addWidget (_radius_slider);
 
-      slider_layout_left->addWidget(new QLabel("Pressure:", tool_widget));
+      slider_layout_left->addWidget(new QLabel(QObject::tr("Pressure:"), tool_widget));
       _pressure_slider = new Noggit::Ui::Tools::UiCommon::ExtendedSlider(tool_widget);
       _pressure_slider->setPrefix("");
       _pressure_slider->setRange (0, 1.0f);
@@ -116,10 +116,10 @@ namespace Noggit
       _pressure_slider->setValue (0.9f);
       slider_layout_left->addWidget (_pressure_slider);
 
-      slider_layout_right->addWidget(new QLabel("Opacity:", tool_widget));
+      slider_layout_right->addWidget(new QLabel(QObject::tr("Opacity:"), tool_widget));
       _brush_level_slider = new OpacitySlider(Qt::Orientation::Vertical, tool_widget);
       _brush_level_slider->setRange (0, 255);
-      _brush_level_slider->setToolTip("Opacity");
+      _brush_level_slider->setToolTip(QObject::tr("Opacity"));
       _brush_level_slider->setSliderPosition (_brush_level);
 
       _brush_level_slider->setObjectName("texturing_brush_level_slider");
@@ -156,7 +156,7 @@ namespace Noggit
       QSettings settings;
       bool use_classic_ui = settings.value("classicUI", false).toBool();
 
-      _show_unpaintable_chunks_cb = new QCheckBox("Show unpaintable chunks", tool_widget);
+      _show_unpaintable_chunks_cb = new QCheckBox(QObject::tr("Show unpaintable chunks"), tool_widget);
       _show_unpaintable_chunks_cb->setChecked(false);
       if (!use_classic_ui)
           _show_unpaintable_chunks_cb->hide();
@@ -169,7 +169,7 @@ namespace Noggit
           });
 
       // spray
-      _spray_mode_group = new QGroupBox("Spray", tool_widget);
+      _spray_mode_group = new QGroupBox(QObject::tr("Spray"), tool_widget);
       _spray_mode_group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
       _spray_mode_group->setCheckable(true);
       tool_layout->addWidget (_spray_mode_group);
@@ -178,14 +178,14 @@ namespace Noggit
       auto spray_layout (new QFormLayout (_spray_content));
       _spray_mode_group->setLayout(spray_layout);
 
-      _inner_radius_cb = new QCheckBox("Inner radius", _spray_content);
+      _inner_radius_cb = new QCheckBox(QObject::tr("Inner radius"), _spray_content);
       spray_layout->addRow(_inner_radius_cb);
 
       _spray_size_spin = new QDoubleSpinBox (_spray_content);
       _spray_size_spin->setRange (1.0f, 40.0f);
       _spray_size_spin->setDecimals (2);
       _spray_size_spin->setValue (_spray_size);
-      spray_layout->addRow ("Size:", _spray_size_spin);
+      spray_layout->addRow (QObject::tr("Size:"), _spray_size_spin);
 
       _spray_size_slider = new QSlider (Qt::Orientation::Horizontal, _spray_content);
       _spray_size_slider->setRange (100, 40 * 100);
@@ -196,7 +196,7 @@ namespace Noggit
       _spray_pressure_spin->setRange (0.0f, 10.0);
       _spray_pressure_spin->setDecimals (2);
       _spray_pressure_spin->setValue (_spray_pressure);
-      spray_layout->addRow ("Pressure:", _spray_pressure_spin);
+      spray_layout->addRow (QObject::tr("Pressure:"), _spray_pressure_spin);
 
       _spray_pressure_slider = new QSlider (Qt::Orientation::Horizontal, _spray_content);
       _spray_pressure_slider->setRange (0, 10 * 100);
@@ -222,7 +222,7 @@ namespace Noggit
 
       tool_layout->setAlignment(_image_mask_group, Qt::AlignTop);
 
-      auto quick_palette_btn (new QPushButton("Quick Palette", this));
+      auto quick_palette_btn (new QPushButton(QObject::tr("Quick Palette"), this));
       tool_layout->addWidget(quick_palette_btn);
       tool_layout->setAlignment(quick_palette_btn, Qt::AlignTop);
 
@@ -232,7 +232,7 @@ namespace Noggit
       bool const retail = client_data->version() == BlizzardArchive::ClientVersion::RETAIL;
 
       // Define UI elements regardless of modern_features being enabled because they're used later on as well.
-      _heightmapping_group = new QGroupBox("Height Mapping", tool_widget);
+      _heightmapping_group = new QGroupBox(QObject::tr("Height Mapping"), tool_widget);
       _heightmapping_group->setVisible(modern_features);
 
       auto heightmapping_scale_spin = new QDoubleSpinBox(_heightmapping_group);
@@ -244,7 +244,7 @@ namespace Noggit
       auto heightmapping_heightoffset_spin = new QDoubleSpinBox(_heightmapping_group);
       heightmapping_heightoffset_spin->setVisible(modern_features);
 
-      QPushButton* _heightmapping_copy_btn = new QPushButton("Copy to JSON", this);
+      QPushButton* _heightmapping_copy_btn = new QPushButton(QObject::tr("Copy to JSON"), this);
       _heightmapping_copy_btn->setVisible(modern_features);
 
       if (modern_features)
@@ -256,33 +256,33 @@ namespace Noggit
           heightmapping_scale_spin->setSingleStep(1);
           heightmapping_scale_spin->setDecimals(0);
           heightmapping_scale_spin->setValue(0);
-          heightmapping_group_layout->addRow("Scale:", heightmapping_scale_spin);
+          heightmapping_group_layout->addRow(QObject::tr("Scale:"), heightmapping_scale_spin);
 
           heightmapping_heightscale_spin->setRange(-512, 512);
           heightmapping_heightscale_spin->setSingleStep(0.1);
           heightmapping_heightscale_spin->setDecimals(3);
           heightmapping_heightscale_spin->setValue(0);
-          heightmapping_group_layout->addRow("Height Scale:", heightmapping_heightscale_spin);
+          heightmapping_group_layout->addRow(QObject::tr("Height Scale:"), heightmapping_heightscale_spin);
 
           heightmapping_heightoffset_spin->setRange(-512, 512);
           heightmapping_heightoffset_spin->setSingleStep(0.1);
           heightmapping_heightoffset_spin->setDecimals(3);
           heightmapping_heightoffset_spin->setValue(1);
-          heightmapping_group_layout->addRow("Height Offset:", heightmapping_heightoffset_spin);
+          heightmapping_group_layout->addRow(QObject::tr("Height Offset:"), heightmapping_heightoffset_spin);
 
           auto heightmapping_btngroup_layout(new QVBoxLayout(_heightmapping_group));
           auto heightmapping_buttons_widget = new QWidget(_heightmapping_group);
           heightmapping_buttons_widget->setLayout(heightmapping_btngroup_layout);
 
-          auto wrap_label = new QLabel("Note: This doesn't save to .cfg, use copy and do it manually.", _heightmapping_group);
+          auto wrap_label = new QLabel(QObject::tr("Note: This doesn't save to .cfg, use copy and do it manually."), _heightmapping_group);
           wrap_label->setWordWrap(true);
           heightmapping_group_layout->addRow(wrap_label);
 
-          _heightmapping_apply_global_btn = new QPushButton("Apply (Global)", this);
+          _heightmapping_apply_global_btn = new QPushButton(QObject::tr("Apply (Global)"), this);
           _heightmapping_apply_global_btn->setFixedHeight(30);
           heightmapping_btngroup_layout->addWidget(_heightmapping_apply_global_btn);
 
-          _heightmapping_apply_adt_btn = new QPushButton("Apply (Current ADT)", this);
+          _heightmapping_apply_adt_btn = new QPushButton(QObject::tr("Apply (Current ADT)"), this);
           _heightmapping_apply_adt_btn->setFixedHeight(30);
           heightmapping_btngroup_layout->addWidget(_heightmapping_apply_adt_btn);
 
@@ -317,7 +317,7 @@ namespace Noggit
       auto anim_widget (new QWidget (this));
       auto anim_layout (new QFormLayout (anim_widget));
 
-      _anim_group = new QGroupBox("Add anim", anim_widget);
+      _anim_group = new QGroupBox(QObject::tr("Add anim"), anim_widget);
       _anim_group->setCheckable(true);
       _anim_group->setChecked(_anim_prop.get());
 
@@ -329,9 +329,9 @@ namespace Noggit
       anim_speed_slider->setTickInterval(1);
       anim_speed_slider->setTickPosition(QSlider::TickPosition::TicksBothSides);
       anim_speed_slider->setValue(_anim_speed_prop.get());
-      anim_group_layout->addRow("Speed:", anim_speed_slider);
+      anim_group_layout->addRow(QObject::tr("Speed:"), anim_speed_slider);
 
-      anim_group_layout->addRow(new QLabel("Orientation:", _anim_group));
+      anim_group_layout->addRow(new QLabel(QObject::tr("Orientation:"), _anim_group));
 
       auto anim_orientation_dial = new QDial(_anim_group);
       anim_orientation_dial->setRange(0, 8);
@@ -345,9 +345,9 @@ namespace Noggit
       auto overbright_cb = new CheckBox("Overbright", &_overbright_prop, anim_widget);
       anim_layout->addRow(overbright_cb);
 
-      tabs->addTab(tool_widget, "Paint");
-      tabs->addTab(_texture_switcher, "Swap");
-      tabs->addTab(anim_widget, "Anim");
+      tabs->addTab(tool_widget, QObject::tr("Paint"));
+      tabs->addTab(_texture_switcher, QObject::tr("Swap"));
+      tabs->addTab(anim_widget, QObject::tr("Anim"));
       tabs->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
       
       layout->addWidget(tabs);
@@ -564,8 +564,8 @@ namespace Noggit
 
                   QMessageBox::information
                   (nullptr
-                      , "Copied"
-                      , "JSON Copied to Clipboard",
+                      , QObject::tr("Copied")
+                      , QObject::tr("JSON Copied to Clipboard"),
                       QMessageBox::Ok
                   );
 

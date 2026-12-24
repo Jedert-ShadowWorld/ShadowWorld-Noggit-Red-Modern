@@ -52,7 +52,7 @@ namespace Noggit
             _radius_spin->setDecimals(2);
             _radius_spin->setValue(_radius);
 
-            layout->addRow("Brush Radius:", _radius_spin);
+            layout->addRow(QObject::tr("Brush Radius:"), _radius_spin);
 
             _radius_slider = new QSlider(Qt::Orientation::Horizontal, this);
             _radius_slider->setRange(0, 1000);
@@ -63,17 +63,17 @@ namespace Noggit
             _area_tree = new QTreeWidget(this);
             //_area_tree->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
-            QPushButton* edit_area_button = new QPushButton("Edit selected Area", this);
+            QPushButton* edit_area_button = new QPushButton(QObject::tr("Edit selected Area"), this);
             edit_area_button->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::cog));
-            QPushButton* add_zone_button = new QPushButton("Add a new Zone(parent Area)", this);
+            QPushButton* add_zone_button = new QPushButton(QObject::tr("Add a new Zone(parent Area)"), this);
             add_zone_button->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::plus));
-            QPushButton* add_subzone_button = new QPushButton("Add a new Subzone(selected as Parent)", this);
+            QPushButton* add_subzone_button = new QPushButton(QObject::tr("Add a new Subzone(selected as Parent)"), this);
             add_subzone_button->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::plus));
 
             _area_editor = new AreaEditor(this);
 
             layout->addRow(_radius_slider);
-            layout->addRow("Filter :", _area_tree_filter);
+            layout->addRow(QObject::tr("Filter :"), _area_tree_filter);
             layout->addRow(_area_tree);
             layout->addRow(edit_area_button);
             layout->addRow(add_zone_button);
@@ -342,21 +342,21 @@ namespace Noggit
 
             QDialog* zone_create_params = new QDialog(this);
             zone_create_params->setWindowFlags(Qt::Dialog | Qt::WindowCloseButtonHint);
-            zone_create_params->setWindowTitle("New Zone settings");
+            zone_create_params->setWindowTitle(QObject::tr("New Zone settings"));
             QVBoxLayout* zone_create_params_layout = new QVBoxLayout(zone_create_params);
 
-            zone_create_params_layout->addWidget(new QLabel("AreaTable Id : ", zone_create_params));
+            zone_create_params_layout->addWidget(new QLabel(QObject::tr("AreaTable Id : "), zone_create_params));
             QSpinBox* params_id_spinbox = new QSpinBox(zone_create_params);
             params_id_spinbox->setRange(1, std::numeric_limits<int>::max());
             params_id_spinbox->setValue(new_id);
             zone_create_params_layout->addWidget(params_id_spinbox);
 
-            zone_create_params_layout->addWidget(new QLabel("Zone Name : ", zone_create_params));
+            zone_create_params_layout->addWidget(new QLabel(QObject::tr("Zone Name : "), zone_create_params));
             QLineEdit* params_name_ledit = new QLineEdit(zone_create_params);
-            params_name_ledit->setText("Unnamed Noggit Zone");
+            params_name_ledit->setText(QObject::tr("Unnamed Noggit Zone"));
             zone_create_params_layout->addWidget(params_name_ledit);
 
-            QPushButton* params_okay = new QPushButton("Create new Zone", zone_create_params);
+            QPushButton* params_okay = new QPushButton(QObject::tr("Create new Zone"), zone_create_params);
             zone_create_params_layout->addWidget(params_okay);
 
             connect(params_okay, &QPushButton::clicked
@@ -371,8 +371,8 @@ namespace Noggit
                     {
                         QMessageBox::warning
                         (nullptr
-                            , "ID already in use"
-                            , "Id is already used, use a different one"
+                            , QObject::tr("ID already in use")
+                            , QObject::tr("Id is already used, use a different one")
                             , QMessageBox::Ok
                         );
                     }
@@ -422,8 +422,8 @@ namespace Noggit
             {
                 QMessageBox::information
                 (nullptr
-                    , "Wrong Parent type"
-                    , "The parent must be a Zone, not a Subzone."
+                    , QObject::tr("Wrong Parent type")
+                    , QObject::tr("The parent must be a Zone, not a Subzone.")
                     , QMessageBox::Ok
                 );
                 return;
@@ -433,21 +433,21 @@ namespace Noggit
 
             QDialog* zone_create_params = new QDialog(this);
             zone_create_params->setWindowFlags(Qt::Dialog | Qt::WindowCloseButtonHint);
-            zone_create_params->setWindowTitle("New Zone settings");
+            zone_create_params->setWindowTitle(QObject::tr("New Zone settings"));
             QVBoxLayout* zone_create_params_layout = new QVBoxLayout(zone_create_params);
 
-            zone_create_params_layout->addWidget(new QLabel("AreaTable Id : ", zone_create_params));
+            zone_create_params_layout->addWidget(new QLabel(QObject::tr("AreaTable Id : "), zone_create_params));
             QSpinBox* params_id_spinbox = new QSpinBox(zone_create_params);
             params_id_spinbox->setRange(1, std::numeric_limits<int>::max());
             params_id_spinbox->setValue(new_id);
             zone_create_params_layout->addWidget(params_id_spinbox);
 
-            zone_create_params_layout->addWidget(new QLabel("Subzone Name : ", zone_create_params));
+            zone_create_params_layout->addWidget(new QLabel(QObject::tr("Subzone Name : "), zone_create_params));
             QLineEdit* params_name_ledit = new QLineEdit(zone_create_params);
-            params_name_ledit->setText("Unnamed Noggit Subzone");
+            params_name_ledit->setText(QObject::tr("Unnamed Noggit Subzone"));
             zone_create_params_layout->addWidget(params_name_ledit);
 
-            QPushButton* params_okay = new QPushButton("Create new Subzone", zone_create_params);
+            QPushButton* params_okay = new QPushButton(QObject::tr("Create new Subzone"), zone_create_params);
             zone_create_params_layout->addWidget(params_okay);
 
             connect(params_okay, &QPushButton::clicked
@@ -460,8 +460,8 @@ namespace Noggit
                     {
                         QMessageBox::warning
                         (nullptr
-                            , "ID already in use"
-                            , "Id is already used, use a different one"
+                            , QObject::tr("ID already in use")
+                            , QObject::tr("Id is already used, use a different one")
                             , QMessageBox::Ok
                         );
                     }
@@ -509,13 +509,13 @@ namespace Noggit
         AreaEditor::AreaEditor(QWidget* parent) 
         : QWidget(parent)
         {
-            setWindowTitle("Area Editor");
+            setWindowTitle(QObject::tr("Area Editor"));
             setWindowFlags(Qt::Dialog);
             // setWindowFlags(Qt::Widget);
 
             auto main_layout = new QHBoxLayout(this);
 
-            QGroupBox* area_settings_group = new QGroupBox("Area Settings", this);
+            QGroupBox* area_settings_group = new QGroupBox(QObject::tr("Area Settings"), this);
             main_layout->addWidget(area_settings_group);
             auto layout = new QFormLayout(area_settings_group);
             // main_layout->addLayout(layout);
@@ -523,11 +523,11 @@ namespace Noggit
             _area_id_label = new QLabel("0", this);
             _area_id_label->setEnabled(false);
 
-            _parent_area_label = new QLabel("-NONE-", area_settings_group);
+            _parent_area_label = new QLabel(QObject::tr("-NONE-"), area_settings_group);
             _parent_area_label->setEnabled(false);
 
             // auto parent_set_layout = new QHBoxLayout(this);
-            _set_parent_button = new QPushButton("Set Selected Zone as Parent", area_settings_group);
+            _set_parent_button = new QPushButton(QObject::tr("Set Selected Zone as Parent"), area_settings_group);
             // QPushButton* unset_parent_button = new QPushButton("Unset Parent", this);
             // parent_set_layout->addWidget(set_parent_button);
             // parent_set_layout->addWidget(unset_parent_button);
@@ -545,10 +545,10 @@ namespace Noggit
             // faction group
             // read FactionGroup.dbc or just hardcode?
             _faction_group_combobox = new QComboBox(this);
-            _faction_group_combobox->addItem("Contested"); // 0
-            _faction_group_combobox->addItem("Alliance"); // 2
-            _faction_group_combobox->addItem("Horde"); // 4
-            _faction_group_combobox->addItem("Horde & Alliance"); // mask : 2 + 4
+            _faction_group_combobox->addItem(QObject::tr("Contested")); // 0
+            _faction_group_combobox->addItem(QObject::tr("Alliance")); // 2
+            _faction_group_combobox->addItem(QObject::tr("Horde")); // 4
+            _faction_group_combobox->addItem(QObject::tr("Horde & Alliance")); // mask : 2 + 4
 
             // _liquid_type_water_combobox = new QComboBox(this);
             // _liquid_type_water_combobox->addItem("None");
@@ -580,10 +580,10 @@ namespace Noggit
             // }
 
             _sound_provider_preferences_cbbox = new QComboBox(this);
-            _sound_provider_preferences_cbbox->addItem("None");
+            _sound_provider_preferences_cbbox->addItem(QObject::tr("None"));
 
             _underwater_sound_provider_preferences_cbbox = new QComboBox(this);
-            _underwater_sound_provider_preferences_cbbox->addItem("None");
+            _underwater_sound_provider_preferences_cbbox->addItem(QObject::tr("None"));
             for (DBCFile::Iterator i = gSoundProviderPreferencesDB.begin(); i != gSoundProviderPreferencesDB.end(); ++i)
             {
                 std::stringstream ss;
@@ -593,28 +593,28 @@ namespace Noggit
                 _underwater_sound_provider_preferences_cbbox->addItem(ss.str().c_str());
             }
 
-            _sound_ambiance_day_button = new QPushButton("-None-", this);
+            _sound_ambiance_day_button = new QPushButton(QObject::tr("-None-"), this);
             _sound_ambiance_day_button->setProperty("id", 0);
             connect(_sound_ambiance_day_button, &QPushButton::clicked, [=]() {
                 auto window = new SoundEntryPickerWindow(_sound_ambiance_day_button, SoundEntryTypes::ZONE_AMBIENCE, false, this);
                 window->show();
                 });
 
-            _sound_ambiance_night_button = new QPushButton("-None-", this);
+            _sound_ambiance_night_button = new QPushButton(QObject::tr("-None-"), this);
             _sound_ambiance_night_button->setProperty("id", 0);
             connect(_sound_ambiance_night_button, &QPushButton::clicked, [=]() {
                 auto window = new SoundEntryPickerWindow(_sound_ambiance_night_button, SoundEntryTypes::ZONE_AMBIENCE, false, this);
                 window->show();
                 });
 
-            _zone_music_button = new QPushButton("-None-", this);
+            _zone_music_button = new QPushButton(QObject::tr("-None-"), this);
             _zone_music_button->setProperty("id", 0);
             connect(_zone_music_button, &QPushButton::clicked, [=]() {
                 auto window = new ZoneMusicPickerWindow(_zone_music_button, this);
                 window->show();
                 });
 
-            _zone_intro_music_button = new QPushButton("-None-", this);
+            _zone_intro_music_button = new QPushButton(QObject::tr("-None-"), this);
             _zone_intro_music_button->setProperty("id", 0);
             connect(_zone_intro_music_button, &QPushButton::clicked, [=]() {
                 auto window = new ZoneIntroMusicPickerWindow(_zone_intro_music_button, this);
@@ -636,22 +636,22 @@ namespace Noggit
             _min_elevation_spinbox->setRange(-5000, 5000); // only 3 known values : -5000, -500, 1000
             _min_elevation_spinbox->setSingleStep(100);
 
-            advancedOptions_layout->addRow("Min Elevation:", _min_elevation_spinbox);
-            advancedOptions_layout->addRow("Ambiant Multiplier:", _ambiant_multiplier);
+            advancedOptions_layout->addRow(QObject::tr("Min Elevation:"), _min_elevation_spinbox);
+            advancedOptions_layout->addRow(QObject::tr("Ambiant Multiplier:"), _ambiant_multiplier);
             // advancedOptions_layout->addRow("Water Liquid Type override:", _liquid_type_water_combobox);
             // advancedOptions_layout->addRow("Ocean Liquid Type override:", _liquid_type_ocean_combobox);
             // advancedOptions_layout->addRow("Magma Liquid Type override:", _liquid_type_magma_combobox);
             // advancedOptions_layout->addRow("Slime Liquid Type override:", _liquid_type_slime_combobox);
-            advancedOptions_layout->addRow("Sound Provider Preference:", _sound_provider_preferences_cbbox);
-            advancedOptions_layout->addRow("Underwater Sound Provider Preference:", _underwater_sound_provider_preferences_cbbox);
+            advancedOptions_layout->addRow(QObject::tr("Sound Provider Preference:"), _sound_provider_preferences_cbbox);
+            advancedOptions_layout->addRow(QObject::tr("Underwater Sound Provider Preference:"), _underwater_sound_provider_preferences_cbbox);
 
 
-            QPushButton* save_area_button = new QPushButton("Save changes (write DBC)", this);
+            QPushButton* save_area_button = new QPushButton(QObject::tr("Save changes (write DBC)"), this);
             // TODO : unset parent button?
 
             // flags tab **************************//
 
-            QGroupBox* area_flags_group = new QGroupBox("Flags", this);
+            QGroupBox* area_flags_group = new QGroupBox(QObject::tr("Flags"), this);
             main_layout->addWidget(area_flags_group);
             auto flags_layout = new QVBoxLayout(area_flags_group);
 
@@ -665,7 +665,7 @@ namespace Noggit
 
             for (int i = 0; i < 31; ++i)
             {
-                QCheckBox* flag_checkbox = new QCheckBox(QString::fromStdString(area_flags_names.at(i)), this);
+                QCheckBox* flag_checkbox = new QCheckBox(QObject::tr(area_flags_names.at(i).c_str()), this);
                 flags_checkboxes[i] = flag_checkbox;
 
                 flags_layout->addWidget(flag_checkbox);
@@ -687,17 +687,17 @@ namespace Noggit
             flags_checkboxes[20]->setHidden(true); // tournement realm thingy, useless for pservers
             flags_checkboxes[17]->setHidden(true); // "Area not in use", prob some blizz dev stuff
             //************************************//
-            layout->addRow("Area ID:", _area_id_label);
-            layout->addRow("Area Name:", _area_name);
+            layout->addRow(QObject::tr("Area ID:"), _area_id_label);
+            layout->addRow(QObject::tr("Area Name:"), _area_name);
             layout->addWidget(_set_parent_button);
-            layout->addRow("Parent Area ID:", _parent_area_label);
-            layout->addRow("Faction Group:", _faction_group_combobox);
-            layout->addRow("Exploration Level:", _exploration_level_spinbox);
-            layout->addRow("Zone Music:", _zone_music_button);
-            layout->addRow("Zone Intro Music:", _zone_intro_music_button);
-            layout->addRow("Sound Ambience Day:", _sound_ambiance_day_button);
-            layout->addRow("Sound Ambience Night:", _sound_ambiance_night_button);
-            layout->addRow(new QLabel("If only day or night is set but not the other, the other will be saved as the same sound."));
+            layout->addRow(QObject::tr("Parent Area ID:"), _parent_area_label);
+            layout->addRow(QObject::tr("Faction Group:"), _faction_group_combobox);
+            layout->addRow(QObject::tr("Exploration Level:"), _exploration_level_spinbox);
+            layout->addRow(QObject::tr("Zone Music:"), _zone_music_button);
+            layout->addRow(QObject::tr("Zone Intro Music:"), _zone_intro_music_button);
+            layout->addRow(QObject::tr("Sound Ambience Day:"), _sound_ambiance_day_button);
+            layout->addRow(QObject::tr("Sound Ambience Night:"), _sound_ambiance_night_button);
+            layout->addRow(new QLabel(QObject::tr("If only day or night is set but not the other, the other will be saved as the same sound.")));
 
             layout->addRow(AdvancedOptionsBox);
             layout->addRow(save_area_button);
@@ -728,8 +728,8 @@ namespace Noggit
                     QMessageBox messagebox;
                     messagebox.setIcon(QMessageBox::Information);
                     messagebox.setWindowIcon(QIcon(":/icon"));
-                    messagebox.setWindowTitle("Wrong Parent type");
-                    messagebox.setText("The parent must be a Zone, not a Subzone.");
+                    messagebox.setWindowTitle(QObject::tr("Wrong Parent type"));
+                    messagebox.setText(QObject::tr("The parent must be a Zone, not a Subzone."));
                     messagebox.exec();
                     return;
                 }
@@ -795,7 +795,7 @@ namespace Noggit
                     _parent_area_label->setText(ss.str().c_str());
                 }
                 else
-                    _parent_area_label->setText("-NONE-");
+                    _parent_area_label->setText(QObject::tr("-NONE-"));
 
                 // hide some UI if not subzone
                 _set_parent_button->setHidden(_parent_area_id ? false : true);
@@ -860,7 +860,7 @@ namespace Noggit
                 }
                 else
                 {
-                    _zone_music_button->setText("-NONE-");
+                    _zone_music_button->setText(QObject::tr("-NONE-"));
                     _zone_music_button->setProperty("id", 0);
                 }
 
@@ -876,7 +876,7 @@ namespace Noggit
                 else
                 {
                     _zone_intro_music_button->setProperty("id", 0);
-                    _zone_intro_music_button->setText("-NONE-");
+                    _zone_intro_music_button->setText(QObject::tr("-NONE-"));
                 }
 
                 int sound_ambiance_id = record.getInt(AreaDB::SoundAmbience);
@@ -895,7 +895,7 @@ namespace Noggit
                     }
                     else
                     {
-                        _sound_ambiance_day_button->setText("-NONE-");
+                        _sound_ambiance_day_button->setText(QObject::tr("-NONE-"));
                         _sound_ambiance_day_button->setProperty("id", 0);
                     }
 
@@ -910,16 +910,16 @@ namespace Noggit
                     }
                     else
                     {
-                        _sound_ambiance_night_button->setText("-NONE-");
+                        _sound_ambiance_night_button->setText(QObject::tr("-NONE-"));
                         _sound_ambiance_night_button->setProperty("id", 0);
                     }
                 }
                 else
                 {
                     _sound_ambiance_day_button->setProperty("id", 0);
-                    _sound_ambiance_day_button->setText("-NONE-");
+                    _sound_ambiance_day_button->setText(QObject::tr("-NONE-"));
                     _sound_ambiance_night_button->setProperty("id", 0);
-                    _sound_ambiance_night_button->setText("-NONE-");
+                    _sound_ambiance_night_button->setText(QObject::tr("-NONE-"));
                 }
             }
             catch (AreaDB::NotFound)

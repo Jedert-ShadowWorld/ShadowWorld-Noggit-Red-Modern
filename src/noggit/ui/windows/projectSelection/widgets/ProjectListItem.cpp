@@ -87,7 +87,7 @@ namespace Noggit::Ui::Widget
       _project_favorite_icon = new QLabel("", this);
       _project_favorite_icon->setPixmap(FontAwesomeIcon(FontAwesome::star).pixmap(QSize(16, 16)));
       _project_favorite_icon->setAlignment(Qt::AlignRight | Qt::AlignTop);
-      _project_favorite_icon->setToolTip("Favorite project — auto-load enabled");
+      _project_favorite_icon->setToolTip(QObject::tr("Favorite project — auto-load enabled"));
 
       auto colour = new QGraphicsColorizeEffect(this);
       colour->setColor(QColor(221, 170, 255));

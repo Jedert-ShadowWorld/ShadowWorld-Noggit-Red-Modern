@@ -154,8 +154,8 @@ void LogicReturnNode::portDoubleClicked(PortType port_type, PortIndex port_index
     return;
 
   bool ok;
-  QString text = QInputDialog::getText(&_embedded_widget, "Rename port",
-                                       "Port name", QLineEdit::Normal,
+  QString text = QInputDialog::getText(&_embedded_widget, QObject::tr("Rename port"),
+                                       QObject::tr("Port name"), QLineEdit::Normal,
                                        _in_ports[port_index].caption, &ok, Qt::Dialog | Qt::FramelessWindowHint);
   if (ok && !text.isEmpty())
   {

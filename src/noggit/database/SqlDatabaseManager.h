@@ -156,8 +156,8 @@ namespace Noggit::Sql
       if (success && !report_only_error)
       {
         prompt.setIcon(QMessageBox::Information);
-        prompt.setText("Succesfully connected to MySQL database.");
-        prompt.setWindowTitle("Success");
+        prompt.setText(QObject::tr("Succesfully connected to MySQL database."));
+        prompt.setWindowTitle(QObject::tr("Success"));
 
         if (!report_only_error)
           prompt.exec();
@@ -165,8 +165,8 @@ namespace Noggit::Sql
       else if (!success)
       {
         prompt.setIcon(QMessageBox::Warning);
-        prompt.setText("Failed to load MySQL database, check your settings. \nIf you did not intend to use this feature, disable it in Noggit->settings->MySQL");
-        prompt.setWindowTitle("Noggit Database Error");
+        prompt.setText(QObject::tr("Failed to load MySQL database, check your settings. \nIf you did not intend to use this feature, disable it in Noggit->settings->MySQL"));
+        prompt.setWindowTitle(QObject::tr("Noggit Database Error"));
         // disable if connection is not valid
         // settings.value("project/mysql/client_db_enabled") = false;
 

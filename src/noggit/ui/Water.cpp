@@ -93,7 +93,7 @@ namespace Noggit
 
       auto layout (new QFormLayout (this));
 
-      auto brush_group(new QGroupBox("Brush", this));
+      auto brush_group(new QGroupBox(QObject::tr("Brush"), this));
       auto brush_layout (new QFormLayout (brush_group));
 
       _radius_spin = new QDoubleSpinBox (this);
@@ -102,7 +102,7 @@ namespace Noggit
               , [&] (float f) { _radius = f; }
               );
       _radius_spin->setValue(_radius);
-      brush_layout->addRow ("Radius", _radius_spin);
+      brush_layout->addRow (QObject::tr("Radius"), _radius_spin);
 
       waterType = new QComboBox(this);
 
@@ -168,7 +168,7 @@ namespace Noggit
 
       layout->addRow (brush_group);
 
-      auto angle_group (new QGroupBox ("Angled mode", this));
+      auto angle_group (new QGroupBox (QObject::tr("Angled mode"), this));
       angle_group->setCheckable (true);
       angle_group->setChecked (_angled_mode.get());
       
@@ -188,7 +188,7 @@ namespace Noggit
               , [&] (float f) { _angle = f; }
               );
       _angle_spin->setValue(_angle);
-      angle_layout->addRow ("Angle", _angle_spin);
+      angle_layout->addRow (QObject::tr("Angle"), _angle_spin);
 
       _orientation_spin = new QDoubleSpinBox (this);
       _orientation_spin->setRange (0.f, 360.f);
@@ -199,11 +199,11 @@ namespace Noggit
               , [&] (float f) { _orientation = f; }
               );
 
-      angle_layout->addRow ("Orienation", _orientation_spin);
+      angle_layout->addRow (QObject::tr("Orienation"), _orientation_spin);
 
       layout->addRow (angle_group);
 
-      auto lock_group (new QGroupBox ("Lock", this));
+      auto lock_group (new QGroupBox (QObject::tr("Lock"), this));
       lock_group->setCheckable (true);
       lock_group->setChecked (_locked.get());
       auto lock_layout (new QFormLayout (lock_group));
@@ -238,7 +238,7 @@ namespace Noggit
 
       layout->addRow(lock_group);
 
-      auto override_group (new QGroupBox ("Override", this));
+      auto override_group (new QGroupBox (QObject::tr("Override"), this));
       auto override_layout (new QFormLayout (override_group));
 
       override_layout->addWidget (new CheckBox ("Liquid ID", &_override_liquid_id, this));
@@ -246,16 +246,16 @@ namespace Noggit
 
       layout->addRow(override_group);
 
-      auto opacity_group (new QGroupBox ("Auto opacity", this));
+      auto opacity_group (new QGroupBox (QObject::tr("Auto opacity"), this));
       auto opacity_layout (new QFormLayout (opacity_group));
 
-      auto auto_button(new QRadioButton("Auto", this));
-      auto_button->setToolTip("Automatically uses river or ocean opacity based on liquid type.");
-      river_button = new QRadioButton ("River", this);
+      auto auto_button(new QRadioButton(QObject::tr("Auto"), this));
+      auto_button->setToolTip(QObject::tr("Automatically uses river or ocean opacity based on liquid type."));
+      river_button = new QRadioButton (QObject::tr("River"), this);
       river_button->setToolTip(std::to_string(RIVER_OPACITY_VALUE).c_str());
-      ocean_button = new QRadioButton ("Ocean", this);
+      ocean_button = new QRadioButton (QObject::tr("Ocean"), this);
       ocean_button->setToolTip(std::to_string(OCEAN_OPACITY_VALUE).c_str());
-      custom_button = new QRadioButton ("Custom factor:", this);
+      custom_button = new QRadioButton (QObject::tr("Custom factor:"), this);
 
       transparency_toggle = new QButtonGroup (this);
       transparency_toggle->addButton(auto_button, auto_opacity);
@@ -304,11 +304,11 @@ namespace Noggit
                             )
                         );
 
-      auto layer_group (new QGroupBox ("Layers", this));
+      auto layer_group (new QGroupBox (QObject::tr("Layers"), this));
       auto layer_layout (new QFormLayout (layer_group));
 
       layer_layout->addRow (new CheckBox("Show all layers", display_all_layers));
-      layer_layout->addRow (new QLabel("Current layer:", this));
+      layer_layout->addRow (new QLabel(QObject::tr("Current layer:"), this));
 
       waterLayer = new QSpinBox (this);
       waterLayer->setValue (current_layer->get());

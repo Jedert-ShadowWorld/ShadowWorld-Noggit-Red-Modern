@@ -82,7 +82,7 @@ namespace Noggit
       , _project(Project)
       , _map_id(mapId)
     {
-      setWindowTitle("Quick Access Texture Palette");
+      setWindowTitle(QObject::tr("Quick Access Texture Palette"));
       setWindowFlags(Qt::Tool | Qt::WindowStaysOnTopHint);
       setMinimumSize(330, 100);
       setAcceptDrops(true);
@@ -106,7 +106,7 @@ namespace Noggit
       QVBoxLayout* button_layout = new QVBoxLayout(this);
 
       _add_button = new QPushButton(this);
-      _add_button->setToolTip("Add Selected Texture");
+      _add_button->setToolTip(QObject::tr("Add Selected Texture"));
       _add_button->setIcon(FontAwesomeIcon(FontAwesome::plus));
       button_layout->addWidget(_add_button);
       connect(_add_button, &QAbstractButton::clicked, this, &texture_palette_small::addTexture);

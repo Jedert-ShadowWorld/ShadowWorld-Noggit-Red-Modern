@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTranslator>
@@ -27,7 +28,16 @@ int main(int argc, char** argv)
   auto const packs = QJsonDocument::fromJson(file.readAll()).object();
   if (packs.size() < 20 || !packs.contains("hu")) return 3;
   auto const keys = packs.value("hu").toObject().keys();
-  if (keys.size() < 100) return 4;
+  if (keys.size() < 2200 || !keys.contains("Brush") || !keys.contains("Game view")) return 4;
+  auto markers = [](QString const& text)
+  {
+    static QRegularExpression const tokens(R"(%(?:L?\d+|[vmsdfn])|[\a\n\t]|\*\.\w+)");
+    QStringList result;
+    auto matches = tokens.globalMatch(text);
+    while (matches.hasNext()) result.append(matches.next().captured());
+    result.sort();
+    return result;
+  };
   for (auto it = packs.begin(); it != packs.end(); ++it)
   {
     auto const pack = it.value().toObject();
@@ -37,7 +47,8 @@ int main(int argc, char** argv)
     for (auto const& key : keys)
     {
       auto const expected = pack.value(key).toString();
-      if (expected.trimmed().isEmpty() || QApplication::translate("Noggit", key.toUtf8().constData()) != expected)
+      if (expected.trimmed().isEmpty() || markers(key) != markers(expected) ||
+          QApplication::translate("Noggit", key.toUtf8().constData()) != expected)
       {
         std::cerr << it.key().toStdString() << " " << key.toStdString() << std::endl;
         return 6;
@@ -68,5 +79,7 @@ int main(int argc, char** argv)
   }
   Noggit::InterfaceLanguage::install();
   if (QObject::tr("Language") != QString::fromUtf8("Nyelv") || settings.value("keyboard_locale") != "AZERTY") return 9;
+  if (QObject::tr("Brush") != "Ecset" || QObject::tr("Layer:") != QString::fromUtf8("R\303\251teg:")) return 10;
+  if (QObject::tr("Retail") != "Retail" || QObject::tr("AZERTY") != "AZERTY") return 11;
   return 0;
 }

@@ -932,15 +932,15 @@ namespace Noggit::Mapping
       }
       return dispatch(view, *assistant, name, args, save, scripts);
     }, &view);
-    auto* submenu = menu.addMenu("Mapping assistant (MCP)");
-    auto* stagePackage = menu.addAction("Stage saved Retail client package...");
+    auto* submenu = menu.addMenu(QObject::tr("Mapping assistant (MCP)"));
+    auto* stagePackage = menu.addAction(QObject::tr("Stage saved Retail client package..."));
     QObject::connect(stagePackage, &QAction::triggered, &view, [&view, available] {
       try
       {
         if (!available() || NOGGIT_CUR_ACTION) throw std::runtime_error("Finish the active edit or export first.");
         auto const tile = TileIndex(view.cursorPosition());
         bool accepted;
-        auto indices = QInputDialog::getText(&view, "Stage saved Retail client package", "Saved tile indices, e.g. 31_31, 31_32",
+        auto indices = QInputDialog::getText(&view, QObject::tr("Stage saved Retail client package"), QObject::tr("Saved tile indices, e.g. 31_31, 31_32"),
           QLineEdit::Normal, QString("%1_%2").arg(tile.x).arg(tile.z), &accepted);
         if (!accepted) return;
         QJsonArray tiles;
@@ -952,13 +952,13 @@ namespace Noggit::Mapping
           tiles.append(QJsonArray{pair.captured(1).toInt(), pair.captured(2).toInt()});
         }
         auto result = stageTiles(view, tiles);
-        QMessageBox::information(&view, "Retail client package", result["package"].toString());
+        QMessageBox::information(&view, QObject::tr("Retail client package"), result["package"].toString());
       }
-      catch (std::exception const& e) { QMessageBox::warning(&view, "Retail client package", QString::fromUtf8(e.what())); }
+      catch (std::exception const& e) { QMessageBox::warning(&view, QObject::tr("Retail client package"), QString::fromUtf8(e.what())); }
     });
-    auto* masks = menu.addMenu("Terrain material masks");
-    auto* exportMask = masks->addAction("Export mask from ADTs...");
-    auto* restoreMask = masks->addAction("Restore mask...");
+    auto* masks = menu.addMenu(QObject::tr("Terrain material masks"));
+    auto* exportMask = masks->addAction(QObject::tr("Export mask from ADTs..."));
+    auto* restoreMask = masks->addAction(QObject::tr("Restore mask..."));
     auto maskCommand = [&view, available](bool exporting) {
       try
       {
@@ -1022,14 +1022,14 @@ namespace Noggit::Mapping
       }
       catch (std::exception const& error)
       {
-        QMessageBox::warning(&view, "Terrain material masks", QString::fromUtf8(error.what()));
+        QMessageBox::warning(&view, QObject::tr("Terrain material masks"), QString::fromUtf8(error.what()));
       }
     };
     QObject::connect(exportMask, &QAction::triggered, &view, [maskCommand] { maskCommand(true); });
     QObject::connect(restoreMask, &QAction::triggered, &view, [maskCommand] { maskCommand(false); });
-    auto* enable = submenu->addAction("Enable for this map");
+    auto* enable = submenu->addAction(QObject::tr("Enable for this map"));
     enable->setCheckable(true);
-    auto* copyPath = submenu->addAction("Copy session file path");
+    auto* copyPath = submenu->addAction(QObject::tr("Copy session file path"));
     copyPath->setEnabled(false);
     QList<QAction*> browserActions;
     for (auto const& [viewer, control] : {std::pair{sideBrowser, true}, std::pair{browser, false}, std::pair{browser, true}})
@@ -1043,7 +1043,7 @@ namespace Noggit::Mapping
         {
           if (!QDesktopServices::openUrl(viewer->url(control))) throw std::runtime_error("Could not open the default browser.");
         }
-        catch (std::exception const& e) { QMessageBox::warning(&view, "Mapping assistant", QString::fromUtf8(e.what())); }
+        catch (std::exception const& e) { QMessageBox::warning(&view, QObject::tr("Mapping assistant"), QString::fromUtf8(e.what())); }
       });
     }
     QObject::connect(copyPath, &QAction::triggered, endpoint, [path] { QApplication::clipboard()->setText(path); });
@@ -1061,7 +1061,7 @@ namespace Noggit::Mapping
       {
         QSignalBlocker block(enable);
         enable->setChecked(false);
-        QMessageBox::warning(&view, "Mapping assistant", QString::fromUtf8(e.what()));
+        QMessageBox::warning(&view, QObject::tr("Mapping assistant"), QString::fromUtf8(e.what()));
       }
     });
   }

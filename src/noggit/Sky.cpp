@@ -2264,7 +2264,7 @@ void Sky::save_to_dbc()
   catch (std::exception const& error)
   {
     LogError << "Sky database save failed: " << error.what() << std::endl;
-    QMessageBox::warning(nullptr, "Sky database save failed", QString::fromUtf8(error.what()));
+    QMessageBox::warning(nullptr, QObject::tr("Sky database save failed"), QString::fromUtf8(error.what()));
   }
   catch (...)
   {

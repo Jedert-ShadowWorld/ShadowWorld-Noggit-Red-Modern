@@ -6,9 +6,15 @@ Cancel leaves the saved choice unchanged. English is the default.
 Noggit saves the choice under `interface/language` in the user's settings.
 It does not change the keyboard layout, client locale, project or database.
 
-The first translations cover project selection and creation, common settings,
-editor menus, tool names, terrain, roads and lighting controls. Coverage is partial.
-Other captions and diagnostics may still appear in English.
+The 21 bundled packs cover project selection, settings, menus, tooltips,
+keyboard help, terrain and texture tools, roads, lighting, water, objects,
+map creation, sound, import/export and dialogs. Many new translations are
+machine-generated drafts with glossary corrections. Please report unclear
+labels with the language, window and original English text.
+
+Project and client identifiers, technical node types, filenames and user data
+should keep their original names. Some dynamic messages, external components
+and diagnostics can still appear in English.
 
 ## Community packs
 

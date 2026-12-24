@@ -286,7 +286,7 @@ bool BaseNode::isLogicNode()
 
 void BaseNode::setValidationMessage(QString const& message)
 {
-  _validation_error = message;
+  _validation_error = QObject::tr(message.toUtf8().constData());
   Q_EMIT visualsNeedUpdate();
 }
 
@@ -400,8 +400,8 @@ void BaseNode::defaultWidgetFromJson(PortType port_type, PortIndex port_index, c
 void BaseNode::captionDoubleClicked()
 {
   bool ok;
-  QString text = QInputDialog::getText(&_embedded_widget, "Rename node",
-                                       "Node name", QLineEdit::Normal,
+  QString text = QInputDialog::getText(&_embedded_widget, QObject::tr("Rename node"),
+                                       QObject::tr("Node name"), QLineEdit::Normal,
                                        _caption, &ok, Qt::Dialog | Qt::FramelessWindowHint);
   if (ok && !text.isEmpty())
   {

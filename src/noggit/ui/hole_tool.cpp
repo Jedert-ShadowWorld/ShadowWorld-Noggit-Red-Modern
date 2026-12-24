@@ -23,7 +23,7 @@ namespace Noggit
       _radius_spin->setDecimals (2);
       _radius_spin->setValue (_radius);
 
-      layout->addRow ("Radius:", _radius_spin);
+      layout->addRow (QObject::tr("Radius:"), _radius_spin);
 
       _radius_slider = new QSlider (Qt::Orientation::Horizontal, this);
       _radius_slider->setRange (0, 250);

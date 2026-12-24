@@ -115,7 +115,7 @@ AssetBrowserWidget::AssetBrowserWidget(MapView* map_view, QWidget *parent)
 : QMainWindow(parent, Qt::Window)
 , _map_view(map_view)
 {
-  setWindowTitle("Asset Browser");
+  setWindowTitle(QObject::tr("Asset Browser"));
 
   auto body = new QWidget(this);
   ui = new ::Ui::AssetBrowser;

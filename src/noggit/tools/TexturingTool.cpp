@@ -449,25 +449,25 @@ namespace Noggit
           {
             if (!selected)
             {
-              QMessageBox::information(mv, "Texture layers", "Select a texture from the palette first.");
+              QMessageBox::information(mv, QObject::tr("Texture layers"), QObject::tr("Select a texture from the palette first."));
               return;
             }
             int const existing = ts.texture_id(*selected);
             if (existing >= 0)
             {
               _texturePicker->refreshLayers(existing);
-              QMessageBox::information(mv, "Texture layers", "Already on this chunk. Use Swap with... to move it.");
+              QMessageBox::information(mv, QObject::tr("Texture layers"), QObject::tr("Already on this chunk. Use Swap with... to move it."));
               return;
             }
             if (op == Edit::Add && count >= MAX_TEXTURE_LAYERS)
             {
-              QMessageBox::information(mv, "Storage full", "Remove or replace a layer first.");
+              QMessageBox::information(mv, QObject::tr("Storage full"), QObject::tr("Remove or replace a layer first."));
               return;
             }
             if (op == Edit::Add && ts.num() >= ts.paintLayerLimit())
             {
-              if (QMessageBox::question(mv, "Eight visible layers in use",
-                    "This layer will be saved but invisible in game. Add it as a hidden slot anyway?",
+              if (QMessageBox::question(mv, QObject::tr("Eight visible layers in use"),
+                    QObject::tr("This layer will be saved but invisible in game. Add it as a hidden slot anyway?"),
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
               if (_texturePicker->chunk() != chunk || chunk->texture_set.get() != &ts ||
                   ts.num() != count || ts.texture_id(*selected) >= 0) return;
@@ -553,7 +553,7 @@ namespace Noggit
           _texturePicker->refreshIfTexturesChanged();
           mv->update();
           if (removed < 0)
-            QMessageBox::information(mv, "Cannot compact", "More than eight layers have weight. Swap a hidden layer into a visible slot or remove a layer first.");
+            QMessageBox::information(mv, QObject::tr("Cannot compact"), QObject::tr("More than eight layers have weight. Swap a hidden layer into a visible slot or remove a layer first."));
         }
       );
     }

@@ -304,7 +304,7 @@ NoggitProjectSelectionWindow::NoggitProjectSelectionWindow(Noggit::Application::
                        if (!selected_project)
                        {
                          LogError << "Selected Project is null, loading failed." << std::endl;
-                         QMessageBox::critical(this, "Error", "Failed to load selected recent project. Check the client path and project file.");
+                         QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("Failed to load selected recent project. Check the client path and project file."));
                          return;
                        }
 
@@ -321,13 +321,13 @@ NoggitProjectSelectionWindow::NoggitProjectSelectionWindow(Noggit::Application::
 
                      auto project_reader = Noggit::Project::ApplicationProjectReader();
 
-                     QString proj_file = QFileDialog::getOpenFileName(this, "Open File",
+                     QString proj_file = QFileDialog::getOpenFileName(this, QObject::tr("Open File"),
                                                                      "/",
                                                                      "*.noggitproj");
 
                      if (proj_file.isEmpty())
                      {
-                       QMessageBox::critical(this, "Error", "No project file selected.");
+                       QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("No project file selected."));
                        return;
                      }
 
@@ -337,7 +337,7 @@ NoggitProjectSelectionWindow::NoggitProjectSelectionWindow(Noggit::Application::
 
                      if (!project.has_value())
                      {
-                       QMessageBox::critical(this, "Error", "Failed to read project");
+                       QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("Failed to read project"));
                        return;
                      }
 
@@ -351,7 +351,7 @@ NoggitProjectSelectionWindow::NoggitProjectSelectionWindow(Noggit::Application::
 
                      if (!project_to_launch)
                      {
-                        QMessageBox::critical(this, "Error", "Failed to load selected project. Check the client path and project file.");
+                        QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("Failed to load selected project. Check the client path and project file."));
                         return;
                      }
 
@@ -375,7 +375,7 @@ NoggitProjectSelectionWindow::NoggitProjectSelectionWindow(Noggit::Application::
                      if (!selected_project)
                      {
                        LogError << "Selected Project is null, loading failed." << std::endl;
-                       QMessageBox::critical(this, "Error", "Failed to load selected recent project. Check the client path and project file.");
+                       QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("Failed to load selected recent project. Check the client path and project file."));
                        return;
                      }
 
@@ -400,7 +400,7 @@ void NoggitProjectSelectionWindow::handleContextMenuProjectListItemDelete(std::s
   prompt.setWindowTitle(tr("Delete Project"));
   prompt.setIcon(QMessageBox::Warning);
   prompt.setWindowFlags(Qt::WindowStaysOnTopHint);
-  prompt.setText("Deleting a project will remove all saved data. Do you want to continue?");
+  prompt.setText(QObject::tr("Deleting a project will remove all saved data. Do you want to continue?"));
   prompt.addButton(tr("Accept"), QMessageBox::AcceptRole);
   prompt.setDefaultButton(prompt.addButton(tr("Cancel"), QMessageBox::RejectRole));
   prompt.setWindowFlags(Qt::CustomizeWindowHint | Qt::WindowTitleHint);
@@ -432,7 +432,7 @@ void NoggitProjectSelectionWindow::handleContextMenuProjectListItemForget(std::s
   prompt.setWindowTitle(tr("Forget Project"));
   prompt.setIcon(QMessageBox::Warning);
   prompt.setWindowFlags(Qt::WindowStaysOnTopHint);
-  prompt.setText("Data on the disk will not be removed, this action will only hide the project. Continue?.");
+  prompt.setText(QObject::tr("Data on the disk will not be removed, this action will only hide the project. Continue?."));
   prompt.addButton(tr("Accept"), QMessageBox::AcceptRole);
   prompt.setDefaultButton(prompt.addButton(tr("Cancel"), QMessageBox::RejectRole));
   prompt.setWindowFlags(Qt::CustomizeWindowHint | Qt::WindowTitleHint);

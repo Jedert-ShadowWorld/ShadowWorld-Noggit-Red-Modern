@@ -31,10 +31,10 @@ namespace noggit
             label_doodad_name->setText(doodad_name);
             label_doodad_name->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
             label_doodad_name->setFixedWidth(60);
-            label_percentage->setText("NaN");
+            label_percentage->setText(QObject::tr("NaN"));
 
             reset_button->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::minus));
-            reset_button->setToolTip("Reset this Doodad's values");
+            reset_button->setToolTip(QObject::tr("Reset this Doodad's values"));
             reset_button->setFixedSize(15, 15);
             // Set fixed heights for labels and spin boxes
             //label_text_weight->setFixedHeight(20); // Adjust the height as needed

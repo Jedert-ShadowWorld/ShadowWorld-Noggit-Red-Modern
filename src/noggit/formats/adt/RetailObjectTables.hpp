@@ -13,6 +13,21 @@ namespace Noggit::Formats::ADT::RetailObjectTables
   struct Chunk { std::size_t offset, size; };
   using Chunks = std::map<std::string, Chunk>;
 
+  // Legacy Nerpa palettes keep their original paths. Resolve only root WMOs
+  // with a registered counterpart in the converted asset directory.
+  inline std::string nerpaWmoPath(std::string const& normalized)
+  {
+    for (std::string const prefix : {"world/custom/nerpa/", "world/wmo/nerpa_wotlk/"})
+    {
+      if (normalized.compare(0, prefix.size(), prefix) != 0) continue;
+      auto name = normalized.substr(prefix.size());
+      if (name.size() <= 4 || name.find('/') != std::string::npos ||
+          name.compare(name.size()-4, 4, ".wmo") != 0) return {};
+      return "world/wmo/custom/nerpa927/" + name;
+    }
+    return {};
+  }
+
   inline std::uint32_t word(Bytes const& bytes, std::size_t at)
   {
     if (at > bytes.size() || bytes.size() - at < 4)

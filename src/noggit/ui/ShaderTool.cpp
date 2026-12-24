@@ -56,7 +56,7 @@ namespace Noggit
       color_picker->setColor (QColor::fromRgbF (_color.x, _color.y, _color.z, _color.w));
       color_picker->setMinimumHeight(25);
 
-      layout->addRow("Color:", color_picker);
+      layout->addRow(QObject::tr("Color:"), color_picker);
 
       color_wheel = new color_widgets::ColorWheel(this);
       color_wheel->setColor (QColor::fromRgbF (_color.x, _color.y, _color.z, _color.w));
@@ -65,14 +65,14 @@ namespace Noggit
 
       _spin_hue = new QSpinBox(this);
       _spin_hue->setRange(0, 359);
-      layout->addRow("Hue:", _spin_hue);
+      layout->addRow(QObject::tr("Hue:"), _spin_hue);
 
       _slide_hue = new color_widgets::HueSlider(this);
       layout->addRow(_slide_hue);
 
       _spin_saturation = new QSpinBox(this);
       _spin_saturation->setRange(0, 255);
-      layout->addRow("Saturation:", _spin_saturation);
+      layout->addRow(QObject::tr("Saturation:"), _spin_saturation);
 
       _slide_saturation = new color_widgets::GradientSlider(this);
       _slide_saturation->setRange(0, 255);
@@ -81,7 +81,7 @@ namespace Noggit
 
       _spin_value = new QSpinBox(this);
       _spin_value->setRange(0, 255);
-      layout->addRow("Value:", _spin_value);
+      layout->addRow(QObject::tr("Value:"), _spin_value);
 
       _slide_value = new color_widgets::GradientSlider(this);
       _slide_value->setRange(0, 255);
@@ -89,13 +89,13 @@ namespace Noggit
 
       _use_image_colors = new QCheckBox(this);
       _use_image_colors->setChecked(true);
-      layout->addRow("Use image colors", _use_image_colors);
+      layout->addRow(QObject::tr("Use image colors"), _use_image_colors);
 
       _color_palette = new color_widgets::ColorListWidget(this);
       _color_palette->setSizePolicy(QSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred));
       layout->addRow(_color_palette);
 
-      auto info_label (new QLabel("Drag&Drop colors to select.", this));
+      auto info_label (new QLabel(QObject::tr("Drag&Drop colors to select."), this));
       info_label->setAlignment(Qt::AlignCenter | Qt::AlignTop);
 
       layout->addRow(info_label);

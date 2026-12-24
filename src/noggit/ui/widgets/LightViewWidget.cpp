@@ -324,7 +324,7 @@ LightViewEditor::LightViewEditor(MapView* Map, SkyParam* Sky, SkyColorNames eSky
 	MainLayout->setSpacing(0);
 
 	_ColorName = SkyColorNameByIndex.at(_eSkyColorIndex);
-	setWindowTitle(QString(tr("Light Color Editor - %1 Color")).arg(_ColorName.c_str()));
+	setWindowTitle(QString(tr("Light Color Editor - %1 Color")).arg(QObject::tr(_ColorName.c_str())));
 
 	Indicator = new LightViewDayIndicator(QSize(LIGHT_VIEW_PREVIEW_WIDTH * 2 + 30, LIGHT_VIEW_PREVIEW_HEIGHT), this);
 

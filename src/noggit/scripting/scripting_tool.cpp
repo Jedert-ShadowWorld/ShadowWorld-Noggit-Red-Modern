@@ -167,7 +167,7 @@ namespace Noggit
       _selection = new QComboBox();
       layout->addWidget(_selection);
 
-      _reload_button = new QPushButton("Reload Scripts", this);
+      _reload_button = new QPushButton(QObject::tr("Reload Scripts"), this);
       layout->addWidget(_reload_button);
       connect(_reload_button, &QPushButton::released, this, [this]() {
         doReload();

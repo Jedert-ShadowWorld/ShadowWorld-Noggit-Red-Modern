@@ -160,7 +160,7 @@ namespace Noggit
     {
         menu->addSeparator();
 
-        auto* pLabel = new QLabel(title);
+        auto* pLabel = new QLabel(QObject::tr(title));
         pLabel->setAlignment(Qt::AlignCenter);
         auto* separator = new QWidgetAction(_mapView);
         separator->setDefaultWidget(pLabel);
@@ -171,7 +171,7 @@ namespace Noggit
 
     void Tool::addMenuItem(QMenu* menu, char const* title, QKeySequence shortcut, BoolToggleProperty& property)
     {
-        QAction* action(new QAction(title, _mapView));
+        QAction* action(new QAction(QObject::tr(title), _mapView));
         action->setShortcut(shortcut);
         action->setCheckable(true);
         action->setChecked(property.get());
@@ -186,7 +186,7 @@ namespace Noggit
 
     void Tool::addMenuItem(QMenu* menu, char const* title, BoolToggleProperty& property)
     {
-        QAction* action(new QAction(title, _mapView));
+        QAction* action(new QAction(QObject::tr(title), _mapView));
         action->setCheckable(true);
         action->setChecked(property.get());
         menu->addAction(action);
@@ -200,7 +200,7 @@ namespace Noggit
 
     void Tool::addMenuItem(QMenu* menu, char const* title, QKeySequence shortcut, std::function<void()> onAction)
     {
-        auto action(menu->addAction(title));
+        auto action(menu->addAction(QObject::tr(title)));
         action->setShortcut(shortcut);
         auto callback = onAction;
         QObject::connect(action, &QAction::triggered, [this, callback]()
@@ -213,7 +213,7 @@ namespace Noggit
 
     void Tool::addMenuItem(QMenu* menu, char const* title, QKeySequence shortcut, bool enabled, std::function<void()> onAction)
     {
-        auto action(menu->addAction(title));
+        auto action(menu->addAction(QObject::tr(title)));
         action->setShortcut(shortcut);
         action->setEnabled(enabled);
         auto callback = onAction;
@@ -227,8 +227,8 @@ namespace Noggit
 
     void Tool::addMenuItem(QMenu* menu, char const* title, char const* tooltip, bool enabled, std::function<void()> onAction)
     {
-        auto action(menu->addAction(title));
-        action->setToolTip(tooltip);
+        auto action(menu->addAction(QObject::tr(title)));
+        action->setToolTip(QObject::tr(tooltip));
         action->setEnabled(enabled);
         auto callback = onAction;
         QObject::connect(action, &QAction::triggered, [this, callback]()
@@ -241,7 +241,7 @@ namespace Noggit
 
     void Tool::addMenuItem(QMenu* menu, char const* title, std::function<void()> onAction)
     {
-        auto action(menu->addAction(title));
+        auto action(menu->addAction(QObject::tr(title)));
         QObject::connect(action, &QAction::triggered, onAction);
     }
 

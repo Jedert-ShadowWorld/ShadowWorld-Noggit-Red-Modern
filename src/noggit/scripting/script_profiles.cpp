@@ -12,7 +12,7 @@ namespace Noggit
   namespace Scripting
   {
     script_profiles::script_profiles(Noggit::Scripting::scripting_tool * tool)
-        : QGroupBox("Script Profiles"), _tool(tool)
+        : QGroupBox(QObject::tr("Script Profiles")), _tool(tool)
     {
       _select_column = new QGridLayout(this);
       _select_column->setContentsMargins(1, 1, 1, 1);
@@ -21,7 +21,7 @@ namespace Noggit
       _selection->addItem("Default");
       _remove_button = new QPushButton("X", this);
       _name_entry = new QLineEdit(this);
-      _create_button = new QPushButton("Add", this);
+      _create_button = new QPushButton(QObject::tr("Add"), this);
 
       _select_column->addWidget(_selection, 0, 0);
       _select_column->addWidget(_remove_button, 0, 1);

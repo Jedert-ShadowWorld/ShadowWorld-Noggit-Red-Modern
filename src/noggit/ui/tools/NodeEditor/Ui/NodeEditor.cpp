@@ -114,10 +114,10 @@ NodeEditorWidget::NodeEditorWidget(QWidget *parent)
           QMessageBox prompt;
           prompt.setIcon (QMessageBox::Warning);
           prompt.setWindowFlags(Qt::WindowStaysOnTopHint);
-          prompt.setText ("Exit");
-          prompt.setInformativeText ("This page has unsaved changes. Exit without saving?");
-          prompt.setDefaultButton ( prompt.addButton ("Save", QMessageBox::AcceptRole));
-          prompt.addButton ("Exit", QMessageBox::RejectRole);
+          prompt.setText (QObject::tr("Exit"));
+          prompt.setInformativeText (QObject::tr("This page has unsaved changes. Exit without saving?"));
+          prompt.setDefaultButton ( prompt.addButton (QObject::tr("Save"), QMessageBox::AcceptRole));
+          prompt.addButton (QObject::tr("Exit"), QMessageBox::RejectRole);
           prompt.setWindowFlags (Qt::CustomizeWindowHint | Qt::WindowTitleHint);
 
           prompt.exec();

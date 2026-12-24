@@ -312,7 +312,7 @@ namespace Noggit
                 view.makeCurrent();
                 OpenGL::context::scoped_setter const scoped(::gl, view.context());
                 auto plan = Mapping::objectRow(view, {{"mode", "move"}, {"preview", true}});
-                if (QMessageBox::question(&view, "Align objects",
+                if (QMessageBox::question(&view, QObject::tr("Align objects"),
                     QString("Distribute %1 objects along the line, spaced %2 yards apart?")
                         .arg(plan["count"].toInt()).arg(plan["step"].toDouble(), 0, 'f', 2)) != QMessageBox::Yes) return;
                 view.makeCurrent();
@@ -320,7 +320,7 @@ namespace Noggit
             }
             catch (std::exception const& error)
             {
-                QMessageBox::warning(&view, "Align objects", QString::fromUtf8(error.what()));
+                QMessageBox::warning(&view, QObject::tr("Align objects"), QString::fromUtf8(error.what()));
             }
         });
     }

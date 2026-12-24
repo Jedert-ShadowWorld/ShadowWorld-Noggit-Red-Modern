@@ -30,20 +30,20 @@ namespace Noggit
       , _radius(15.f)
       , _world(map_view->getWorld())
     {
-      setWindowTitle ("Swap");
+      setWindowTitle (QObject::tr("Swap"));
       setWindowFlags (Qt::Tool | Qt::WindowStaysOnTopHint);
 
       auto layout (new QFormLayout (this));
 
       _texture_to_swap_display = new current_texture(true, this);
 
-      QPushButton* select = new QPushButton("Select", this);
-      QPushButton* swap_adt = new QPushButton("Swap ADT", this);
-      QPushButton* swap_global = new QPushButton("Swap Global(All ADTs)", this);
+      QPushButton* select = new QPushButton(QObject::tr("Select"), this);
+      QPushButton* swap_adt = new QPushButton(QObject::tr("Swap ADT"), this);
+      QPushButton* swap_global = new QPushButton(QObject::tr("Swap Global(All ADTs)"), this);
       QPushButton* remove_text_adt = new QPushButton(tr("Remove this texture from ADT"), this);
       QPushButton* remove_text_global = new QPushButton(tr("Remove Global(All ADTs)"), this);
 
-      layout->addRow(new QLabel("Texture to swap"));
+      layout->addRow(new QLabel(QObject::tr("Texture to swap")));
       layout->addRow(_texture_to_swap_display);
       layout->addRow(select);
       layout->addRow(swap_adt);
@@ -54,7 +54,7 @@ namespace Noggit
       auto brush_widget (new QWidget(this));
       auto brush_layout (new QFormLayout(brush_widget));
 
-      _brush_mode_group = new QGroupBox("Brush mode", brush_widget);
+      _brush_mode_group = new QGroupBox(QObject::tr("Brush mode"), brush_widget);
       // _brush_mode_group->setAlignment(Qt::AlignLeft);
       _brush_mode_group->setCheckable(true);
       _brush_mode_group->setChecked(false);
@@ -77,7 +77,7 @@ namespace Noggit
       _radius_spin->setRange (0.f, 100.f);
       _radius_spin->setDecimals (2);
       _radius_spin->setValue (_radius);
-      brush_layout->addRow ("Radius:", _radius_spin);
+      brush_layout->addRow (QObject::tr("Radius:"), _radius_spin);
 
       _radius_slider = new QSlider (Qt::Orientation::Horizontal, _brush_mode_group);
       _radius_slider->setRange (0, 100);
@@ -126,8 +126,8 @@ namespace Noggit
           {
               // writes every affected ADT straight to disk, no undo — confirm first
               if (QMessageBox::question(this
-                  , "Remove texture globally"
-                  , "Remove this texture from every ADT of the map?\nAffected ADTs are written to disk immediately and this cannot be undone."
+                  , QObject::tr("Remove texture globally")
+                  , QObject::tr("Remove this texture from every ADT of the map?\nAffected ADTs are written to disk immediately and this cannot be undone.")
                   , QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes)
               {
                   map_view->context()->makeCurrent(map_view->context()->surface());

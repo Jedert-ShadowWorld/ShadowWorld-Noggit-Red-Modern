@@ -114,7 +114,7 @@ namespace Noggit
       connect(ui->importPathField_browse, &QPushButton::clicked, [=]
               {
                 auto result(QFileDialog::getOpenFileName(
-                    nullptr, "Import File Path", ui->importPathField->text()));
+                    nullptr, QObject::tr("Import File Path"), ui->importPathField->text()));
 
                 if (!result.isNull())
                 {
@@ -133,7 +133,7 @@ namespace Noggit
       connect(ui->wmvLogPathField_browse, &QPushButton::clicked, [=]
               {
                 auto result(QFileDialog::getOpenFileName(
-                    nullptr, "WMV Log Path", ui->wmvLogPathField->text()));
+                    nullptr, QObject::tr("WMV Log Path"), ui->wmvLogPathField->text()));
 
                 if (!result.isNull())
                 {
@@ -245,16 +245,16 @@ namespace Noggit
                 QMessageBox prompt;
                 prompt.setWindowFlag(Qt::WindowStaysOnTopHint);
                 prompt.setIcon(QMessageBox::Critical);
-                prompt.setText("mySQL driver could not be loaded.");
-                prompt.setWindowTitle("Noggit Database Error");
+                prompt.setText(QObject::tr("mySQL driver could not be loaded."));
+                prompt.setWindowTitle(QObject::tr("Noggit Database Error"));
 
                 std::stringstream promptText;
                 promptText << "Make sure <Noggit/sqldrivers/qsqlmysql.dll>  exists.\n";
                 promptText << "If not, it can be downloaded at https://github.com/thecodemonkey86/qt_mysql_driver/releases \n";
                 promptText << "Noggit Qt version :" << QT_VERSION_STR;
 
-                prompt.setInformativeText("Make sure Noggit/sqldrivers/qsqlmysql.dll exists."
-                "If not, it can be downloaded at ");
+                prompt.setInformativeText(QObject::tr("Make sure Noggit/sqldrivers/qsqlmysql.dll exists."
+                "If not, it can be downloaded at "));
                 prompt.exec();
                 return;
               }

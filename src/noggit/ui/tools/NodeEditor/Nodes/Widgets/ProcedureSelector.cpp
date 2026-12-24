@@ -23,10 +23,10 @@ ProcedureSelector::ProcedureSelector(QWidget *parent)
 
   auto layout = new QHBoxLayout(this);
 
-  auto search_button = new QPushButton("None", this);
+  auto search_button = new QPushButton(QObject::tr("None"), this);
   layout->addWidget(search_button);
   search_button->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::Icons::networkwired));
-  search_button->setToolTip("Select procedure");
+  search_button->setToolTip(QObject::tr("Select procedure"));
   search_button->adjustSize();
 
   auto menu = new QMenu(search_button);

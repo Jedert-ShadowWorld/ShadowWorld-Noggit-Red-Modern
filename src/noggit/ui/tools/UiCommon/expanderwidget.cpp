@@ -17,7 +17,7 @@ ExpanderWidget::ExpanderWidget(QWidget *parent, bool in_designer)
 
     m_button = new QPushButton();
     m_button->setObjectName("__qt__passive_button");
-    m_button->setText("Expander");
+    m_button->setText(QObject::tr("Expander"));
     m_button->setFlat(true);
 	//m_button->setCheckable(true);
 	//m_button->setChecked(true);

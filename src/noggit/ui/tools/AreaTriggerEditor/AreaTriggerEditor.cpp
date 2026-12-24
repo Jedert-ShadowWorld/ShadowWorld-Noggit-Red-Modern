@@ -335,12 +335,12 @@ namespace Noggit::Ui::Tools
     auto btn_layout = new QHBoxLayout(this);
     layout->addLayout(btn_layout);
 
-    auto add_btn = new QPushButton("Add New", this);
+    auto add_btn = new QPushButton(QObject::tr("Add New"), this);
     add_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::plus));
     connect(add_btn, &QPushButton::pressed, [=] {
       auto dialog = new QDialog{ this };
       dialog->setWindowFlag(Qt::Dialog);
-      dialog->setWindowTitle("Add new Area Trigger...");
+      dialog->setWindowTitle(QObject::tr("Add new Area Trigger..."));
       dialog->setFixedWidth(250);
       auto layout = new QVBoxLayout{ dialog };
 
@@ -373,7 +373,7 @@ namespace Noggit::Ui::Tools
       });
     btn_layout->addWidget(add_btn);
 
-    auto remove_btn = new QPushButton("Remove Selected", this);
+    auto remove_btn = new QPushButton(QObject::tr("Remove Selected"), this);
     remove_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::times));
     connect(remove_btn, &QPushButton::pressed, [=] {
       deleteSelectedTrigger();
@@ -383,7 +383,7 @@ namespace Noggit::Ui::Tools
 
   void AreaTriggerEditor::createSelectionWidgets(QVBoxLayout* layout)
   {
-    auto group_box = new QGroupBox("Selected");
+    auto group_box = new QGroupBox(QObject::tr("Selected"));
     auto radius_layout = new QFormLayout(group_box);
 
     auto update_text = [&]()
@@ -408,27 +408,27 @@ namespace Noggit::Ui::Tools
 
     _selection_widgets.zone_name_widget = new QLineEdit{ group_box };
     connect(_selection_widgets.zone_name_widget, &QLineEdit::textEdited, update_text);
-    radius_layout->addRow("Zone", _selection_widgets.zone_name_widget);
+    radius_layout->addRow(QObject::tr("Zone"), _selection_widgets.zone_name_widget);
 
     _selection_widgets.category_name_widget = new QLineEdit{ group_box };
     connect(_selection_widgets.category_name_widget, &QLineEdit::textEdited, update_text);
-    radius_layout->addRow("Category", _selection_widgets.category_name_widget);
+    radius_layout->addRow(QObject::tr("Category"), _selection_widgets.category_name_widget);
 
     _selection_widgets.trigger_name_widget = new QLineEdit{ group_box };
     connect(_selection_widgets.trigger_name_widget, &QLineEdit::textEdited, update_text);
-    radius_layout->addRow("Name", _selection_widgets.trigger_name_widget);
+    radius_layout->addRow(QObject::tr("Name"), _selection_widgets.trigger_name_widget);
 
     _selection_widgets.entry_spinbox = new QSpinBox{ group_box };
     _selection_widgets.entry_spinbox->setReadOnly(true);
     _selection_widgets.entry_spinbox->setMinimum(0);
     _selection_widgets.entry_spinbox->setMaximum(std::numeric_limits<int>::max());
-    radius_layout->addRow("ID", _selection_widgets.entry_spinbox);
+    radius_layout->addRow(QObject::tr("ID"), _selection_widgets.entry_spinbox);
 
     _selection_widgets.map_spinbox = new QSpinBox{ group_box };
     _selection_widgets.map_spinbox->setReadOnly(true);
     _selection_widgets.map_spinbox->setMinimum(0);
     _selection_widgets.map_spinbox->setMaximum(std::numeric_limits<int>::max());
-    radius_layout->addRow("Map-ID", _selection_widgets.map_spinbox);
+    radius_layout->addRow(QObject::tr("Map-ID"), _selection_widgets.map_spinbox);
 
     _selection_widgets.position_widget = new Vector3fWidget{ group_box };
     connect(_selection_widgets.position_widget, &Vector3fWidget::valueChanged, [=](glm::vec3 const& value) {
@@ -445,7 +445,7 @@ namespace Noggit::Ui::Tools
       trigger.position = value;
       trigger.write_to_dbc();
       });
-    radius_layout->addRow("Position", _selection_widgets.position_widget);
+    radius_layout->addRow(QObject::tr("Position"), _selection_widgets.position_widget);
 
     _selection_widgets.size_widget = new Vector3fWidget{ group_box };
     connect(_selection_widgets.size_widget, &Vector3fWidget::valueChanged, [=](glm::vec3 const& value) {
@@ -469,7 +469,7 @@ namespace Noggit::Ui::Tools
       box.extents_max = glm::vec3{ value.x / 2,  value.y / 2,  value.z / 2 };
       trigger.write_to_dbc();
       });
-    radius_layout->addRow("Size", _selection_widgets.size_widget);
+    radius_layout->addRow(QObject::tr("Size"), _selection_widgets.size_widget);
 
     _selection_widgets.rotation_widget = new QDoubleSpinBox{ group_box };
     connect(_selection_widgets.rotation_widget, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), [=](double value) {
@@ -491,7 +491,7 @@ namespace Noggit::Ui::Tools
       std::get<1>(trigger.trigger).orientation = static_cast<float>(value);
       trigger.write_to_dbc();
       });
-    radius_layout->addRow("Rotation", _selection_widgets.rotation_widget);
+    radius_layout->addRow(QObject::tr("Rotation"), _selection_widgets.rotation_widget);
 
     _selection_widgets.radius_widget = new QDoubleSpinBox{ group_box };
     _selection_widgets.radius_widget->setMinimum(0.001);
@@ -515,7 +515,7 @@ namespace Noggit::Ui::Tools
       std::get<0>(trigger.trigger).radius = static_cast<float>(value);
       trigger.write_to_dbc();
       });
-    radius_layout->addRow("Radius", _selection_widgets.radius_widget);
+    radius_layout->addRow(QObject::tr("Radius"), _selection_widgets.radius_widget);
 
     layout->addWidget(group_box);
   }
@@ -565,7 +565,7 @@ namespace Noggit::Ui::Tools
 
   void AreaTriggerEditor::createInfoWidgets(QVBoxLayout* layout)
   {
-    auto group_box = new QGroupBox("Info");
+    auto group_box = new QGroupBox(QObject::tr("Info"));
     auto radius_layout = new QFormLayout(group_box);
     layout->addWidget(group_box);
 
@@ -641,7 +641,7 @@ namespace Noggit::Ui::Tools
 
     auto dialog = new QDialog{ this };
     dialog->setWindowFlag(Qt::Dialog);
-    dialog->setWindowTitle("Remove Area Trigger...");
+    dialog->setWindowTitle(QObject::tr("Remove Area Trigger..."));
     dialog->setFixedWidth(250);
     auto layout = new QVBoxLayout{ dialog };
 

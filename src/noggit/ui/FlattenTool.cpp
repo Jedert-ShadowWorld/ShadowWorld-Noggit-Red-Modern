@@ -50,7 +50,7 @@ namespace Noggit
       label_row1_icon2->setPixmap(QIcon(FontNoggitIcon(FontNoggit::lmb)).pixmap(20, 20));
       keybinds_row1_layout->addWidget(label_row1_icon2);
 
-      keybinds_row1_layout->addWidget(new QLabel("Flatten Terrain"));
+      keybinds_row1_layout->addWidget(new QLabel(QObject::tr("Flatten Terrain")));
 
       // layout->addLayout(keybinds_row1_layout, Qt::AlignLeft | Qt::AlignTop);
       // 
@@ -75,7 +75,7 @@ namespace Noggit
       label_row2_icon2->setPixmap(QIcon(FontNoggitIcon(FontNoggit::lmb)).pixmap(20, 20));
       keybinds_row2_layout->addWidget(label_row2_icon2);
 
-      keybinds_row2_layout->addWidget(new QLabel("Blur Terrain"));
+      keybinds_row2_layout->addWidget(new QLabel(QObject::tr("Blur Terrain")));
 
       layout->addLayout(keybinds_row1_layout, Qt::AlignLeft | Qt::AlignTop);
       QWidget* containerWidget2 = new QWidget;
@@ -84,10 +84,10 @@ namespace Noggit
       layout->addWidget(containerWidget2);
 
       _type_button_box = new QButtonGroup (this);
-      QRadioButton* radio_flat = new QRadioButton ("Flat");
-      QRadioButton* radio_linear = new QRadioButton ("Linear");
-      QRadioButton* radio_smooth = new QRadioButton ("Smooth");
-      QRadioButton* radio_origin = new QRadioButton ("Origin");
+      QRadioButton* radio_flat = new QRadioButton (QObject::tr("Flat"));
+      QRadioButton* radio_linear = new QRadioButton (QObject::tr("Linear"));
+      QRadioButton* radio_smooth = new QRadioButton (QObject::tr("Smooth"));
+      QRadioButton* radio_origin = new QRadioButton (QObject::tr("Origin"));
 
       _type_button_box->addButton (radio_flat, (int)eFlattenType_Flat);
       _type_button_box->addButton (radio_linear, (int)eFlattenType_Linear);
@@ -96,7 +96,7 @@ namespace Noggit
 
       radio_linear->toggle();
 
-      QGroupBox* flatten_type_group (new QGroupBox ("Type", this));
+      QGroupBox* flatten_type_group (new QGroupBox (QObject::tr("Type"), this));
       QGridLayout* flatten_type_layout (new QGridLayout (flatten_type_group));
       flatten_type_layout->addWidget (radio_flat, 0, 0);
       flatten_type_layout->addWidget (radio_linear, 0, 1);
@@ -106,7 +106,7 @@ namespace Noggit
       flatten_type_group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
       layout->addWidget (flatten_type_group);
 
-      QGroupBox* settings_group(new QGroupBox("Settings"));
+      QGroupBox* settings_group(new QGroupBox(QObject::tr("Settings")));
       settings_group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
       auto settings_layout = new QVBoxLayout(settings_group);
 
@@ -123,10 +123,10 @@ namespace Noggit
       _speed_slider->setSingleStep (1);
       _speed_slider->setValue(2.0f);
 
-      _snap_m2_objects_chkbox = new QCheckBox("Snap M2 objects", this);
+      _snap_m2_objects_chkbox = new QCheckBox(QObject::tr("Snap M2 objects"), this);
       _snap_m2_objects_chkbox->setChecked(true);
 
-      _snap_wmo_objects_chkbox = new QCheckBox("Snap WMO objects", this);
+      _snap_wmo_objects_chkbox = new QCheckBox(QObject::tr("Snap WMO objects"), this);
       _snap_wmo_objects_chkbox->setChecked(true);
 
       settings_layout->addWidget(_radius_slider);
@@ -136,7 +136,7 @@ namespace Noggit
 
       layout->addWidget(settings_group);
 
-      QGroupBox* flatten_blur_group = new QGroupBox("Flatten/Blur", this);
+      QGroupBox* flatten_blur_group = new QGroupBox(QObject::tr("Flatten/Blur"), this);
       flatten_blur_group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
       auto flatten_blur_layout = new QGridLayout(flatten_blur_group);
 
@@ -144,11 +144,11 @@ namespace Noggit
       flatten_blur_layout->addWidget(_lock_down_checkbox = new QCheckBox(this), 0, 1);
 
       _lock_up_checkbox->setChecked(_flatten_mode.raise);
-      _lock_up_checkbox->setText("Raise");
-      _lock_up_checkbox->setToolTip("Raise the terrain when using the tool");
+      _lock_up_checkbox->setText(QObject::tr("Raise"));
+      _lock_up_checkbox->setToolTip(QObject::tr("Raise the terrain when using the tool"));
       _lock_down_checkbox->setChecked(_flatten_mode.lower);
-      _lock_down_checkbox->setText("Lower");
-      _lock_down_checkbox->setToolTip("Lower the terrain when using the tool");
+      _lock_down_checkbox->setText(QObject::tr("Lower"));
+      _lock_down_checkbox->setToolTip(QObject::tr("Lower the terrain when using the tool"));
 
       QSettings settings;
       bool use_classic_ui = settings.value("classicUI", true).toBool();
@@ -159,10 +159,10 @@ namespace Noggit
 
       layout->addWidget(flatten_blur_group);
 
-      QGroupBox* flatten_only_group = new QGroupBox("Flatten only", this);
+      QGroupBox* flatten_only_group = new QGroupBox(QObject::tr("Flatten only"), this);
       auto flatten_only_layout = new QVBoxLayout(flatten_only_group);
 
-      _angle_group = new QGroupBox("Angled mode", this);
+      _angle_group = new QGroupBox(QObject::tr("Angled mode"), this);
       _angle_group->setCheckable(true);
       _angle_group->setChecked(false);
       _angle_group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
@@ -173,13 +173,13 @@ namespace Noggit
       _orientation_dial->setRange(0, 360);
       _orientation_dial->setWrapping(true);
       _orientation_dial->setSliderPosition(_orientation - 90); // to get ingame orientation
-      _orientation_dial->setToolTip("Orientation");
+      _orientation_dial->setToolTip(QObject::tr("Orientation"));
       _orientation_dial->setSingleStep(10);
 
       _angle_slider = new QSlider(this);
       _angle_slider->setRange(0, 89);
       _angle_slider->setSliderPosition(_angle);
-      _angle_slider->setToolTip("Angle");
+      _angle_slider->setToolTip(QObject::tr("Angle"));
       _angle_slider->setMinimumHeight(80);
       angle_layout->addWidget(_angle_slider, 0, 1);
 
@@ -195,7 +195,7 @@ namespace Noggit
       
       flatten_only_layout->addWidget(_angle_group);
 
-      _lock_group = new QGroupBox("Lock mode", this);
+      _lock_group = new QGroupBox(QObject::tr("Lock mode"), this);
       _lock_group->setCheckable(true);
       _lock_group->setChecked(false);
 

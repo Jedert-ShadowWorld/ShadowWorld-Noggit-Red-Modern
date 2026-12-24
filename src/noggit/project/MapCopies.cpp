@@ -510,7 +510,7 @@ void Noggit::Project::MapCopies::open(QWidget* parent, int sourceId,
                                       void (*created)(void*, int), void* context)
 {
   QDialog panel(parent);
-  panel.setWindowTitle("Map duplication and sync");
+  panel.setWindowTitle(QObject::tr("Map duplication and sync"));
   QFormLayout form(&panel);
   QSpinBox source, target;
   for (auto* field : {&source, &target}) field->setRange(0, 32767);
@@ -518,19 +518,19 @@ void Noggit::Project::MapCopies::open(QWidget* parent, int sourceId,
   target.setValue(ClientData::suggestMapCopyId());
   QLineEdit directory, title;
   directory.setPlaceholderText("Thendal_Valley");
-  title.setPlaceholderText("Thendal Valley");
-  QCheckBox automatic("Sync after saving tiles");
+  title.setPlaceholderText(QObject::tr("Thendal Valley"));
+  QCheckBox automatic(QObject::tr("Sync after saving tiles"));
   automatic.setChecked(true);
-  form.addRow("Source Map ID", &source);
-  form.addRow("Target Map ID", &target);
-  form.addRow("New internal directory", &directory);
-  form.addRow("New display name", &title);
+  form.addRow(QObject::tr("Source Map ID"), &source);
+  form.addRow(QObject::tr("Target Map ID"), &target);
+  form.addRow(QObject::tr("New internal directory"), &directory);
+  form.addRow(QObject::tr("New display name"), &title);
   form.addRow(&automatic);
-  QLabel explanation("Duplicate creates a new map. Link existing stores the current files as a baseline. "
-                     "Later source saves sync changed files and stop at conflicting target edits.");
+  QLabel explanation(QObject::tr("Duplicate creates a new map. Link existing stores the current files as a baseline. "
+                     "Later source saves sync changed files and stop at conflicting target edits."));
   explanation.setWordWrap(true);
   form.addRow(&explanation);
-  QPushButton copy("Duplicate map"), connect("Link existing maps"), now("Sync now"), unlink("Unlink");
+  QPushButton copy(QObject::tr("Duplicate map")), connect("Link existing maps"), now("Sync now"), unlink("Unlink");
   for (auto* button : {&copy, &connect, &now, &unlink}) form.addRow(button);
   auto perform = [&](auto action) {
     struct BusyCursor
@@ -541,7 +541,7 @@ void Noggit::Project::MapCopies::open(QWidget* parent, int sourceId,
     try { BusyCursor cursor; action(); }
     catch (std::exception const& error)
     {
-      QMessageBox::warning(&panel, "Map copy failed", QString::fromUtf8(error.what()));
+      QMessageBox::warning(&panel, QObject::tr("Map copy failed"), QString::fromUtf8(error.what()));
     }
   };
   QObject::connect(&copy, &QPushButton::clicked, &panel, [&] {
@@ -555,7 +555,7 @@ void Noggit::Project::MapCopies::open(QWidget* parent, int sourceId,
   QObject::connect(&connect, &QPushButton::clicked, &panel, [&] {
     perform([&] {
       connectExisting(source.value(), target.value(), automatic.isChecked());
-      QMessageBox::information(&panel, "Map link saved", "The current files are now the sync baseline.");
+      QMessageBox::information(&panel, QObject::tr("Map link saved"), QObject::tr("The current files are now the sync baseline."));
     });
   });
   QObject::connect(&now, &QPushButton::clicked, &panel, [&] {
@@ -564,7 +564,7 @@ void Noggit::Project::MapCopies::open(QWidget* parent, int sourceId,
       auto data = readLink(linkPath(target.value()));
       if (data.value("sourceId").toInt(-1) != source.value()) fail("This target is linked to a different source.");
       auto changed = sync(data);
-      QMessageBox::information(&panel, "Map sync", changed ? "The target map was updated." : "No new source changes.");
+      QMessageBox::information(&panel, QObject::tr("Map sync"), changed ? "The target map was updated." : "No new source changes.");
     });
   });
   QObject::connect(&unlink, &QPushButton::clicked, &panel, [&] {
@@ -573,7 +573,7 @@ void Noggit::Project::MapCopies::open(QWidget* parent, int sourceId,
       auto path = linkPath(target.value());
       if (readLink(path).value("sourceId").toInt(-1) != source.value()) fail("This target is linked to a different source.");
       if (!QFile::remove(path)) fail("Could not remove the map link.");
-      QMessageBox::information(&panel, "Map unlinked", "The target retains its current map files.");
+      QMessageBox::information(&panel, QObject::tr("Map unlinked"), QObject::tr("The target retains its current map files."));
     });
   });
   panel.exec();

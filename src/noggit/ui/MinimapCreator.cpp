@@ -52,14 +52,14 @@ namespace Noggit
       // Generate
       auto generate_widget = new QWidget(this);
       auto generate_layout = new QFormLayout(generate_widget);
-      settings_tabs->addTab(generate_widget, "Generate");
+      settings_tabs->addTab(generate_widget, QObject::tr("Generate"));
 
       _radius_spin = new QDoubleSpinBox (generate_widget);
       _radius_spin->setRange (0.0f, 100.0f);
       _radius_spin->setDecimals (2);
       _radius_spin->setValue (_radius);
 
-      generate_layout->addRow ("Radius:", _radius_spin);
+      generate_layout->addRow (QObject::tr("Radius:"), _radius_spin);
 
       _radius_slider = new QSlider (Qt::Orientation::Horizontal, generate_widget);
       _radius_slider->setRange (0, 100);
@@ -67,13 +67,13 @@ namespace Noggit
 
       generate_layout->addRow (_radius_slider);
 
-      auto cur_adt_btn = new QPushButton("Current ADT", generate_widget);
-      auto sel_adts_btn = new QPushButton("Selected ADTs", generate_widget);
-      auto all_adts_btn = new QPushButton("Whole map", generate_widget);
-      all_adts_btn->setToolTip("Generate minimap tiles for every ADT on the open map, including client-only tiles.");
-      auto maptexture_btn = new QPushButton("Map Textures", generate_widget);
+      auto cur_adt_btn = new QPushButton(QObject::tr("Current ADT"), generate_widget);
+      auto sel_adts_btn = new QPushButton(QObject::tr("Selected ADTs"), generate_widget);
+      auto all_adts_btn = new QPushButton(QObject::tr("Whole map"), generate_widget);
+      all_adts_btn->setToolTip(QObject::tr("Generate minimap tiles for every ADT on the open map, including client-only tiles."));
+      auto maptexture_btn = new QPushButton(QObject::tr("Map Textures"), generate_widget);
       maptexture_btn->setVisible(false);
-      auto maptexture_n_btn = new QPushButton("Map Textures (Normals)", generate_widget);
+      auto maptexture_n_btn = new QPushButton(QObject::tr("Map Textures (Normals)"), generate_widget);
       maptexture_n_btn->setVisible(false);
 
       generate_layout->addRow (cur_adt_btn);
@@ -82,8 +82,8 @@ namespace Noggit
           == BlizzardArchive::ClientVersion::RETAIL;
       if (retail)
       {
-          auto* project_adts = new QPushButton("Project ADTs", generate_widget);
-          project_adts->setToolTip("Generate minimap tiles for ADTs saved in this project on the open map.");
+          auto* project_adts = new QPushButton(QObject::tr("Project ADTs"), generate_widget);
+          project_adts->setToolTip(QObject::tr("Generate minimap tiles for ADTs saved in this project on the open map."));
           generate_layout->addRow(project_adts);
           connect(project_adts, &QPushButton::clicked, this, [this]() {
               _render_settings.export_mode = MinimapGenMode::PROJECT_ADTS;
@@ -103,10 +103,10 @@ namespace Noggit
 
       if (retail)
       {
-          auto paired_selected = new QPushButton("Both map textures: selected tiles", generate_widget);
-          auto paired_stale = new QPushButton("Both map textures: changed / pending tiles", generate_widget);
-          paired_selected->setToolTip("Generate diffuse and normal map textures for the selected saved tiles.");
-          paired_stale->setToolTip("Generate pending diffuse and normal map textures.");
+          auto paired_selected = new QPushButton(QObject::tr("Both map textures: selected tiles"), generate_widget);
+          auto paired_stale = new QPushButton(QObject::tr("Both map textures: changed / pending tiles"), generate_widget);
+          paired_selected->setToolTip(QObject::tr("Generate diffuse and normal map textures for the selected saved tiles."));
+          paired_stale->setToolTip(QObject::tr("Generate pending diffuse and normal map textures."));
           generate_layout->addRow(paired_selected);
           generate_layout->addRow(paired_stale);
           connect(paired_selected, &QPushButton::clicked, [this]() {
@@ -124,10 +124,10 @@ namespace Noggit
           derived_scope->addItem("Project tiles (edited areas)", static_cast<int>(MapTextureScope::Project));
           derived_scope->addItem("Selected tiles", static_cast<int>(MapTextureScope::Selected));
           derived_scope->addItem("Whole map (fully custom)", static_cast<int>(MapTextureScope::All));
-          generate_layout->addRow("Terrain update scope:", derived_scope);
-          auto derived = new QPushButton("Update LOD + map textures + heightmap", generate_widget);
-          derived->setToolTip("Rebuild terrain LOD, map textures and WDL heights from saved tiles. "
-            "Project tiles: tiles with ADT files in the project. ROOT/TEX0/OBJ0 are not rewritten.");
+          generate_layout->addRow(QObject::tr("Terrain update scope:"), derived_scope);
+          auto derived = new QPushButton(QObject::tr("Update LOD + map textures + heightmap"), generate_widget);
+          derived->setToolTip(QObject::tr("Rebuild terrain LOD, map textures and WDL heights from saved tiles. "
+            "Project tiles: tiles with ADT files in the project. ROOT/TEX0/OBJ0 are not rewritten."));
           generate_layout->addRow(derived);
           connect(derived, &QPushButton::clicked, [this, derived_scope]() {
               _render_settings.export_mode = MinimapGenMode::TERRAIN_DERIVED;
@@ -137,12 +137,12 @@ namespace Noggit
       }
 
       // Render settings box
-      auto render_settings_box = new QGroupBox("Render options", generate_widget);
+      auto render_settings_box = new QGroupBox(QObject::tr("Render options"), generate_widget);
       generate_layout->addRow (render_settings_box);
 
       auto render_settings_box_layout = new QFormLayout (render_settings_box);
 
-      render_settings_box_layout->addRow(new QLabel("Resolution:"));
+      render_settings_box_layout->addRow(new QLabel(QObject::tr("Resolution:")));
       auto resolution = new QComboBox(this);
       resolution->addItem("256");
       resolution->addItem("512");
@@ -164,35 +164,35 @@ namespace Noggit
       auto draw_elements_box_layout = new QGridLayout();
       render_settings_box_layout->addItem(draw_elements_box_layout);
 
-      auto draw_models = new QCheckBox("Models", render_settings_box);
+      auto draw_models = new QCheckBox(QObject::tr("Models"), render_settings_box);
       draw_models->setChecked(_render_settings.draw_m2);
       draw_elements_box_layout->addWidget(draw_models, 0, 0);
 
-      auto draw_wmos = new QCheckBox("WMOs", render_settings_box);
+      auto draw_wmos = new QCheckBox(QObject::tr("WMOs"), render_settings_box);
       draw_wmos->setChecked(_render_settings.draw_wmo);
       draw_elements_box_layout->addWidget(draw_wmos, 1, 0);
 
-      auto draw_water = new QCheckBox("Water", render_settings_box);
+      auto draw_water = new QCheckBox(QObject::tr("Water"), render_settings_box);
       draw_water->setChecked(_render_settings.draw_water);
       draw_elements_box_layout->addWidget(draw_water, 2, 0);
 
-      auto use_filters = new QCheckBox("Filter", render_settings_box);
+      auto use_filters = new QCheckBox(QObject::tr("Filter"), render_settings_box);
       use_filters->setChecked(_render_settings.use_filters);
       draw_elements_box_layout->addWidget(use_filters, 3, 0);
 
-      auto draw_adt = new QCheckBox("ADT grid", render_settings_box);
+      auto draw_adt = new QCheckBox(QObject::tr("ADT grid"), render_settings_box);
       draw_adt->setChecked(_render_settings.draw_adt_grid);
       draw_elements_box_layout->addWidget(draw_adt, 0, 1);
 
-      auto draw_elevation = new QCheckBox("Elevation", render_settings_box);
+      auto draw_elevation = new QCheckBox(QObject::tr("Elevation"), render_settings_box);
       draw_elevation->setChecked(_render_settings.draw_elevation);
       draw_elements_box_layout->addWidget(draw_elevation, 1, 1);
 
-      auto draw_shadows = new QCheckBox("Shadows", render_settings_box);
+      auto draw_shadows = new QCheckBox(QObject::tr("Shadows"), render_settings_box);
       draw_shadows->setChecked(_render_settings.draw_shadows);
       draw_elements_box_layout->addWidget(draw_shadows, 2, 1);
 
-      auto combined_minimap = new QCheckBox("Combine", render_settings_box);
+      auto combined_minimap = new QCheckBox(QObject::tr("Combine"), render_settings_box);
       combined_minimap->setChecked(_render_settings.combined_minimap);
       draw_elements_box_layout->addWidget(combined_minimap, 3, 1);
 
@@ -203,7 +203,7 @@ namespace Noggit
       auto filter_layout = new QFormLayout(filter_widget);
       filter_layout->setContentsMargins(0, 0, 0, 0);
 
-      settings_tabs->addTab(filter_widget, "Filter");
+      settings_tabs->addTab(filter_widget, QObject::tr("Filter"));
 
       auto filter_tabs = new QTabWidget(filter_widget);
       filter_tabs->setTabPosition(QTabWidget::East);
@@ -212,7 +212,7 @@ namespace Noggit
 
       // M2 model include tab
       auto m2_include_widget = new QWidget(filter_tabs);
-      filter_tabs->addTab(m2_include_widget, "M2 Model");
+      filter_tabs->addTab(m2_include_widget, QObject::tr("M2 Model"));
 
       auto m2_include_box_layout = new QFormLayout(m2_include_widget);
       m2_include_box_layout->setContentsMargins(0, 0, 0, 0);
@@ -220,7 +220,7 @@ namespace Noggit
 
       auto search_filter_m2 = new QLineEdit(this);
       search_filter_m2->setMinimumWidth(220);
-      m2_include_box_layout->addRow("Filter:", search_filter_m2);
+      m2_include_box_layout->addRow(QObject::tr("Filter:"), search_filter_m2);
 
       _m2_model_filter_include = new QListWidget(m2_include_widget);
       _render_settings.m2_model_filter_include = _m2_model_filter_include;
@@ -231,21 +231,21 @@ namespace Noggit
       auto m2_include_box_layout_btns = new QHBoxLayout(m2_include_widget);
       m2_include_box_layout->addRow(m2_include_box_layout_btns);
 
-      auto add_btn = new QPushButton("Add", m2_include_widget);
+      auto add_btn = new QPushButton(QObject::tr("Add"), m2_include_widget);
       add_btn->setIcon(FontAwesomeIcon(FontAwesome::plus));
       m2_include_box_layout_btns->addWidget(add_btn);
 
-      auto remove_btn = new QPushButton("Remove", m2_include_widget);
+      auto remove_btn = new QPushButton(QObject::tr("Remove"), m2_include_widget);
       remove_btn->setIcon(FontAwesomeIcon(FontAwesome::times));
       m2_include_box_layout_btns->addWidget(remove_btn);
 
-      auto clear_btn = new QPushButton("Clear all", m2_include_widget);
+      auto clear_btn = new QPushButton(QObject::tr("Clear all"), m2_include_widget);
       clear_btn->setIcon(FontAwesomeIcon(FontAwesome::trashalt));
       m2_include_box_layout_btns->addWidget(clear_btn);
 
       // M2 instance include tab
       auto m2_instance_include_widget = new QWidget(filter_tabs);
-      filter_tabs->addTab(m2_instance_include_widget, "M2 Instance");
+      filter_tabs->addTab(m2_instance_include_widget, QObject::tr("M2 Instance"));
 
       auto m2_instance_include_box_layout = new QFormLayout(m2_instance_include_widget);
       m2_instance_include_box_layout->setContentsMargins(0, 0, 0, 0);
@@ -253,7 +253,7 @@ namespace Noggit
 
       auto search_filter_m2i = new QLineEdit(this);
       search_filter_m2i->setMinimumWidth(220);
-      m2_instance_include_box_layout->addRow("Filter:", search_filter_m2i);
+      m2_instance_include_box_layout->addRow(QObject::tr("Filter:"), search_filter_m2i);
 
       _m2_instance_filter_include = new QListWidget(m2_instance_include_widget);
       _render_settings.m2_instance_filter_include = _m2_instance_filter_include;
@@ -264,21 +264,21 @@ namespace Noggit
       auto m2_instance_include_box_layout_btns = new QHBoxLayout(m2_instance_include_widget);
       m2_instance_include_box_layout->addRow(m2_instance_include_box_layout_btns);
 
-      auto add_btn_m2i = new QPushButton("Add", m2_instance_include_widget);
+      auto add_btn_m2i = new QPushButton(QObject::tr("Add"), m2_instance_include_widget);
       add_btn_m2i->setIcon(FontAwesomeIcon(FontAwesome::plus));
       m2_instance_include_box_layout_btns->addWidget(add_btn_m2i);
 
-      auto remove_btn_m2i = new QPushButton("Remove", m2_instance_include_widget);
+      auto remove_btn_m2i = new QPushButton(QObject::tr("Remove"), m2_instance_include_widget);
       remove_btn_m2i->setIcon(FontAwesomeIcon(FontAwesome::times));
       m2_instance_include_box_layout_btns->addWidget(remove_btn_m2i);
 
-      auto clear_btn_m2i = new QPushButton("Clear all", m2_instance_include_widget);
+      auto clear_btn_m2i = new QPushButton(QObject::tr("Clear all"), m2_instance_include_widget);
       clear_btn_m2i->setIcon(FontAwesomeIcon(FontAwesome::trashalt));
       m2_instance_include_box_layout_btns->addWidget(clear_btn_m2i);
 
       // WMO model exclude tab
       auto wmo_exclude_widget = new QWidget(filter_tabs);
-      filter_tabs->addTab(wmo_exclude_widget, "WMO Model");
+      filter_tabs->addTab(wmo_exclude_widget, QObject::tr("WMO Model"));
 
       auto wmo_exclude_box_layout = new QFormLayout(wmo_exclude_widget);
       wmo_exclude_box_layout->setContentsMargins(0, 0, 0, 0);
@@ -286,7 +286,7 @@ namespace Noggit
 
       auto search_filter_wmo = new QLineEdit(this);
       search_filter_wmo->setMinimumWidth(220);
-      wmo_exclude_box_layout->addRow("Filter:", search_filter_wmo);
+      wmo_exclude_box_layout->addRow(QObject::tr("Filter:"), search_filter_wmo);
 
       _wmo_model_filter_exclude = new QListWidget(wmo_exclude_widget);
       _render_settings.wmo_model_filter_exclude = _wmo_model_filter_exclude;
@@ -297,21 +297,21 @@ namespace Noggit
       auto wmo_exclude_box_layout_btns = new QHBoxLayout(wmo_exclude_widget);
       wmo_exclude_box_layout->addRow(wmo_exclude_box_layout_btns);
 
-      auto add_btn_wmo = new QPushButton("Add", wmo_exclude_widget);
+      auto add_btn_wmo = new QPushButton(QObject::tr("Add"), wmo_exclude_widget);
       add_btn_wmo->setIcon(FontAwesomeIcon(FontAwesome::plus));
       wmo_exclude_box_layout_btns->addWidget(add_btn_wmo);
 
-      auto remove_btn_wmo = new QPushButton("Remove", wmo_exclude_widget);
+      auto remove_btn_wmo = new QPushButton(QObject::tr("Remove"), wmo_exclude_widget);
       remove_btn_wmo->setIcon(FontAwesomeIcon(FontAwesome::times));
       wmo_exclude_box_layout_btns->addWidget(remove_btn_wmo);
 
-      auto clear_btn_wmo = new QPushButton("Clear all", wmo_exclude_widget);
+      auto clear_btn_wmo = new QPushButton(QObject::tr("Clear all"), wmo_exclude_widget);
       clear_btn_wmo->setIcon(FontAwesomeIcon(FontAwesome::trashalt));
       wmo_exclude_box_layout_btns->addWidget(clear_btn_wmo);
 
       // WMO instance exclude tab
       auto wmo_instance_exclude_widget = new QWidget(filter_tabs);
-      filter_tabs->addTab(wmo_instance_exclude_widget, "WMO Instance");
+      filter_tabs->addTab(wmo_instance_exclude_widget, QObject::tr("WMO Instance"));
 
       auto wmo_instance_exclude_box_layout = new QFormLayout(wmo_instance_exclude_widget);
       wmo_instance_exclude_box_layout->setContentsMargins(0, 0, 0, 0);
@@ -319,7 +319,7 @@ namespace Noggit
 
       auto search_filter_wmo_i = new QLineEdit(this);
       search_filter_wmo_i->setMinimumWidth(220);
-      wmo_instance_exclude_box_layout->addRow("Filter:", search_filter_wmo_i);
+      wmo_instance_exclude_box_layout->addRow(QObject::tr("Filter:"), search_filter_wmo_i);
 
       _wmo_instance_filter_exclude = new QListWidget(wmo_instance_exclude_widget);
       _render_settings.wmo_instance_filter_exclude = _wmo_instance_filter_exclude;
@@ -330,15 +330,15 @@ namespace Noggit
       auto wmo_instance_exclude_box_layout_btns = new QHBoxLayout(wmo_instance_exclude_widget);
       wmo_instance_exclude_box_layout->addRow(wmo_instance_exclude_box_layout_btns);
 
-      auto add_btn_wmo_i = new QPushButton("Add", wmo_instance_exclude_widget);
+      auto add_btn_wmo_i = new QPushButton(QObject::tr("Add"), wmo_instance_exclude_widget);
       add_btn_wmo_i->setIcon(FontAwesomeIcon(FontAwesome::plus));
       wmo_instance_exclude_box_layout_btns->addWidget(add_btn_wmo_i);
 
-      auto remove_btn_wmo_i = new QPushButton("Remove", wmo_instance_exclude_widget);
+      auto remove_btn_wmo_i = new QPushButton(QObject::tr("Remove"), wmo_instance_exclude_widget);
       remove_btn_wmo_i->setIcon(FontAwesomeIcon(FontAwesome::times));
       wmo_instance_exclude_box_layout_btns->addWidget(remove_btn_wmo_i);
 
-      auto clear_btn_wmo_i = new QPushButton("Clear all", wmo_instance_exclude_widget);
+      auto clear_btn_wmo_i = new QPushButton(QObject::tr("Clear all"), wmo_instance_exclude_widget);
       clear_btn_wmo_i->setIcon(FontAwesomeIcon(FontAwesome::trashalt));
       wmo_instance_exclude_box_layout_btns->addWidget(clear_btn_wmo_i);
 
@@ -348,7 +348,7 @@ namespace Noggit
       auto lighting_layout = new QFormLayout(filter_widget);
       lighting_widget->setLayout(lighting_layout);
 
-      settings_tabs->addTab(lighting_widget, "Lighting");
+      settings_tabs->addTab(lighting_widget, QObject::tr("Lighting"));
 
       auto diffuse_color = new color_widgets::ColorSelector (this);
       diffuse_color->setDisplayMode (color_widgets::ColorSelector::NoAlpha);
@@ -359,7 +359,7 @@ namespace Noggit
       diffuse_color->setMinimumWidth(100);
 
 
-      lighting_layout->addRow("Diffuse color:", diffuse_color);
+      lighting_layout->addRow(QObject::tr("Diffuse color:"), diffuse_color);
 
       auto ambient_color = new color_widgets::ColorSelector (this);
       ambient_color->setDisplayMode (color_widgets::ColorSelector::NoAlpha);
@@ -369,7 +369,7 @@ namespace Noggit
       ambient_color->setMinimumHeight(25);
       ambient_color->setMinimumWidth(100);
 
-      lighting_layout->addRow("Ambient color:", ambient_color);
+      lighting_layout->addRow(QObject::tr("Ambient color:"), ambient_color);
 
       auto ocean_color_light = new color_widgets::ColorSelector (this);
       ocean_color_light->setColor (QColor::fromRgbF (_render_settings.ocean_color_light.x,
@@ -379,7 +379,7 @@ namespace Noggit
       ocean_color_light->setMinimumHeight(25);
       ocean_color_light->setMinimumWidth(100);
 
-      lighting_layout->addRow("Ocean light color:", ocean_color_light);
+      lighting_layout->addRow(QObject::tr("Ocean light color:"), ocean_color_light);
 
       auto ocean_color_dark = new color_widgets::ColorSelector (this);
       ocean_color_dark->setColor (QColor::fromRgbF (_render_settings.ocean_color_dark.x,
@@ -389,7 +389,7 @@ namespace Noggit
       ocean_color_dark->setMinimumHeight(25);
       ocean_color_dark->setMinimumWidth(100);
 
-      lighting_layout->addRow("Ocean dark color:", ocean_color_dark);
+      lighting_layout->addRow(QObject::tr("Ocean dark color:"), ocean_color_dark);
 
       auto river_color_light = new color_widgets::ColorSelector (this);
       river_color_light->setColor (QColor::fromRgbF (_render_settings.river_color_light.x,
@@ -399,7 +399,7 @@ namespace Noggit
       river_color_light->setMinimumHeight(25);
       river_color_light->setMinimumWidth(100);
 
-      lighting_layout->addRow("River light color:", river_color_light);
+      lighting_layout->addRow(QObject::tr("River light color:"), river_color_light);
 
       auto river_color_dark = new color_widgets::ColorSelector (this);
       river_color_dark->setColor (QColor::fromRgbF (_render_settings.river_color_dark.x,
@@ -409,7 +409,7 @@ namespace Noggit
       river_color_dark->setMinimumHeight(25);
       river_color_dark->setMinimumWidth(100);
 
-      lighting_layout->addRow("River dark color:", river_color_dark);
+      lighting_layout->addRow(QObject::tr("River dark color:"), river_color_dark);
 
 
       // Minimap

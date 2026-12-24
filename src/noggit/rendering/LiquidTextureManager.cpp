@@ -5,6 +5,7 @@
 #include "noggit/DBC.h"
 #include "noggit/application/NoggitApplication.hpp"
 #include <noggit/TextureManager.h>
+#include <noggit/AsyncLoader.h>
 #include <noggit/Log.h>
 #include <noggit/MapHeaders.h>
 #include <ClientData.hpp>
@@ -16,11 +17,6 @@
 
 using namespace Noggit::Rendering;
 namespace Liquid = Noggit::ClientData::Liquid;
-
-LiquidTextureManager::LiquidTextureManager(Noggit::NoggitRenderContext context)
-  : _context(context)
-{
-}
 
 void LiquidTextureManager::upload()
 {
@@ -222,8 +218,99 @@ namespace
   }
 }
 
-GLuint LiquidTextureManager::uploadFrames(std::vector<Liquid::Frame> const& frames)
+struct LiquidTextureManager::PreparedMaterial final : AsyncObject
 {
+  using Key = std::pair<unsigned, bool>;
+
+  PreparedMaterial(Key key, Liquid::Profile profile, NoggitRenderContext context)
+    : AsyncObject(BlizzardArchive::Listfile::FileKey("liquid-material/" + std::to_string(key.first))),
+      key(key), profile(std::move(profile)), context(context)
+  {
+  }
+
+  ~PreparedMaterial() override
+  {
+    if (AsyncLoader::instance)
+      AsyncLoader::instance->ensure_deletable(this);
+  }
+
+  async_priority loading_priority() const override { return async_priority::medium; }
+  void waitForChildrenLoaded() override {}
+
+  void finishLoading() override
+  {
+    unsigned mask = 0;
+    switch (profile.material)
+    {
+    case 1: case 3: case 5: mask = 0b001101; break;
+    case 2: case 10: mask = 0b000001; break;
+    case 4: mask = 0b000111; break;
+    case 12: case 14: mask = 0b011111; break;
+    case 13: case 18: mask = 0b111111; break;
+    default: reason = "unsupported material " + std::to_string(profile.material); break;
+    }
+    auto* client = Application::NoggitApplication::instance()->clientData();
+    for (unsigned i = 0; i < layers.size() && reason.empty(); ++i)
+    {
+      if (!(mask & (1u << i))) continue;
+      auto& slot = layers[i];
+      try
+      {
+        slot.frames = Liquid::resolve(profile, i, [&](Liquid::Frame const& frame) {
+          return client->exists(frameKey(frame));
+        });
+        if (slot.frames.empty() && required(i))
+          throw std::runtime_error("missing texture or incomplete sequence");
+        for (auto const& frame : slot.frames)
+        {
+          auto texture = std::make_unique<blp_texture>(frameKey(frame), context);
+          texture->finishLoading();
+          slot.textures.push_back(std::move(texture));
+        }
+      }
+      catch (std::exception const& error)
+      {
+        slot = {};
+        if (required(i))
+          reason = "cannot read slot " + std::to_string(i) + ": " + error.what();
+        else
+          LogDebug << "[ModernADT][WaterRender] LiquidType " << key.first << " skipping optional slot "
+                   << i << ": " << error.what() << std::endl;
+      }
+    }
+    complete_loading();
+  }
+
+  bool required(unsigned slot) const
+  {
+    return (profile.material == 3 && slot == 2) ||
+           (profile.material != 3 && slot == 0) ||
+           (profile.material == 12 && slot == 2);
+  }
+
+  struct Slot
+  {
+    std::vector<Liquid::Frame> frames;
+    std::vector<std::unique_ptr<blp_texture>> textures;
+  };
+
+  Key key;
+  Liquid::Profile profile;
+  NoggitRenderContext context;
+  std::array<Slot, 6> layers;
+  std::string reason;
+};
+
+LiquidTextureManager::LiquidTextureManager(Noggit::NoggitRenderContext context)
+  : _context(context)
+{
+}
+
+LiquidTextureManager::~LiquidTextureManager() = default;
+
+GLuint LiquidTextureManager::uploadFrames(PreparedMaterial& prepared, unsigned slot)
+{
+  auto& [frames, textures] = prepared.layers[slot];
   if (auto found = _arrays.find(frames); found != _arrays.end()) return found->second;
   GLuint array = 0;
   gl.genTextures(1, &array);
@@ -235,8 +322,7 @@ GLuint LiquidTextureManager::uploadFrames(std::vector<Liquid::Frame> const& fram
     std::optional<GLint> compression;
     for (unsigned frame = 0; frame < frames.size(); ++frame)
     {
-      blp_texture texture(frameKey(frames[frame]), _context);
-      texture.finishLoading();
+      auto& texture = *textures[frame];
       if (!frame)
       {
         width = texture.width();
@@ -290,86 +376,59 @@ GLuint LiquidTextureManager::uploadFrames(std::vector<Liquid::Frame> const& fram
   }
 }
 
-LiquidTextureManager::Material LiquidTextureManager::loadMaterial(unsigned id, bool ocean)
+LiquidTextureManager::Material LiquidTextureManager::finishMaterial(PreparedMaterial& prepared)
 {
-  using namespace Noggit::ClientData::Liquid;
+  auto const [id, ocean] = prepared.key;
+  auto const& profile = prepared.profile;
+  auto reason = prepared.reason;
+  if (prepared.loading_failed()) reason = "background load failed";
   Material result;
-  std::string reason;
-  auto const found = profiles.find(id);
-  if (_retail && found != profiles.end())
+  for (unsigned i = 0; i < result.arrays.size() && reason.empty(); ++i)
   {
-    auto const& profile = found->second;
-    auto const material = profile.material;
-    auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
-    ocean = ocean || profile.ocean();
-    // Each slot has its own dimensions, compression and animation sequence.
-    // Slot 1 of regular water is procedural depth supplied by the mesh.
-    unsigned mask = 0;
-    switch (material)
+    if (prepared.layers[i].frames.empty()) continue;
+    try
     {
-    case 1: case 3: case 5: mask = 0b001101; break;
-    case 2: mask = 0b000001; break;
-    case 4: mask = 0b000111; break;
-    case 10: mask = 0b000001; break;
-    case 12: case 14: mask = 0b011111; break;
-    case 13: case 18: mask = 0b111111; break;
-    default: reason = "unsupported material " + std::to_string(material); break;
+      result.arrays[i] = uploadFrames(prepared, i);
+      result.counts[i] = static_cast<int>(prepared.layers[i].frames.size());
     }
-    for (unsigned i = 0; i < result.arrays.size() && reason.empty(); ++i)
+    catch (std::exception const& error)
     {
-      if (!(mask & (1u << i))) continue;
-      bool const required = (material == 3 && i == 2) || (material != 3 && i == 0) || (material == 12 && i == 2);
-      try
-      {
-        auto frames = resolve(profile, i, [&](Frame const& frame) { return client->exists(frameKey(frame)); });
-        if (frames.empty())
-        {
-          if (required)
-            reason = "missing texture or incomplete sequence in slot " + std::to_string(i);
-          else if (!profile.textures[i].pattern.empty())
-            LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " missing optional slot " << i << std::endl;
-          continue;
-        }
-        result.arrays[i] = uploadFrames(frames);
-        result.counts[i] = static_cast<int>(frames.size());
-      }
-      catch (std::exception const& error)
-      {
-        if (required)
-          reason = "cannot read slot " + std::to_string(i) + ": " + error.what();
-        else
-          LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " skipping optional slot "
-                   << i << ": " << error.what() << std::endl;
-      }
-    }
-    if (reason.empty())
-    {
-      result.native = static_cast<int>(material);
-      result.kind = ocean ? 5 : 4;
-      auto const& p = profile.parameters;
-      result.animation = {p[0], p[1]};
-      for (auto color : profile.colors)
-        result.values.emplace_back(glm::vec4((color >> 16) & 255, (color >> 8) & 255,
-                                             color & 255, color >> 24) / 255.f);
-      result.values.emplace_back(profile.maxDarkenDepth, profile.ambientDarken, profile.directDarken, profile.fogDarken);
-      for (int i = 0; i < 16; i += 4)
-        result.values.emplace_back(p[i], p[i+1], p[i+2], p[i+3]);
-      LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " native material " << material
-               << ", frames " << result.counts[0] << "/" << result.counts[1] << "/"
-               << result.counts[2] << "/" << result.counts[3] << "/" << result.counts[4]
-               << "/" << result.counts[5] << std::endl;
-      return result;
+      if (prepared.required(i))
+        reason = "cannot upload slot " + std::to_string(i) + ": " + error.what();
+      else
+        LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " skipping optional slot "
+                 << i << ": " << error.what() << std::endl;
     }
   }
-  else if (_retail) reason = "no native row";
+  if (!reason.empty())
+  {
+    LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " using fallback (" << reason << ")" << std::endl;
+    return fallbackMaterial(id, ocean || profile.ocean());
+  }
 
+  result.native = static_cast<int>(profile.material);
+  result.kind = ocean || profile.ocean() ? 5 : 4;
+  auto const& p = profile.parameters;
+  result.animation = {p[0], p[1]};
+  for (auto color : profile.colors)
+    result.values.emplace_back(glm::vec4((color >> 16) & 255, (color >> 8) & 255,
+                                         color & 255, color >> 24) / 255.f);
+  result.values.emplace_back(profile.maxDarkenDepth, profile.ambientDarken, profile.directDarken, profile.fogDarken);
+  for (int i = 0; i < 16; i += 4)
+    result.values.emplace_back(p[i], p[i+1], p[i+2], p[i+3]);
+  LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " native material " << profile.material
+           << ", frames " << result.counts[0] << "/" << result.counts[1] << "/"
+           << result.counts[2] << "/" << result.counts[3] << "/" << result.counts[4]
+           << "/" << result.counts[5] << std::endl;
+  return result;
+}
+
+LiquidTextureManager::Material LiquidTextureManager::fallbackMaterial(unsigned id, bool ocean) const
+{
   auto it = _texture_frames_map.find(_retail ? (ocean ? 2u : 5u) : id);
   if (it == _texture_frames_map.end()) it = _texture_frames_map.begin();
-  if (_retail || it->first != id)
-    LogDebug << "[ModernADT][WaterRender] LiquidType " << id << " using fallback " << it->first
-             << " (" << (_retail ? reason : "missing legacy row") << ")" << std::endl;
   auto const& [array, anim, type, count] = it->second;
-  result = {};
+  Material result;
   result.arrays[0] = array;
   result.counts[0] = static_cast<int>(std::max(1u, count));
   result.animation = anim;
@@ -385,10 +444,30 @@ void LiquidTextureManager::bindMaterial(unsigned id, OpenGL::Scoped::use_program
   // Keep the vertex texture on unit 0 intact while loading new arrays.
   gl.activeTexture(GL_TEXTURE0 + 2);
   auto const key = std::make_pair(id, ocean || id == LIQUID_OCEAN || id == LIQUID_WMO_Ocean);
+  if (_pending && _pending->finishedLoading())
+  {
+    _materials.emplace(_pending->key, finishMaterial(*_pending));
+    _pending.reset();
+  }
+
   auto it = _materials.find(key);
+  Material fallback;
   if (it == _materials.end())
-    it = _materials.emplace(key, loadMaterial(id, key.second)).first;
-  auto& material = it->second;
+  {
+    auto const profile = Liquid::profiles.find(id);
+    if (_retail && profile != Liquid::profiles.end())
+    {
+      fallback = fallbackMaterial(id, key.second || profile->second.ocean());
+      if (!_pending)
+      {
+        _pending = std::make_unique<PreparedMaterial>(key, profile->second, _context);
+        AsyncLoader::instance->queue_for_load(_pending.get());
+      }
+    }
+    else
+      it = _materials.emplace(key, fallbackMaterial(id, key.second)).first;
+  }
+  auto& material = it == _materials.end() ? fallback : it->second;
   ++material.draws;
   for (unsigned i = 0; i < material.arrays.size(); ++i)
   {
@@ -420,6 +499,7 @@ void LiquidTextureManager::bindMaterial(unsigned id, OpenGL::Scoped::use_program
 
 void LiquidTextureManager::unload()
 {
+  _pending.reset();
   for (auto& [frames, array] : _arrays) gl.deleteTextures(1, &array);
   _arrays.clear();
   if (_wmo_params) gl.deleteBuffers(1, &_wmo_params);

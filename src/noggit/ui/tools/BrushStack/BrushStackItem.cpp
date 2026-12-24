@@ -53,22 +53,22 @@ BrushStackItem::BrushStackItem(QWidget* parent)
   _settings_popup = new QWidget(this);
   auto _settings_popup_layout = new QVBoxLayout(_settings_popup);
 
-  _is_radius_affecting = new QCheckBox("Inherit radius", _settings_popup);
+  _is_radius_affecting = new QCheckBox(QObject::tr("Inherit radius"), _settings_popup);
   _is_radius_affecting->setChecked(true);
   _settings_popup_layout->addWidget(_is_radius_affecting);
   connect(_is_radius_affecting, &QCheckBox::clicked, [=](bool checked) { emit settingsChanged(this); });
 
-  _is_inner_radius_affecting = new QCheckBox("Inherit inner radius", _settings_popup);
+  _is_inner_radius_affecting = new QCheckBox(QObject::tr("Inherit inner radius"), _settings_popup);
   _is_inner_radius_affecting->setChecked(true);
   _settings_popup_layout->addWidget(_is_inner_radius_affecting);
   connect(_is_inner_radius_affecting, &QCheckBox::clicked, [=](bool checked) { emit settingsChanged(this); });
 
-  _is_mask_rotation_affecting = new QCheckBox("Inherit rotation", _settings_popup);
+  _is_mask_rotation_affecting = new QCheckBox(QObject::tr("Inherit rotation"), _settings_popup);
   _is_mask_rotation_affecting->setChecked(true);
   _settings_popup_layout->addWidget(_is_mask_rotation_affecting);
   connect(_is_mask_rotation_affecting, &QCheckBox::clicked, [=](bool checked) { emit settingsChanged(this); });
 
-  _is_speed_affecting = new QCheckBox("Inherit speed", _settings_popup);
+  _is_speed_affecting = new QCheckBox(QObject::tr("Inherit speed"), _settings_popup);
   _is_mask_rotation_affecting->setChecked(true);
   _settings_popup_layout->addWidget(_is_speed_affecting);
   connect(_is_speed_affecting, &QCheckBox::clicked, [=](bool checked) { emit settingsChanged(this); });
@@ -115,17 +115,17 @@ void BrushStackItem::setTool(operation_type tool)
     case eRaiseLower:
       _ui.contentWidget->layout()->addWidget(std::get<Noggit::Ui::TerrainTool*>(_tool_widget));
       _ui.brushNameLabel->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::TOOL_RAISE_LOWER));
-      _ui.brushNameLabel->setToolTip("Raise | Lower");
+      _ui.brushNameLabel->setToolTip(QObject::tr("Raise | Lower"));
       break;
     case eFlattenBlur:
       _ui.contentWidget->layout()->addWidget(std::get<Noggit::Ui::flatten_blur_tool*>(_tool_widget));
       _ui.brushNameLabel->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::TOOL_FLATTEN_BLUR));
-      _ui.brushNameLabel->setToolTip("Flatten | Blur");
+      _ui.brushNameLabel->setToolTip(QObject::tr("Flatten | Blur"));
       break;
     case eTexturing:
       _ui.contentWidget->layout()->addWidget(std::get<Noggit::Ui::texturing_tool*>(_tool_widget));
       _ui.brushNameLabel->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::TOOL_TEXTURE_PAINT));
-      _ui.brushNameLabel->setToolTip("Texture");
+      _ui.brushNameLabel->setToolTip(QObject::tr("Texture"));
 
       _texture_palette = new Noggit::Ui::tileset_chooser(this);
 
@@ -147,7 +147,7 @@ void BrushStackItem::setTool(operation_type tool)
     case eShader:
       _ui.contentWidget->layout()->addWidget(std::get<Noggit::Ui::ShaderTool*>(_tool_widget));
       _ui.brushNameLabel->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::TOOL_VERTEX_PAINT));
-      _ui.brushNameLabel->setToolTip("Shader");
+      _ui.brushNameLabel->setToolTip(QObject::tr("Shader"));
       break;
   }
 

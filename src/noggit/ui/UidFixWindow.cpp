@@ -23,20 +23,20 @@ namespace Noggit
       auto layout (new QFormLayout (this));
 
 
-      auto label1 = new QLabel ("<big><p>In order to avoid issues with duplicating/missing "
+      auto label1 = new QLabel (QObject::tr("<big><p>In order to avoid issues with duplicating/missing "
         "models and possibly with model culling/collision "
         "unique ID of all objects on a map, or to fix that and "
         "also fix all existing models on the map.</p>"
         "<b>This is only required once.</b></big><br><br>"
         "<h2>For unedited blizzard maps</h2>"
         "<p>This is the fastest method but it will only prevent "
-        "new issues from occuring and not fix the current ones.</p>"
+        "new issues from occuring and not fix the current ones.</p>")
         , this
       );
       label1->setWordWrap(true);
       layout->addWidget(label1);
       
-      auto get_max (new QPushButton("Get max UID", this));
+      auto get_max (new QPushButton(QObject::tr("Get max UID"), this));
       layout->addWidget(get_max);
 
       bool const retail = Noggit::Project::CurrentProject::get()->projectVersion
@@ -59,29 +59,29 @@ namespace Noggit
       if (retail)
       {
         scope = new QComboBox(this);
-        scope->addItem("Project tiles only (edited areas)");
-        scope->addItem("Whole map (fully custom map)");
-        scope->setToolTip("Project tiles have ROOT, TEX0, OBJ0 or OBJ1 files in the project. "
-          "Only required neighbour OBJ0/OBJ1 files may be added; ROOT/TEX files and unrelated placements are not changed.");
-        layout->addRow("Repair scope:", scope);
+        scope->addItem(QObject::tr("Project tiles only (edited areas)"));
+        scope->addItem(QObject::tr("Whole map (fully custom map)"));
+        scope->setToolTip(QObject::tr("Project tiles have ROOT, TEX0, OBJ0 or OBJ1 files in the project. "
+          "Only required neighbour OBJ0/OBJ1 files may be added; ROOT/TEX files and unrelated placements are not changed."));
+        layout->addRow(QObject::tr("Repair scope:"), scope);
       }
       auto fix_all = new QPushButton(retail ? "Review and fix UIDs..." : "Fix all UIDs", this);
       layout->addWidget(fix_all);
 
       if (!retail)
       {
-        auto label3 = new QLabel("<hr><font color=red><h2>/!\\ NOT RECOMMENDED</h2>"
+        auto label3 = new QLabel(QObject::tr("<hr><font color=red><h2>/!\\ NOT RECOMMENDED</h2>"
           "<h3>USE AT YOUR OWN RISKS</h3></font>"
           "Same as fix all but it will ignore any model loading error "
           "resulting in collision and culling issue. "
           "Any <b>missing or fuckported</b> model will lead to collision and culling issues. "
-          "Don't come complaining if you encounter any of those issues afterward."
+          "Don't come complaining if you encounter any of those issues afterward.")
           , this
         );
         label3->setWordWrap(true);
         layout->addWidget(label3);
 
-        auto fix_all_fuckporting_edition (new QPushButton("Fix all UIDs but potentially fuck up collisions and culling for models", this));
+        auto fix_all_fuckporting_edition (new QPushButton(QObject::tr("Fix all UIDs but potentially fuck up collisions and culling for models"), this));
         layout->addWidget(fix_all_fuckporting_edition);
         connect ( fix_all_fuckporting_edition, &QPushButton::clicked
                 , [=]

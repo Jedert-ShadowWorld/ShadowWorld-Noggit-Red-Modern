@@ -2007,7 +2007,15 @@ namespace Noggit::Formats::ADT
         Entry entry{};
         std::memcpy(&entry, legacy.data() + placements->payload + i * sizeof(Entry), sizeof(Entry));
         auto const path = indexed_path(legacy, offsets, strings, entry.nameID);
-        auto const id = listfile->getFileDataID(path);
+        auto id = listfile->getFileDataID(path);
+        if constexpr (std::is_same_v<Entry, ENTRY_MODF>)
+        {
+          if (!id && client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
+          {
+            auto alias = RetailObjectTables::nerpaWmoPath(BlizzardArchive::ClientData::normalizeFilenameInternal(path));
+            if (!alias.empty()) id = listfile->getFileDataID(alias);
+          }
+        }
         if (!id)
           throw std::runtime_error("No FileDataID found for modern ADT placement: " + path);
         entry.nameID = id;
@@ -2429,10 +2437,13 @@ namespace Noggit::Formats::ADT
       // referenced LOD must still be treated as an error on any map.
       auto* list = Noggit::Application::NoggitApplication::instance()->clientData()->listfile();
       auto id = list->getFileDataID(root);
-      if (id < 930000000u || id >= 940000000u) return false;
+      // Imported Nerpa terrain has height textures but no terrain LOD files.
+      bool const nerpa = directory == "world/maps/2720" && id >= 928000000u && id < 929000000u;
+      if (!nerpa && (id < 930000000u || id >= 940000000u)) return false;
       auto entries = Tables::chunks(bytes);
       auto header = Tables::required(entries, "MPHD", 32).payload;
-      if ((Tables::read(bytes, header) & ~0xeu) != FLAG_HAS_MAID) return false;
+      auto const allowed = 0xeu | (nerpa ? 0x80u : 0u);
+      if ((Tables::read(bytes, header) & ~allowed) != FLAG_HAS_MAID) return false;
       auto main = Tables::required(entries, "MAIN", 32768).payload;
       auto maid = Tables::required(entries, "MAID", 32 * 4096).payload;
       for (unsigned i = 0; i < 4096; ++i)

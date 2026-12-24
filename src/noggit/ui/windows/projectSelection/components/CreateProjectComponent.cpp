@@ -24,7 +24,7 @@ void CreateProjectComponent::createProject(Noggit::Ui::Windows::NoggitProjectSel
     {
       if (entry.path().extension() == ".noggitproj")
       {
-        QMessageBox::critical(parent, "Error", "Selected already contains an existing project.");
+        QMessageBox::critical(parent, QObject::tr("Error"), QObject::tr("Selected already contains an existing project."));
         return;
       }
     }

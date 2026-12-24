@@ -127,7 +127,7 @@ namespace Noggit::Ui::Windows
 
     _menuBar->setNativeMenuBar(settings.value("nativeMenubar", true).toBool());
 
-    auto file_menu(_menuBar->addMenu("&Noggit"));
+    auto file_menu(_menuBar->addMenu(QObject::tr("&Noggit")));
 
     auto settings_action(file_menu->addAction(tr("Settings")));
     QObject::connect(settings_action, &QAction::triggered, [&]
@@ -401,7 +401,7 @@ namespace Noggit::Ui::Windows
     QTabWidget* entry_points_tabs(new QTabWidget(widget));
     //entry_points_tabs->addTab(_continents_table, "Maps");
 
-     auto add_btn = new QPushButton("Add New Map", this);
+     auto add_btn = new QPushButton(QObject::tr("Add New Map"), this);
      add_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::plus));
      add_btn->setAccessibleName("map_wizard_add_button");
 
@@ -443,7 +443,7 @@ namespace Noggit::Ui::Windows
         _combo_exp_search->addItem(QIcon(":/icon-shadow"), tr("Midnight"));
         _combo_exp_search->setCurrentIndex(0);
 
-        QCheckBox* _wmo_maps_search = new QCheckBox("Display WMO maps (No terrain)", this);
+        QCheckBox* _wmo_maps_search = new QCheckBox(QObject::tr("Display WMO maps (No terrain)"), this);
 
         QObject::connect(_line_edit_search, QOverload<const QString&>::of(&QLineEdit::textChanged), [this, _combo_search, _combo_exp_search, _wmo_maps_search](const QString &name)
                          {
@@ -482,7 +482,7 @@ namespace Noggit::Ui::Windows
 
         entry_points_tabs->addTab(_first_tab, tr("Maps"));
 
-        entry_points_tabs->addTab(bookmarks_table, "Bookmarks");
+        entry_points_tabs->addTab(bookmarks_table, QObject::tr("Bookmarks"));
         entry_points_tabs->setFixedWidth(310);
         layout->addWidget(entry_points_tabs);
 
@@ -551,7 +551,7 @@ namespace Noggit::Ui::Windows
     minimap_holder->setAlignment(Qt::AlignCenter);
     minimap_holder->setWidget(_minimap);
 
-    _right_side->addTab(minimap_holder, "Enter map");
+    _right_side->addTab(minimap_holder, QObject::tr("Enter map"));
     minimap_holder->setAccessibleName("main_menu_minimap_holder");
 
     _map_wizard_connection = connect(_map_creation_wizard,
@@ -578,7 +578,7 @@ namespace Noggit::Ui::Windows
                                        }
                                      });
 
-    _right_side->addTab(_map_creation_wizard, "Edit map");
+    _right_side->addTab(_map_creation_wizard, QObject::tr("Edit map"));
 
     layout->addWidget(_right_side);
 
@@ -639,7 +639,7 @@ namespace Noggit::Ui::Windows
     QMessageBox prompt;
     prompt.setModal(true);
     prompt.setIcon(QMessageBox::Warning);
-    prompt.setText("Exit?");
+    prompt.setText(QObject::tr("Exit?"));
     QString reminder;
     if (_map_view)
     {
@@ -651,10 +651,10 @@ namespace Noggit::Ui::Windows
         reminder += tr("Atmosphere boundaries have unsaved changes. Select a zone in Atmosphere and sky (DB2) and use Save Project Lighting.\n\n");
     }
     prompt.setInformativeText(reminder + tr("Any unsaved changes will be lost."));
-    prompt.addButton("Exit", QMessageBox::DestructiveRole);
+    prompt.addButton(QObject::tr("Exit"), QMessageBox::DestructiveRole);
     if (!exit_to_project_selection)
-        prompt.addButton("Return to menu", QMessageBox::AcceptRole);
-    prompt.setDefaultButton(prompt.addButton("Cancel", QMessageBox::RejectRole));
+        prompt.addButton(QObject::tr("Return to menu"), QMessageBox::AcceptRole);
+    prompt.setDefaultButton(prompt.addButton(QObject::tr("Cancel"), QMessageBox::RejectRole));
     prompt.setWindowFlags(Qt::CustomizeWindowHint | Qt::WindowTitleHint | Qt::WindowStaysOnTopHint);
 
     prompt.exec();
@@ -696,16 +696,16 @@ namespace Noggit::Ui::Windows
       QSignalBlocker blocker(_continents_table);
       _continents_table->setCurrentRow(-1);
       map_loaded = false;
-      QMessageBox::critical(nullptr, "UID fix failed",
-        "UID repair could not complete because of missing files, invalid ADT data or a write error.\n"
+      QMessageBox::critical(nullptr, QObject::tr("UID fix failed"),
+        QObject::tr("UID repair could not complete because of missing files, invalid ADT data or a write error.\n"
         "Details and backups are in log.txt and the project's uid-repair folder.\n"
-        "The map was not loaded.", QMessageBox::Ok);
+        "The map was not loaded."), QMessageBox::Ok);
     }
     else
     {
-      QMessageBox::critical(nullptr, "UID fix failed",
-        "The UID fix could not complete because some models were missing or invalid.\n"
-        "The models are listed in the log file.", QMessageBox::Ok);
+      QMessageBox::critical(nullptr, QObject::tr("UID fix failed"),
+        QObject::tr("The UID fix could not complete because some models were missing or invalid.\n"
+        "The models are listed in the log file."), QMessageBox::Ok);
     }
   }
   void NoggitWindow::startWowClient()
@@ -735,13 +735,13 @@ namespace Noggit::Ui::Windows
           //Noggit::Application::NoggitApplication::instance().
           if (!process->waitForStarted()) {
               // qWarning("Failed to start process");
-              QMessageBox::information(this, "Error", "Failed to start process Wow.exe");
+              QMessageBox::information(this, QObject::tr("Error"), QObject::tr("Failed to start process Wow.exe"));
           }
       }
       else
       {
           // qWarning("File does not exist");
-          QMessageBox::information(this, "Error", std::format("File {} does not exist", WoW_path.string()).c_str());
+          QMessageBox::information(this, QObject::tr("Error"), std::format("File {} does not exist", WoW_path.string()).c_str());
       }
   }
 
@@ -751,14 +751,14 @@ namespace Noggit::Ui::Windows
 
       QDialog* mpq_patch_params = new QDialog(this);
       mpq_patch_params->setWindowFlags(Qt::Dialog);
-      mpq_patch_params->setWindowTitle("Patch Export Settings");
+      mpq_patch_params->setWindowTitle(QObject::tr("Patch Export Settings"));
       QVBoxLayout* mpq_patch_params_layout = new QVBoxLayout(mpq_patch_params);
 
       mpq_patch_params_layout->addWidget(new QLabel("<font color=orange><h4> Warning :\
           \nErrors can cause MPQ Corruption, make sure to have backup.</h4></font>\
           \nWhile Noggit is writting the archive, files are not accessible by the client, please wait.", mpq_patch_params));
 
-      mpq_patch_params_layout->addWidget(new QLabel("MPQ Name:", mpq_patch_params));
+      mpq_patch_params_layout->addWidget(new QLabel(QObject::tr("MPQ Name:"), mpq_patch_params));
 
       QLineEdit* mpq_patch_params_ledit = new QLineEdit("patch-A.MPQ", mpq_patch_params);
       QSettings settings;
@@ -767,8 +767,8 @@ namespace Noggit::Ui::Windows
       mpq_patch_params_layout->addWidget(mpq_patch_params_ledit);
 
 
-      QCheckBox* mpq_patch_params_locale_chk = new QCheckBox("Save DBC to Locale:", mpq_patch_params);
-      mpq_patch_params_locale_chk->setToolTip("This is recommended for non English clients");
+      QCheckBox* mpq_patch_params_locale_chk = new QCheckBox(QObject::tr("Save DBC to Locale:"), mpq_patch_params);
+      mpq_patch_params_locale_chk->setToolTip(QObject::tr("This is recommended for non English clients"));
       //auto set locale mode if client isn't english.
       bool non_english = false;
       BlizzardArchive::Locale locale_mode = Noggit::Application::NoggitApplication::instance()->clientData()->locale_mode();
@@ -785,8 +785,8 @@ namespace Noggit::Ui::Windows
 
 
       // mode choice between replace archive and add files to archive
-      QCheckBox* mpq_overwrite_chk = new QCheckBox("Overwrite Archive", mpq_patch_params);
-      mpq_overwrite_chk->setToolTip("If there is already an archive with this name, it will be deleted and replaced by a new one.");
+      QCheckBox* mpq_overwrite_chk = new QCheckBox(QObject::tr("Overwrite Archive"), mpq_patch_params);
+      mpq_overwrite_chk->setToolTip(QObject::tr("If there is already an archive with this name, it will be deleted and replaced by a new one."));
       mpq_overwrite_chk->setChecked(false);
       // Unimplemented
       mpq_overwrite_chk->setHidden(true);
@@ -794,20 +794,20 @@ namespace Noggit::Ui::Windows
       mpq_patch_params_layout->addWidget(mpq_overwrite_chk);
 
 
-      QCheckBox* mpq_compact_chk = new QCheckBox("Compact Archive", mpq_patch_params);
+      QCheckBox* mpq_compact_chk = new QCheckBox(QObject::tr("Compact Archive"), mpq_patch_params);
       mpq_compact_chk->setToolTip("Adding and removing files creates empty space in the MPQ, making it grow in size.\
           \nCompacting takes a few seconds depending on patch size, it is recommended to compact when many files have been added.");
       mpq_compact_chk->setChecked(false);
       mpq_patch_params_layout->addWidget(mpq_compact_chk);
 
-      QCheckBox* mpq_compress_files_chk = new QCheckBox("Compress Files (slow)", mpq_patch_params);
+      QCheckBox* mpq_compress_files_chk = new QCheckBox(QObject::tr("Compress Files (slow)"), mpq_patch_params);
       mpq_compress_files_chk->setToolTip("Files will be compressed in the MPQ, but writting becomes much slower(about 3x slower).\
           \nRecommended for distribution.");
       mpq_compress_files_chk->setChecked(true);
       mpq_patch_params_layout->addWidget(mpq_compress_files_chk);
 
 
-      QPushButton* mpq_patch_params_okay = new QPushButton("Save Project to Client MPQ", mpq_patch_params);
+      QPushButton* mpq_patch_params_okay = new QPushButton(QObject::tr("Save Project to Client MPQ"), mpq_patch_params);
       mpq_patch_params_layout->addWidget(mpq_patch_params_okay);
 
       connect(mpq_patch_params_okay, &QPushButton::clicked
@@ -816,7 +816,7 @@ namespace Noggit::Ui::Windows
               // check if mpq name is allowed
               if (!Noggit::Application::NoggitApplication::instance()->clientData()->isMPQNameValid(mpq_patch_params_ledit->text().toLower().toStdString(), true))
               {
-                  QMessageBox::warning(this, "Name Error", "MPQ Name is not allowed.\This name is already used by base client patches, or the client can't load it.\
+                  QMessageBox::warning(this, QObject::tr("Name Error"), "MPQ Name is not allowed.\This name is already used by base client patches, or the client can't load it.\
                      \nYour patch must be named \"patch-[4-9].MPQ\" or \"patch-[A-Z].MPQ\".");
               }
               else
@@ -852,7 +852,7 @@ namespace Noggit::Ui::Windows
 
           if (!totalItems)
           {
-              QMessageBox::warning(this, "Error", std::format("No files found in project {}", clientData->projectPath()).c_str());
+              QMessageBox::warning(this, QObject::tr("Error"), std::format("No files found in project {}", clientData->projectPath()).c_str());
               return;
           }
 
@@ -864,11 +864,11 @@ namespace Noggit::Ui::Windows
               }
               catch (BlizzardArchive::Exceptions::Archive::ArchiveOpenError& e)
               {
-                  QMessageBox::critical(nullptr, "Error", e.what());
+                  QMessageBox::critical(nullptr, QObject::tr("Error"), e.what());
               }
               catch (...)
               {
-                  QMessageBox::critical(nullptr, "Error", "Failed to create MPQ Archive. Unhandled exception.");
+                  QMessageBox::critical(nullptr, QObject::tr("Error"), QObject::tr("Failed to create MPQ Archive. Unhandled exception."));
               }
           }
           {
@@ -913,24 +913,24 @@ namespace Noggit::Ui::Windows
                       // TODO : we can throw an error message in saveLocalFilesToArchive if (!archive->openForWritting()) instead
                       if (!processed_files)
                       {
-                          QMessageBox::warning(this, "Error", "Project Folder is not a valid directory or client MPQ is not accessible.\
+                          QMessageBox::warning(this, QObject::tr("Error"), "Project Folder is not a valid directory or client MPQ is not accessible.\
                               \nMake sure it isn't opened by Wow or MPQ editor");
                       }
                       else
-                          QMessageBox::information(this, "Archive Updated", std::format("Added {} files to existing Archive {} in {} seconds.\
+                          QMessageBox::information(this, QObject::tr("Archive Updated"), std::format("Added {} files to existing Archive {} in {} seconds.\
                         \n{} Files failed.",  std::to_string(processed_files), archive_name, oss.str(), std::to_string(files_failed)).c_str());
 
 
                   }
                   catch (...)
                   {
-                      QMessageBox::critical(nullptr, "Error", "unhandled exception");
+                      QMessageBox::critical(nullptr, QObject::tr("Error"), QObject::tr("unhandled exception"));
                   }
 
                   progress_box->close();
               }
               else
-                  QMessageBox::warning(this, "Error", std::format("Error accessing archive {}", archive_name).c_str());
+                  QMessageBox::warning(this, QObject::tr("Error"), std::format("Error accessing archive {}", archive_name).c_str());
           }
       }
   }

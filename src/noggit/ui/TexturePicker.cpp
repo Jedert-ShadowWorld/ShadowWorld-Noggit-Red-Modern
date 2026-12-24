@@ -40,7 +40,7 @@ namespace Noggit
       , _chunk (nullptr)
       , _main_texture_window(current_texture_window)
     {
-      setWindowTitle ("Texture Picker");
+      setWindowTitle (QObject::tr("Texture Picker"));
       setWindowFlags (Qt::Tool | Qt::WindowStaysOnTopHint);
 
       auto* AlphamapsBox = new ExpanderWidget(this);
@@ -109,8 +109,8 @@ namespace Noggit
           overflow_badge->setAlignment(Qt::AlignCenter);
           overflow_badge->setAttribute(Qt::WA_TransparentForMouseEvents);
           overflow_badge->setToolTip(
-            "This chunk has more than 8 texture layers. Layers above slot 8 are "
-            "saved unchanged, but the Retail client will not render them.");
+            QObject::tr("This chunk has more than 8 texture layers. Layers above slot 8 are "
+            "saved unchanged, but the Retail client will not render them."));
           overflow_badge->adjustSize();
           overflow_badge->hide();
         }
@@ -128,10 +128,10 @@ namespace Noggit
       _layer = new QComboBox(this);
       _layer->setMinimumContentsLength(22);
       _layer->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-      _layer->setToolTip("Target layer. Pick a replacement separately in the texture palette.");
-      auto* replace = new QPushButton("Replace", this);
-      auto* remove = new QPushButton("Remove", this);
-      auto* swap = new QPushButton("Swap with...", this);
+      _layer->setToolTip(QObject::tr("Target layer. Pick a replacement separately in the texture palette."));
+      auto* replace = new QPushButton(QObject::tr("Replace"), this);
+      auto* remove = new QPushButton(QObject::tr("Remove"), this);
+      auto* swap = new QPushButton(QObject::tr("Swap with..."), this);
       auto* menu = new QMenu(swap);
       swap->setMenu(menu);
       connect(menu, &QMenu::aboutToShow, this, [this, menu] {
@@ -146,10 +146,10 @@ namespace Noggit
       btn_left->setIcon(FontAwesomeIcon(FontAwesome::angledoubleleft));
       btn_right->setIcon(FontAwesomeIcon(FontAwesome::angledoubleright));
       btn_add->setIcon(FontAwesomeIcon(FontAwesome::plus));
-      btn_add->setToolTip("Add the current palette texture. Retail displays only slots 1-8.");
-      replace->setToolTip("Keep this slot's painted alpha and replace its texture with the palette selection.");
-      remove->setToolTip("Remove the target layer and shift later layers down. Undo with Ctrl+Z.");
-      swap->setToolTip("Move a hidden layer into slots 1-8, exchanging the textures and their weights.");
+      btn_add->setToolTip(QObject::tr("Add the current palette texture. Retail displays only slots 1-8."));
+      replace->setToolTip(QObject::tr("Keep this slot's painted alpha and replace its texture with the palette selection."));
+      remove->setToolTip(QObject::tr("Remove the target layer and shift later layers down. Undo with Ctrl+Z."));
+      swap->setToolTip(QObject::tr("Move a hidden layer into slots 1-8, exchanging the textures and their weights."));
 
       // QPushButton* btn_hide_alphamaps = new QPushButton(this);
       // btn_hide_alphamaps->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::Icons::VISIBILITY_HIDDEN_MODELS));
@@ -179,13 +179,13 @@ namespace Noggit
       auto* overflow_layout = new QHBoxLayout(_overflow_box);
       _overflow_label = new QLabel(_overflow_box);
       _overflow_label->setWordWrap(true);
-      auto* btn_remove_unused = new QPushButton("Remove zero-weight (>8)", _overflow_box);
-      auto* btn_compact = new QPushButton("Compact to 8", _overflow_box);
+      auto* btn_remove_unused = new QPushButton(QObject::tr("Remove zero-weight (>8)"), _overflow_box);
+      auto* btn_compact = new QPushButton(QObject::tr("Compact to 8"), _overflow_box);
       btn_remove_unused->setToolTip(
-        "Remove texture layers above slot 8 that carry no alpha weight anywhere in the chunk.");
+        QObject::tr("Remove texture layers above slot 8 that carry no alpha weight anywhere in the chunk."));
       btn_compact->setToolTip(
-        "Drop zero-weight layers so every weighted layer is moved into slots 1-8, "
-        "where the Retail client can render it.");
+        QObject::tr("Drop zero-weight layers so every weighted layer is moved into slots 1-8, "
+        "where the Retail client can render it."));
       overflow_layout->addWidget(_overflow_label);
       overflow_layout->addWidget(btn_remove_unused);
       overflow_layout->addWidget(btn_compact);

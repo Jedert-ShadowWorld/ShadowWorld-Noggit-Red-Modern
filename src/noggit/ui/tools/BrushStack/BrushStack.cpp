@@ -32,15 +32,15 @@ BrushStack::BrushStack(MapView* map_view, QWidget* parent)
   _add_popup = new QWidget(this);
   auto _add_popup_layout = new QVBoxLayout(_add_popup);
   _add_operation_combo = new QComboBox(_add_popup);
-  _add_operation_combo->addItems({"Raise | Lower",
-                                        "Flatten | Blur",
-                                        "Texture",
-                                        "Shader"});
+  _add_operation_combo->addItems({QObject::tr("Raise | Lower"),
+                                        QObject::tr("Flatten | Blur"),
+                                        QObject::tr("Texture"),
+                                        QObject::tr("Shader")});
 
   _add_popup_layout->addWidget(_add_operation_combo);
 
   auto okay_button = new QPushButton(_add_popup);
-  okay_button->setText("Okay");
+  okay_button->setText(QObject::tr("Okay"));
   _add_popup_layout->addWidget(okay_button);
 
   _active_item_button_group = new QButtonGroup(this);

@@ -119,7 +119,8 @@ uniform vec4 cursor_color;
 uniform bool enable_mists_heightmapping;
 uniform bool retail_terrain;
 uniform float terrain_lod_bias;
-// 1..8 diffuse layer, 9..16 final weight, 17..24 nominal mip, 0 normal.
+// 1..8 diffuse layer, 9..16 final weight, 17..24 nominal mip, 25 unlit blend,
+// 26 vertex tint, 27 ambient, 28 direct + ambient, 29 full lighting, 30 normal.
 #ifdef NOGGIT_TERRAIN_DEBUG
 uniform int terrain_debug;
 #else
@@ -161,7 +162,7 @@ vec3 random_color(float areaID)
 vec4 sample_terrain(sampler2DArray page, vec3 uv, vec2 dx, vec2 dy)
 {
 #ifdef NOGGIT_TERRAIN_DEBUG
-  if (retail_terrain && terrain_debug > 16)
+  if (retail_terrain && terrain_debug > 16 && terrain_debug <= 24)
   {
     // Nominal isotropic mip before anisotropy, in steps of 1/16.
     vec2 resolution = vec2(textureSize(page, 0).xy);
@@ -355,9 +356,10 @@ vec4 retail_texture_blend()
   vec2 dx = dFdx(vary_texcoord) * exp2(terrain_lod_bias);
   vec2 dy = dFdy(vary_texcoord) * exp2(terrain_lod_bias);
   int layer_count = clamp(instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b, 1, RETAIL_CLIENT_TEXTURE_LAYERS);
+  bool layer_debug = terrain_debug > 0 && terrain_debug <= 24;
   int debug_layer = (terrain_debug - 1) & 7;
-  if (terrain_debug != 0 && debug_layer >= layer_count) return vec4(0.0);
-  bool inspect_texture = terrain_debug != 0 && (terrain_debug <= 8 || terrain_debug > 16);
+  if (layer_debug && debug_layer >= layer_count) return vec4(0.0);
+  bool inspect_texture = layer_debug && (terrain_debug <= 8 || terrain_debug > 16);
   float weights[RETAIL_CLIENT_TEXTURE_LAYERS];
   float scores[RETAIL_CLIENT_TEXTURE_LAYERS];
   vec4 colors[RETAIL_CLIENT_TEXTURE_LAYERS];
@@ -436,7 +438,7 @@ vec4 retail_texture_blend()
   }
 
   if (!enable_mists_heightmapping)
-    return terrain_debug != 0 ? vec4(vec3(weights[debug_layer]), 1.0) : color;
+    return layer_debug ? vec4(vec3(weights[debug_layer]), 1.0) : color;
 
   // Height competition and normalization must include every layer. Splitting
   // at slot four makes identical materials differ across adjacent chunks.
@@ -447,7 +449,7 @@ vec4 retail_texture_blend()
     total += scores[layer];
   }
   bool use_height = !neutral_heights && total > 0.00001 && !isinf(total);
-  if (terrain_debug != 0)
+  if (layer_debug)
     return vec4(vec3(use_height ? scores[debug_layer] / total : weights[debug_layer]), 1.0);
   for (int layer = 0; layer < layer_count; ++layer)
     color += colors[layer] * (use_height ? scores[layer] / total : weights[layer]);
@@ -626,7 +628,7 @@ void main()
   // blend textures
   out_color = mix(vec4(1.0, 1.0, 1.0, 0.0), terrain_texture_blend(),
                   int(instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b > 0));
-  if (retail_terrain && terrain_debug != 0)
+  if (retail_terrain && terrain_debug > 0 && terrain_debug <= 25)
   {
     out_color.a = 1.0;
     return;
@@ -641,9 +643,17 @@ void main()
     out_color.rgb *= vary_mccv;
   }
 
+  if (retail_terrain && terrain_debug >= 26 && terrain_debug <= 28)
+  {
+    if (terrain_debug == 27) out_color.rgb *= currColor;
+    if (terrain_debug == 28) out_color.rgb *= currColor + lDiffuse;
+    return;
+  }
+
   // apply world lighting
   out_color.rgb = apply_map_lighting(out_color.rgb, out_color.rgb * (currColor + lDiffuse),
                                      localLight, out_color.rgb * spc);
+  if (retail_terrain && terrain_debug == 29) return;
 
   // apply overlays
   if(draw_paintability_overlay != 0 && instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.a != 0)

@@ -112,7 +112,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	auto light_selection_layout = new QVBoxLayout(light_selection_widget);
 	light_selection_layout->setContentsMargins(0, 0, 0, 0);
 	if (_retail) light_selection_layout->setAlignment(Qt::AlignTop);
-	lightning_tabs->addTab(light_selection_widget, "Light Selection");
+	lightning_tabs->addTab(light_selection_widget, QObject::tr("Light Selection"));
 
 	// light edit tab
 	_light_editing_widget = makePage();
@@ -120,7 +120,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	auto light_editing_layout = new QVBoxLayout(_light_editing_widget);
 	light_editing_layout->setContentsMargins(0, 0, 0, 0);
 	if (_retail) light_editing_layout->setAlignment(Qt::AlignTop);
-	lightning_tabs->addTab(_light_editing_widget, "Edit Light");
+	lightning_tabs->addTab(_light_editing_widget, QObject::tr("Edit Light"));
 	if (_retail)
 	{
 		lightning_tabs->setTabEnabled(1, false);
@@ -134,7 +134,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	_lightning_info_dialog = new LightningInfoDialog(this, this);
 
 	// TODO can save this as a nice reusable text+tooltip indicator label widget
-	QLabel* active_lights_label = new QLabel("Active Lights :", this);
+	QLabel* active_lights_label = new QLabel(QObject::tr("Active Lights :"), this);
 	// Create a separate label for the icon
 	QLabel* active_lights_icon_label = new QLabel(this);
 	QIcon infoIcon = QApplication::style()->standardIcon(QStyle::SP_MessageBoxInformation);
@@ -229,11 +229,11 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 		_atmosphere_scope->addItems({tr("Nearby atmospheres"), tr("All map atmospheres")});
 		light_selection_layout->addWidget(_atmosphere_scope);
 	}
-	else light_selection_layout->addWidget(new QLabel("Current Map Lights :", this));
+	else light_selection_layout->addWidget(new QLabel(QObject::tr("Current Map Lights :"), this));
 
 
 	QHBoxLayout* filter_tree_ledit_layout = new QHBoxLayout;
-	filter_tree_ledit_layout->addWidget(new QLabel("Filter :", this));
+	filter_tree_ledit_layout->addWidget(new QLabel(QObject::tr("Filter :"), this));
 	_light_tree_filter = new QLineEdit(this);
 	filter_tree_ledit_layout->addWidget(_light_tree_filter);
 	// filter_tree_ledit_layout->addStretch();
@@ -330,7 +330,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 		}
 	}
 
-	QPushButton* GetSelectedSkyButton = new QPushButton("Edit selected light", this);
+	QPushButton* GetSelectedSkyButton = new QPushButton(QObject::tr("Edit selected light"), this);
 	GetSelectedSkyButton->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::cog));
 	light_selection_layout->addWidget(GetSelectedSkyButton);
 
@@ -343,7 +343,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	if (!_retail) light_selection_layout->addWidget(deleteSkyButton);
 	if (_retail)
 	{
-		addNewSkyButton->setToolTip("Use the selected light as a template. Without a selection, use the map's global light.");
+		addNewSkyButton->setToolTip(QObject::tr("Use the selected light as a template. Without a selection, use the map's global light."));
 		_delete_retail_light = deleteSkyButton;
 		deleteSkyButton->setEnabled(false);
 		for (auto* list : {_active_lights_tree, _light_tree})
@@ -380,7 +380,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 		});
 	}
 
-	QPushButton* portToSkyButton = new QPushButton("(IN DEV) port to light", this);
+	QPushButton* portToSkyButton = new QPushButton(QObject::tr("(IN DEV) port to light"), this);
 	portToSkyButton->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::running));
 	light_selection_layout->addWidget(portToSkyButton);
 	portToSkyButton->setVisible(!_retail);
@@ -389,8 +389,8 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 
 	// global settings ********************************************************************************************** //
 	// TODO : name lights on laoding instead
-	light_editing_layout->addWidget(new QLabel("Selected Light :", this), 0);
-	lightid_label = new QLabel("No light selected", this);
+	light_editing_layout->addWidget(new QLabel(QObject::tr("Selected Light :"), this), 0);
+	lightid_label = new QLabel(QObject::tr("No light selected"), this);
 	light_editing_layout->addWidget(lightid_label);
 	if (_retail)
 	{
@@ -416,14 +416,14 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	light_editing_layout->addWidget(save_current_sky_button);
 	if (_retail) light_editing_layout->addWidget(deleteSkyButton);
 
-	QGroupBox* global_values_group = new QGroupBox("Global settings", this);
+	QGroupBox* global_values_group = new QGroupBox(QObject::tr("Global settings"), this);
 	// alpha_values_group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
 	// auto global_values_layout = new QGridLayout(global_values_group);
 	auto global_values_layout = new QFormLayout(global_values_group);
 
 	QHBoxLayout* checkboxes_layout = new QHBoxLayout();
 
-	global_light_chk = new QCheckBox("Global Light", this);
+	global_light_chk = new QCheckBox(QObject::tr("Global Light"), this);
 	QString global_light_tooltip_str = "Hint : The map's global light will be used when the player isn't within any other light radius."
 																				 "\nThere can only be one g lobal Light per map"
 																				 "\nGlobal Lights are defined by having X:0, Y:0, Z:0 coordinates";
@@ -431,8 +431,8 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	global_light_chk->setDisabled(true);
 	// global_values_layout->addRow(global_light_chk);
 
-	zone_light_chk = new QCheckBox("Zone Light", this);
-	zone_light_chk->setToolTip("Hint : This light is used by a Zone Light (Polygon).");
+	zone_light_chk = new QCheckBox(QObject::tr("Zone Light"), this);
+	zone_light_chk->setToolTip(QObject::tr("Hint : This light is used by a Zone Light (Polygon)."));
 	zone_light_chk->setDisabled(true);
 	// global_values_layout->addRow(global_light_chk);
 	checkboxes_layout->addWidget(global_light_chk);
@@ -457,7 +457,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 
 	// Create an HBoxLayout to hold the QLineEdit and button together
 	QHBoxLayout* name_layout = new QHBoxLayout();
-	name_layout->addWidget(new QLabel("Name:"));
+	name_layout->addWidget(new QLabel(QObject::tr("Name:")));
 	name_layout->addWidget(name_line_edit);
 	name_layout->addWidget(save_name_button);
 
@@ -468,37 +468,37 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	pos_x_spin->setValue(0);
 	pos_x_spin->setSingleStep(50);
 	pos_x_spin->setEnabled(false);
-	global_values_layout->addRow("Position X:", pos_x_spin);
+	global_values_layout->addRow(QObject::tr("Position X:"), pos_x_spin);
 
 	pos_y_spin = new QDoubleSpinBox(this);
 	pos_y_spin->setRange(-17066.66656 * 2, 17066.66656 * 2); // size = �17066.66656
 	pos_y_spin->setValue(0);
 	pos_y_spin->setSingleStep(50);
 	pos_y_spin->setEnabled(false);
-	global_values_layout->addRow("Position Y:", pos_y_spin);
+	global_values_layout->addRow(QObject::tr("Position Y:"), pos_y_spin);
 
 	pos_z_spin = new QDoubleSpinBox(this);
 	pos_z_spin->setRange(-17066.66656 * 2, 17066.66656*2); // ???? highest seen in 3.3.5 is 33,360
 	pos_z_spin->setValue(0);
 	pos_z_spin->setSingleStep(50);
 	pos_z_spin->setEnabled(false);
-	global_values_layout->addRow("Position Z:", pos_z_spin);
+	global_values_layout->addRow(QObject::tr("Position Z:"), pos_z_spin);
 	
 	inner_radius_spin = new QDoubleSpinBox(this);
 	inner_radius_spin->setRange(0, 100000); // max seen in dbc is 3871 (139363 �E36 )
 	inner_radius_spin->setValue(0);
 	inner_radius_spin->setSingleStep(50);
 	inner_radius_spin->setEnabled(false);
-	if (_retail) inner_radius_spin->setToolTip("Raising the inner radius also expands the outer radius if needed.");
-	global_values_layout->addRow("Inner Radius:", inner_radius_spin);
+	if (_retail) inner_radius_spin->setToolTip(QObject::tr("Raising the inner radius also expands the outer radius if needed."));
+	global_values_layout->addRow(QObject::tr("Inner Radius:"), inner_radius_spin);
 
 	outer_radius_spin = new QDoubleSpinBox(this);
 	outer_radius_spin->setRange(0, 100000); // max seen in dbc is 3871 (139363 �E36 )
 	outer_radius_spin->setValue(0);
 	outer_radius_spin->setSingleStep(50);
 	outer_radius_spin->setEnabled(false);
-	if (_retail) outer_radius_spin->setToolTip("Reducing the outer radius also reduces the inner radius if needed.");
-	global_values_layout->addRow("Outer Radius:", outer_radius_spin);
+	if (_retail) outer_radius_spin->setToolTip(QObject::tr("Reducing the outer radius also reduces the inner radius if needed."));
+	global_values_layout->addRow(QObject::tr("Outer Radius:"), outer_radius_spin);
 
 	light_editing_layout->addWidget(global_values_group);
 
@@ -510,7 +510,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	warning_label->setStyleSheet("QLabel { color : orange; }");
 	light_editing_layout->addWidget(warning_label);
 
-	light_editing_layout->addWidget(new QLabel("Param Type :", this));
+	light_editing_layout->addWidget(new QLabel(QObject::tr("Param Type :"), this));
 	param_combobox = new QComboBox(this);
 	param_combobox->setEnabled(false);
 	light_editing_layout->addWidget(param_combobox);
@@ -524,7 +524,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	param_combobox->addItem("unknown param 2");
 	param_combobox->addItem("unknown param 3");
 
-	QGroupBox* light_param_group = new QGroupBox("Light Params", this);
+	QGroupBox* light_param_group = new QGroupBox(QObject::tr("Light Params"), this);
 	_profile_controls = light_param_group;
 	light_editing_layout->addWidget(light_param_group);
 	auto light_param_layout = new QVBoxLayout(light_param_group);
@@ -537,7 +537,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	auto param_grid_layout = new QGridLayout;
 	light_param_layout->addLayout(param_grid_layout);
 
-	param_grid_layout->addWidget(new QLabel("Glow:", this),0,0);
+	param_grid_layout->addWidget(new QLabel(QObject::tr("Glow:"), this),0,0);
 	glow_slider = new QSlider(Qt::Horizontal, this);
 	glow_slider->setRange(0, 100); // between 0 and 1, increases by 0.05. Multiplying everything by 100 cuz Qslider doesn't seem to support floats
 	glow_slider->setTickInterval(5);
@@ -546,44 +546,44 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	glow_slider->setEnabled(false);
 	param_grid_layout->addWidget(glow_slider,0,1);
 
-	param_grid_layout->addWidget(new QLabel("Highlight Sky:", this), 1, 0);
+	param_grid_layout->addWidget(new QLabel(QObject::tr("Highlight Sky:"), this), 1, 0);
 	highlight_sky_checkbox = new QCheckBox(this);
 	highlight_sky_checkbox->setCheckState(Qt::Unchecked);
 	highlight_sky_checkbox->setEnabled(false);
 	param_grid_layout->addWidget(highlight_sky_checkbox, 1, 1);
 
-	param_grid_layout->addWidget(new QLabel("Skybox model:", this), 2, 0);
+	param_grid_layout->addWidget(new QLabel(QObject::tr("Skybox model:"), this), 2, 0);
 	skybox_model_lineedit = new QLineEdit(this);
 	skybox_model_lineedit->setEnabled(false);
 	if (_retail)
 	{
-		skybox_model_lineedit->setPlaceholderText("M2 path or FileDataID");
-		skybox_model_lineedit->setToolTip("Press Enter to apply. Clear the field to remove the skybox.");
+		skybox_model_lineedit->setPlaceholderText(QObject::tr("M2 path or FileDataID"));
+		skybox_model_lineedit->setToolTip(QObject::tr("Press Enter to apply. Clear the field to remove the skybox."));
 	}
 	param_grid_layout->addWidget(skybox_model_lineedit, 2, 1);
 
-	skybox_flag_1 = new QCheckBox("Full day Skybox", this);
+	skybox_flag_1 = new QCheckBox(QObject::tr("Full day Skybox"), this);
 	skybox_flag_1->setCheckState(Qt::Unchecked);
 	skybox_flag_1->setEnabled(false);
-	skybox_flag_1->setToolTip("animation syncs with time of day (uses animation 0, time of day is just in percentage).");
+	skybox_flag_1->setToolTip(QObject::tr("animation syncs with time of day (uses animation 0, time of day is just in percentage)."));
 	param_grid_layout->addWidget(skybox_flag_1, 3, 0, 1, 2);
-	skybox_flag_2 = new QCheckBox("Combine Procedural And Skybox", this);
+	skybox_flag_2 = new QCheckBox(QObject::tr("Combine Procedural And Skybox"), this);
 	skybox_flag_2->setCheckState(Qt::Unchecked);
 	skybox_flag_2->setEnabled(false);
-	skybox_flag_2->setToolTip("render stars, sun and moons and clouds as well.");
+	skybox_flag_2->setToolTip(QObject::tr("render stars, sun and moons and clouds as well."));
 	param_grid_layout->addWidget(skybox_flag_2, 4, 0, 1, 2);
 	
 
 	// Alpha values ********************************************************************************************** //
 
-	QGroupBox* alpha_values_group = new QGroupBox("Alpha Values", light_param_group);	
+	QGroupBox* alpha_values_group = new QGroupBox(QObject::tr("Alpha Values"), light_param_group);
 	// light_editing_layout->addWidget(alpha_values_group);
 	light_param_layout->addWidget(alpha_values_group);
 
 	// alpha_values_group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
 	auto alpha_values_layout = new QGridLayout(alpha_values_group);
 
-	alpha_values_layout->addWidget(new QLabel("Shallow Water", alpha_values_group), 0, 0);
+	alpha_values_layout->addWidget(new QLabel(QObject::tr("Shallow Water"), alpha_values_group), 0, 0);
 	shallow_water_alpha_slider = new QSlider(Qt::Horizontal, alpha_values_group);
 	shallow_water_alpha_slider->setRange(0, 100); // between 0 and 1, increases by 0.05. Multiplying everything by 100 cuz Qslider doesn't seem to support floats
 	shallow_water_alpha_slider->setTickInterval(5);
@@ -592,7 +592,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	shallow_water_alpha_slider->setEnabled(false);
 	alpha_values_layout->addWidget(shallow_water_alpha_slider, 0, 1);
 
-	alpha_values_layout->addWidget(new QLabel("Deep Water", alpha_values_group), 1, 0);
+	alpha_values_layout->addWidget(new QLabel(QObject::tr("Deep Water"), alpha_values_group), 1, 0);
 	deep_water_alpha_slider = new QSlider(Qt::Horizontal, alpha_values_group);
 	deep_water_alpha_slider->setRange(0, 100); // between 0 and 1, increases by 0.05. Multiplying everything by 100 cuz Qslider doesn't seem to support floats
 	deep_water_alpha_slider->setTickInterval(5);
@@ -601,7 +601,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	deep_water_alpha_slider->setEnabled(false);
 	alpha_values_layout->addWidget(deep_water_alpha_slider, 1, 1);
 
-	alpha_values_layout->addWidget(new QLabel("Shallow Ocean", alpha_values_group), 2, 0);
+	alpha_values_layout->addWidget(new QLabel(QObject::tr("Shallow Ocean"), alpha_values_group), 2, 0);
 	shallow_ocean_alpha_slider = new QSlider(Qt::Horizontal, alpha_values_group);
 	shallow_ocean_alpha_slider->setRange(0, 100); // between 0 and 1, increases by 0.05. Multiplying everything by 100 cuz Qslider doesn't seem to support floats
 	shallow_ocean_alpha_slider->setTickInterval(5);
@@ -610,7 +610,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	shallow_ocean_alpha_slider->setEnabled(false);
 	alpha_values_layout->addWidget(shallow_ocean_alpha_slider, 2, 1);
 
-	alpha_values_layout->addWidget(new QLabel("Deep Ocean", alpha_values_group), 3, 0);
+	alpha_values_layout->addWidget(new QLabel(QObject::tr("Deep Ocean"), alpha_values_group), 3, 0);
 	deep_ocean_alpha_slider = new QSlider(Qt::Horizontal, alpha_values_group);
 	deep_ocean_alpha_slider->setRange(0, 100); // between 0 and 1, increases by 0.05. Multiplying everything by 100 cuz Qslider doesn't seem to support floats
 	deep_ocean_alpha_slider->setTickInterval(5);
@@ -620,7 +620,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	alpha_values_layout->addWidget(deep_ocean_alpha_slider, 3, 1);
 
 	// Color values ********************************************************************************************** //
-	QGroupBox* color_values_group = new QGroupBox("Light color values", this);
+	QGroupBox* color_values_group = new QGroupBox(QObject::tr("Light color values"), this);
 	_color_controls = color_values_group;
 	// alpha_values_group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
 	auto color_values_layout = new QGridLayout(color_values_group);
@@ -629,7 +629,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 	{
 		std::string color_name = sky_color_names_map.at(i);
 
-		LightViewPreview* LightPrev = new LightViewPreview(QString("%1 Color").arg(color_name.c_str()),
+		LightViewPreview* LightPrev = new LightViewPreview(tr("%1 Color").arg(QObject::tr(color_name.c_str())),
 			QSize(180, LIGHT_VIEW_PREVIEW_HEIGHT));
 		LightsPreview.push_back(LightPrev);
 		color_values_layout->addWidget(LightPrev, i, 0);
@@ -740,7 +740,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
             }
             catch (std::exception const& error)
             {
-                QMessageBox::warning(this, "Could not add light", QString::fromUtf8(error.what()));
+                QMessageBox::warning(this, QObject::tr("Could not add light"), QString::fromUtf8(error.what()));
             }
             return;
         }
@@ -805,9 +805,9 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 		{
 			QMessageBox::warning
 			(nullptr
-				, "Error"
-				, "You cannot duplicate a Global light. "
-				"There can only be one global light per map."
+				, QObject::tr("Error")
+				, QObject::tr("You cannot duplicate a Global light. "
+				"There can only be one global light per map.")
 				, QMessageBox::Ok
 			);
 		}
@@ -850,12 +850,12 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
         if (!light) return;
         if (light->global || light->zone_light)
         {
-            QMessageBox::information(this, "Light is in use", light->global
+            QMessageBox::information(this, QObject::tr("Light is in use"), light->global
                 ? tr("Light %1 is the global light and cannot be deleted.").arg(id)
                 : tr("Light %1 is referenced by a polygon and cannot be deleted here.").arg(id));
             return;
         }
-        if (QMessageBox::question(this, "Delete light", tr("Remove light %1 from this project?").arg(id),
+        if (QMessageBox::question(this, QObject::tr("Delete light"), tr("Remove light %1 from this project?").arg(id),
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         try
         {
@@ -871,7 +871,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
         }
         catch (std::exception const& error)
         {
-            QMessageBox::warning(this, "Could not delete light", QString::fromUtf8(error.what()));
+            QMessageBox::warning(this, QObject::tr("Could not delete light"), QString::fromUtf8(error.what()));
         }
 		});
 
@@ -923,11 +923,11 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 			load_light_param(param_combobox->currentIndex());
 			updateLightning();
 			refreshRetailLightingSource();
-			QMessageBox::information(this, "Lighting saved", "Saved to project DB2 files in dbfilesclient.");
+			QMessageBox::information(this, QObject::tr("Lighting saved"), QObject::tr("Saved to project DB2 files in dbfilesclient."));
 		}
 		catch (std::exception const& error)
 		{
-			QMessageBox::warning(this, "Could not save lighting", QString::fromUtf8(error.what()));
+			QMessageBox::warning(this, QObject::tr("Could not save lighting"), QString::fromUtf8(error.what()));
 		}
 		});
 
@@ -1040,7 +1040,7 @@ LightEditor::LightEditor(MapView* map_view, QWidget* parent)
 				if (!key.hasFileDataID() || !key.hasFilepath() || !key.filepath().ends_with(".m2") || !client->exists(key))
 				{
 					load_light_param(param_combobox->currentIndex());
-					QMessageBox::warning(this, "Invalid skybox", "Choose an M2 model from the active client's listfile.");
+					QMessageBox::warning(this, QObject::tr("Invalid skybox"), QObject::tr("Choose an M2 model from the active client's listfile."));
 					return;
 				}
 				param->skybox.emplace(key, _world->getRenderContext());
@@ -1671,7 +1671,7 @@ void LightEditor::load_light_param(int param_id)
 	_color_controls->setEnabled(editable);
 	if (!param_opt.has_value())
 	{
-		_nb_param_users->setText("This light has no profile for the selected state.");
+		_nb_param_users->setText(QObject::tr("This light has no profile for the selected state."));
 		return;
 	}
 
@@ -1757,7 +1757,7 @@ Noggit::Ui::Tools::LightningInfoDialog::LightningInfoDialog(LightEditor* editor,
 	:_editor(editor)
 	, QWidget(parent)
 {
-	setWindowTitle("Lightning Info");
+	setWindowTitle(QObject::tr("Lightning Info"));
 	setWindowFlags(Qt::Dialog);
 	
 	auto main_layout = new QHBoxLayout(this);
@@ -1774,14 +1774,14 @@ Noggit::Ui::Tools::LightningInfoDialog::LightningInfoDialog(LightEditor* editor,
 
 	// initialize widgets /////
 
-	layout_column1->addWidget(new QLabel("Set current time :", this));
+	layout_column1->addWidget(new QLabel(QObject::tr("Set current time :"), this));
 	_time_dial = new QDial(this);
 	layout_column1->addWidget(_time_dial);
 	_time_dial->setRange(0, DAY_DURATION); // Time Values from 0 to 2880 where each number represents a half minute from midnight to midnight
 	_time_dial->setWrapping(true);
 	_time_dial->setSliderPosition((int)_editor->_world->time); // to get ingame orientation
 	// _time_dial->setInvertedAppearance(true); // sets the position at top
-	_time_dial->setToolTip("Time (24hours)");
+	_time_dial->setToolTip(QObject::tr("Time (24hours)"));
 	_time_dial->setSingleStep(180); // ticks are 360 units (1/8 = 3 hours)
 
 	TimeSelectorHour = new QSpinBox(this);
@@ -1889,27 +1889,27 @@ Noggit::Ui::Tools::LightningInfoDialog::LightningInfoDialog(LightEditor* editor,
 	}
 	///////////////////////////
 
-	layout_column1->addWidget(new QLabel("Highest Weight Light : ", this));
-	_highest_weight_sky_label = new QLabel("None/Not initialized", this);
+	layout_column1->addWidget(new QLabel(QObject::tr("Highest Weight Light : "), this));
+	_highest_weight_sky_label = new QLabel(QObject::tr("None/Not initialized"), this);
 	layout_column1->addWidget(_highest_weight_sky_label);
 	// layout_column1->addItem("Highest Weight Light", _highest_weight_sky_label);
 
 	// Light group
 	{
-		QGroupBox* light_group = new QGroupBox("Light", this);
+		QGroupBox* light_group = new QGroupBox(QObject::tr("Light"), this);
 		auto light_layout = new QFormLayout(light_group);
 
 		int index = LIGHT_GLOBAL_DIFFUSE;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		index = LIGHT_GLOBAL_AMBIENT;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
-		light_layout->addRow("Glow", _glow_label);
-		light_layout->addRow("Highlight Sky", _highlight_label);
+		light_layout->addRow(QObject::tr("Glow"), _glow_label);
+		light_layout->addRow(QObject::tr("Highlight Sky"), _highlight_label);
 
 		index = SHADOW_OPACITY;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		index = SKY_UNK_FLOAT_PARAM_4;
 		light_layout->addRow("Unknown_float_param4", _current_lightning_floats_labels[index]);
@@ -1922,65 +1922,65 @@ Noggit::Ui::Tools::LightningInfoDialog::LightningInfoDialog(LightEditor* editor,
 
 	// Fog group
 	{
-		QGroupBox* fog_group = new QGroupBox("Fog", this);
+		QGroupBox* fog_group = new QGroupBox(QObject::tr("Fog"), this);
 		auto fog_layout = new QFormLayout(fog_group);
 
 		int index = SKY_FOG_COLOR;
-		fog_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		fog_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		// TODO density
 
 		index = SKY_FOG_DISTANCE;
-		fog_layout->addRow("Fog Farclip", _current_lightning_floats_labels[index]);
+		fog_layout->addRow(QObject::tr("Fog Farclip"), _current_lightning_floats_labels[index]);
 
 		index = SKY_FOG_MULTIPLIER;
-		fog_layout->addRow("Fog Nearclip", _current_lightning_floats_labels[index]);
+		fog_layout->addRow(QObject::tr("Fog Nearclip"), _current_lightning_floats_labels[index]);
 
 		layout_column2->addWidget(fog_group);
 	}
 
 	// Sky group
 	{
-		QGroupBox* light_group = new QGroupBox("Sky", this);
+		QGroupBox* light_group = new QGroupBox(QObject::tr("Sky"), this);
 		auto light_layout = new QFormLayout(light_group);
 
 		int index = SKY_COLOR_TOP;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		index = SKY_COLOR_MIDDLE;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		index = SKY_COLOR_BAND1;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		index = SKY_COLOR_BAND2;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		index = SKY_COLOR_SMOG;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		index = SUN_COLOR;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		index = SUN_CLOUD_COLOR;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		layout_column2->addWidget(light_group);
 	}
 
 	// Clouds group
 	{
-		QGroupBox* light_group = new QGroupBox("Clouds", this);
+		QGroupBox* light_group = new QGroupBox(QObject::tr("Clouds"), this);
 		auto light_layout = new QFormLayout(light_group);
 
 		int index = CLOUD_EMISSIVE_COLOR;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		index = CLOUD_LAYER1_AMBIENT_COLOR;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		index = CLOUD_LAYER2_AMBIENT_COLOR;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
 
 		// Cloud type (params.dbc)
 
@@ -1995,25 +1995,25 @@ Noggit::Ui::Tools::LightningInfoDialog::LightningInfoDialog(LightEditor* editor,
 
 	// Water group
 	{
-		QGroupBox* light_group = new QGroupBox("Water", this);
+		QGroupBox* light_group = new QGroupBox(QObject::tr("Water"), this);
 		auto light_layout = new QFormLayout(light_group);
 
 		int index = RIVER_COLOR_LIGHT;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
-		light_layout->addRow("River Close Alpha", _river_shallow_alpha_label_label);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr("River Close Alpha"), _river_shallow_alpha_label_label);
 
 		index = RIVER_COLOR_DARK;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
-		light_layout->addRow("River Far Alpha", _river_deep_alpha_label);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr("River Far Alpha"), _river_deep_alpha_label);
 
 		index = OCEAN_COLOR_LIGHT;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
-		light_layout->addRow("Ocean Close Alpha", _ocean_shallow_alpha_label);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr("Ocean Close Alpha"), _ocean_shallow_alpha_label);
 
 
 		index = OCEAN_COLOR_DARK;
-		light_layout->addRow(sky_color_names_map.at(index).c_str(), _current_lightning_colors_labels[index]);
-		light_layout->addRow("Ocean Far Alpha", _ocean_deep_alpha_label);
+		light_layout->addRow(QObject::tr(sky_color_names_map.at(index).c_str()), _current_lightning_colors_labels[index]);
+		light_layout->addRow(QObject::tr("Ocean Far Alpha"), _ocean_deep_alpha_label);
 
 
 		layout_column3->addWidget(light_group);

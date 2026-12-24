@@ -17,7 +17,7 @@ namespace Noggit
     help::help(QWidget* parent)
       : widget (parent, Qt::Window)
     {
-      setWindowTitle ("Help");
+      setWindowTitle (QObject::tr("Help"));
       setWindowIcon (QIcon (":/icon"));
       setWindowFlags(Qt::Window | Qt::WindowStaysOnTopHint);
 
@@ -44,7 +44,7 @@ namespace Noggit
 
       base_widget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
       
-      auto label = new QLabel("Basic controls:");
+      auto label = new QLabel(QObject::tr("Basic controls:"));
       label->setStyleSheet(header_style);
       basic_controls_layout->addRow(label);
 
@@ -67,7 +67,7 @@ namespace Noggit
       auto toggles_layout(new QFormLayout(this));
       base_layout->addLayout(toggles_layout, 0, 1);
 
-      auto label_toggle = new QLabel("Toggles:");
+      auto label_toggle = new QLabel(QObject::tr("Toggles:"));
       label_toggle->setStyleSheet(header_style);
       toggles_layout->addRow(label_toggle);
 
@@ -87,7 +87,7 @@ namespace Noggit
       auto files_layout(new QFormLayout(this));
       base_layout->addLayout(files_layout, 1, 0);
 
-      auto label_files = new QLabel("Files:");
+      auto label_files = new QLabel(QObject::tr("Files:"));
       label_files->setStyleSheet(header_style);
       files_layout->addRow(label_files);
 
@@ -100,7 +100,7 @@ namespace Noggit
       auto adjust_layout(new QFormLayout(this));
       base_layout->addLayout(adjust_layout, 1, 1);
 
-      auto label_adjust = new QLabel("Adjust:");
+      auto label_adjust = new QLabel(QObject::tr("Adjust:"));
       label_adjust->setStyleSheet(header_style);
       adjust_layout->addRow(label_adjust);
 
@@ -113,7 +113,7 @@ namespace Noggit
       auto flag_widget (new QWidget (this));
       auto flag_layout (new QFormLayout (flag_widget));
 
-      auto holes_label = new QLabel("Holes:");
+      auto holes_label = new QLabel(QObject::tr("Holes:"));
       holes_label->setStyleSheet(header_style);
       flag_layout->addRow(holes_label);
 
@@ -122,14 +122,14 @@ namespace Noggit
       generate_hotkey_row({FontNoggit::t}, "\aRemove all holes on ADT", flag_layout);
       generate_hotkey_row({FontNoggit::alt, FontNoggit::t}, "\a+\aRemove all ground on ADT", flag_layout);
 
-      auto impass_flags_label = new QLabel("Impassible Flags:");
+      auto impass_flags_label = new QLabel(QObject::tr("Impassible Flags:"));
       impass_flags_label->setStyleSheet(header_style);
       flag_layout->addRow(impass_flags_label);
 
       generate_hotkey_row({FontNoggit::shift, FontNoggit::lmb }, "\a+\aPaint flag", flag_layout);
       generate_hotkey_row({FontNoggit::ctrl, FontNoggit::lmb }, "\a+\aClear flag", flag_layout);
 
-      auto areaid_label = new QLabel("AreaID Flags:");
+      auto areaid_label = new QLabel(QObject::tr("AreaID Flags:"));
       areaid_label->setStyleSheet(header_style);
       flag_layout->addRow(areaid_label);
 
@@ -144,7 +144,7 @@ namespace Noggit
       auto ground_column1_layout(new QFormLayout(this));
       ground_layout->addLayout(ground_column1_layout, 0, 0);
 
-      auto ground_label = new QLabel("Edit ground:");
+      auto ground_label = new QLabel(QObject::tr("Edit ground:"));
       ground_label->setStyleSheet(header_style);
       ground_column1_layout->addRow(ground_label);
 
@@ -152,7 +152,7 @@ namespace Noggit
       generate_hotkey_row({FontNoggit::alt, FontNoggit::lmb_drag }, "\a+\aChange brush size", ground_column1_layout);
       generate_hotkey_row({FontNoggit::space, FontNoggit::lmb_drag }, "\a+\aChange speed", ground_column1_layout);
 
-      auto raise_label = new QLabel("Raise / Lower tool:");
+      auto raise_label = new QLabel(QObject::tr("Raise / Lower tool:"));
       raise_label->setStyleSheet(header_style);
       ground_column1_layout->addRow(raise_label);
 
@@ -161,7 +161,7 @@ namespace Noggit
       generate_hotkey_row({FontNoggit::y }, "\aSwitch to next type", ground_column1_layout);
       generate_hotkey_row({FontNoggit::alt, FontNoggit::rmb_drag }, "\a+\aChange inner radius", ground_column1_layout);
 
-      auto raise_label_vm = new QLabel("Raise / Lower tool (vertex mode):");
+      auto raise_label_vm = new QLabel(QObject::tr("Raise / Lower tool (vertex mode):"));
       raise_label_vm->setStyleSheet(header_style);
       ground_column1_layout->addRow(raise_label_vm);
 
@@ -177,7 +177,7 @@ namespace Noggit
       auto ground_column2_layout(new QFormLayout(this));
       ground_layout->addLayout(ground_column2_layout, 0, 1);
 
-      auto flatten_label = new QLabel("Flatten / Blur tool:");
+      auto flatten_label = new QLabel(QObject::tr("Flatten / Blur tool:"));
       flatten_label->setStyleSheet(header_style);
       ground_column2_layout->addRow(flatten_label);
 
@@ -196,13 +196,13 @@ namespace Noggit
       auto texture_widget (new QWidget (this));
       auto texture_layout (new QFormLayout (texture_widget));
 
-      auto common_controls_label = new QLabel("Common controls:");
+      auto common_controls_label = new QLabel(QObject::tr("Common controls:"));
       common_controls_label->setStyleSheet(header_style);
       texture_layout->addRow(common_controls_label);
 
       generate_hotkey_row({FontNoggit::ctrl, FontNoggit::lmb }, "\a+\aOpen texture picker for the chunk", texture_layout);
 
-      auto paint_label = new QLabel("Paint:");
+      auto paint_label = new QLabel(QObject::tr("Paint:"));
       paint_label->setStyleSheet(header_style);
       texture_layout->addRow(paint_label);
 
@@ -217,7 +217,7 @@ namespace Noggit
       generate_hotkey_row({FontNoggit::alt, FontNoggit::mmb }, "\a+\aChange spray radius", texture_layout);
       generate_hotkey_row({FontNoggit::shift, FontNoggit::mmb }, "\a+\aChange spray pressure", texture_layout);
 
-      auto swapper_label = new QLabel("Swap:");
+      auto swapper_label = new QLabel(QObject::tr("Swap:"));
       swapper_label->setStyleSheet(header_style);
       texture_layout->addRow(swapper_label);
 
@@ -225,7 +225,7 @@ namespace Noggit
       generate_hotkey_row({FontNoggit::alt, FontNoggit::lmb_drag }, "\a+\aChange radius", texture_layout);
       generate_hotkey_row({FontNoggit::t }, "\aToggle brush swapper", texture_layout);
 
-      auto anim_label = new QLabel("Anim:");
+      auto anim_label = new QLabel(QObject::tr("Anim:"));
       anim_label->setStyleSheet(header_style);
       texture_layout->addRow(anim_label);
 
@@ -236,7 +236,7 @@ namespace Noggit
       auto water_widget (new QWidget (this));
       auto water_layout (new QFormLayout (water_widget));
 
-      auto water_label = new QLabel("Water:");
+      auto water_label = new QLabel(QObject::tr("Water:"));
       water_label->setStyleSheet(header_style);
       water_layout->addRow(water_label);
 
@@ -254,7 +254,7 @@ namespace Noggit
       auto object_widget (new QWidget (this));
       auto object_layout (new QFormLayout (object_widget));
 
-      auto object_label = new QLabel("Edit objects if a model is selected with left click (in object editor):");
+      auto object_label = new QLabel(QObject::tr("Edit objects if a model is selected with left click (in object editor):"));
       object_label->setStyleSheet(header_style);
       object_layout->addRow(object_label);
 
@@ -293,18 +293,20 @@ namespace Noggit
       generate_hotkey_row({FontNoggit::plus }, "\aAdd current color to palette", shader_layout);
 
       layout->addWidget(tabs);
-      tabs->addTab(base_widget, "Basic");
-      tabs->addTab(ground_widget, "Terrain Editors");
-      tabs->addTab(texture_widget, "Texture Painter");
-      tabs->addTab(water_widget, "Water Editor");
-      tabs->addTab(object_widget, "Object Editor");
-      tabs->addTab(shader_widget, "Vertex Painter");
-      tabs->addTab(flag_widget, "Impass Flag / Hole Cutter / Area ID");
+      tabs->addTab(base_widget, QObject::tr("Basic"));
+      tabs->addTab(ground_widget, QObject::tr("Terrain Editors"));
+      tabs->addTab(texture_widget, QObject::tr("Texture Painter"));
+      tabs->addTab(water_widget, QObject::tr("Water Editor"));
+      tabs->addTab(object_widget, QObject::tr("Object Editor"));
+      tabs->addTab(shader_widget, QObject::tr("Vertex Painter"));
+      tabs->addTab(flag_widget, QObject::tr("Impass Flag / Hole Cutter / Area ID"));
     }
 
 
     void help::generate_hotkey_row(std::initializer_list<FontNoggit::Icons>&& hotkeys, const char* description, QFormLayout* layout)
     {
+      auto const localized = QObject::tr(description).toUtf8();
+      description = localized.constData();
       auto row_layout = new QHBoxLayout(this);
 
       const char* from = nullptr;
@@ -312,7 +314,7 @@ namespace Noggit
 
       while (*description)
       {
-        if (*description == '\a')
+        if (*description == '\a' && icon != hotkeys.end())
         {
           if (from)
           {

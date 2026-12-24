@@ -32,7 +32,7 @@ NoiseViewerNode::NoiseViewerNode()
   _image->setPixmap(pixmap);
   addWidgetTop(_image);
 
-  _update_btn = new QPushButton("Update", &_embedded_widget);
+  _update_btn = new QPushButton(QObject::tr("Update"), &_embedded_widget);
   addWidgetTop(_update_btn);
 
   QPushButton::connect(_update_btn, &QPushButton::clicked,

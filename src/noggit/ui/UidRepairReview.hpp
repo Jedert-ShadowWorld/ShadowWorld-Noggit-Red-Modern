@@ -27,7 +27,7 @@ namespace Noggit::Ui
                     QString const& action, bool canApply, QWidget* parent = nullptr)
       : QDialog(parent)
     {
-      setWindowTitle("Fix UID — review");
+      setWindowTitle(QObject::tr("Fix UID — review"));
       resize(1050, 600);
       auto layout = new QVBoxLayout(this);
       auto label = new QLabel(summary, this);
@@ -35,7 +35,7 @@ namespace Noggit::Ui
       label->setWordWrap(true);
       layout->addWidget(label);
       auto filter = new QLineEdit(this);
-      filter->setPlaceholderText("Filter by asset, tile, UID or error");
+      filter->setPlaceholderText(QObject::tr("Filter by asset, tile, UID or error"));
       layout->addWidget(filter);
       auto table = new QTableWidget(issues.size(), 4, this);
       table->setHorizontalHeaderLabels({"Asset / FileDataID", "Source tile", "Old UID", "Problem / planned change"});

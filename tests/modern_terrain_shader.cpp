@@ -427,6 +427,8 @@ void main() {
   bool const global_height_ok = check_pixel(0.21875f, 0.0f, 0.78125f);
   blend.setUniformValue("terrain_debug", 9);
   debug_ok &= check_pixel(0.21875f, 0.21875f, 0.21875f);
+  blend.setUniformValue("terrain_debug", 25);
+  debug_ok &= check_pixel(0.21875f, 0.0f, 0.78125f);
   blend.setUniformValue("terrain_debug", 0);
   blend.setUniformValue("retail_terrain", false);
   non_retail_ok &= check_pixel(0.5f, 0.0f, 0.5f);

@@ -20,7 +20,7 @@ namespace Noggit
   namespace Scripting
   {
     script_settings::script_settings(scripting_tool *tool)
-        : QGroupBox("Script Settings"), _tool(tool)
+        : QGroupBox(QObject::tr("Script Settings")), _tool(tool)
     {
       _layout = new QVBoxLayout(this);
       _layout->setContentsMargins(0, 1, 0, 1);
@@ -44,11 +44,11 @@ namespace Noggit
       _inner_radius_slider->setRange(0, 100);
       _inner_radius_slider->setSliderPosition((int)std::round(_inner_radius * 100));
 
-      _radius_group = new QGroupBox("Radius");
+      _radius_group = new QGroupBox(QObject::tr("Radius"));
       _radius_layout = new QFormLayout(_radius_group);
-      _radius_layout->addRow("Outer:", _radius_spin);
+      _radius_layout->addRow(QObject::tr("Outer:"), _radius_spin);
       _radius_layout->addRow(_radius_slider);
-      _radius_layout->addRow("Inner:", _inner_radius_spin);
+      _radius_layout->addRow(QObject::tr("Inner:"), _inner_radius_spin);
       _radius_layout->addRow(_inner_radius_slider);
 
       _custom_group = new QFrame();

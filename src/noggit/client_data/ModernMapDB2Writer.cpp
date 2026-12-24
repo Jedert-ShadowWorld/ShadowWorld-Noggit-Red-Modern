@@ -1110,7 +1110,7 @@ bool Noggit::ClientData::saveModernMapDB2(std::uint32_t map_id, QWidget* parent)
   }
 
   QDialog dialog(parent);
-  dialog.setWindowTitle("Map.db2 - native schema");
+  dialog.setWindowTitle(QObject::tr("Map.db2 - native schema"));
   dialog.resize(720, 640);
   auto layout = new QVBoxLayout(&dialog);
   auto fields = new QTableWidget(static_cast<int>(map.table.columns.size()), 2, &dialog);
@@ -1137,7 +1137,7 @@ bool Noggit::ClientData::saveModernMapDB2(std::uint32_t map_id, QWidget* parent)
       if (!parseCell(cells[i], map.table.columns[i],
                                  fields->item(i, 1)->text().toStdString(), error))
       {
-        QMessageBox::warning(&dialog, "Invalid Map field", QString::fromStdString(map.table.columns[i].name + ": " + error));
+        QMessageBox::warning(&dialog, QObject::tr("Invalid Map field"), QString::fromStdString(map.table.columns[i].name + ": " + error));
         return;
       }
     row.cells = std::move(cells);
@@ -1280,7 +1280,7 @@ bool Noggit::ClientData::saveEditorDatabase(DBCFile& table, QWidget* parent)
   catch (std::exception const& error)
   {
     LogError << "[ModernDB2] Editor database save failed: " << error.what() << std::endl;
-    QMessageBox::warning(parent, "Database save failed", QString::fromUtf8(error.what()));
+    QMessageBox::warning(parent, QObject::tr("Database save failed"), QString::fromUtf8(error.what()));
     return false;
   }
 }

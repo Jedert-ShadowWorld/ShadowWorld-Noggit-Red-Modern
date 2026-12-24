@@ -49,6 +49,16 @@ int main(int argc, char** argv)
 {
   try
   {
+    for (auto prefix : {"world/custom/nerpa/", "world/wmo/nerpa_wotlk/"})
+    {
+      auto name = std::string("7ne_nightelf_bridgelong01.wmo");
+      check(nerpaWmoPath(prefix + name) == "world/wmo/custom/nerpa927/" + name,
+            "Legacy Nerpa WMO path did not resolve");
+    }
+    check(nerpaWmoPath("world/custom/nerpa/other/bridge.wmo").empty(), "Nested asset misidentified");
+    check(nerpaWmoPath("world/custom/nerpa/bridge.m2").empty(), "Non-WMO misidentified");
+    check(nerpaWmoPath("world/wmo/brokenisles/nightelf/bridge.wmo").empty(), "Stock path misidentified");
+    check(nerpaWmoPath("world/wmo/custom/nerpa927/mbuilding08.wmo").empty(), "Already converted path remapped");
     if(argc == 2)
     {
       std::size_t checked=0, rejected=0;

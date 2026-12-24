@@ -27,7 +27,7 @@ namespace Noggit
       auto icon (new QLabel (this));
       icon->setPixmap (*BLPRenderer::getInstance().render_blp_to_pixmap ("interface/icons/inv_misc_enggizmos_swissarmy.blp"));
       top_layout->addWidget (icon);
-      top_layout->addWidget (new QLabel ("Select a model to add.\nYou should select a chunk first.", this));
+      top_layout->addWidget (new QLabel (QObject::tr("Select a model to add.\nYou should select a chunk first."), this));
 
       auto add_button
         ( [&] (char const* label, std::string path, int pos_x, int pos_y)

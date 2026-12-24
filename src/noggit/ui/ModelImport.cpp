@@ -31,7 +31,7 @@ namespace Noggit
       auto layout (new QVBoxLayout (this));
 
       auto layout_filter = new QHBoxLayout(this);
-      layout_filter->addWidget(new QLabel("Filter:", this));
+      layout_filter->addWidget(new QLabel(QObject::tr("Filter:"), this));
       layout_filter->addWidget (_textBox = new QLineEdit (this));
 
       layout->addLayout(layout_filter);

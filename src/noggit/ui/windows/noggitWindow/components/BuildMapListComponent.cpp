@@ -149,7 +149,7 @@ void BuildMapListComponent::buildMapList(Noggit::Ui::Windows::NoggitWindow* pare
                        {
                          QMenu context_menu(map_list_item->tr("Context menu"), map_list_item);
 
-                         QAction action_1("Unpin Map", map_list_item);
+                         QAction action_1(QObject::tr("Unpin Map"), map_list_item);
                          auto icon = QIcon();
                          icon.addPixmap(FontAwesomeIcon(FontAwesome::star).pixmap(QSize(16, 16)));
                          action_1.setIcon(icon);
@@ -169,7 +169,7 @@ void BuildMapListComponent::buildMapList(Noggit::Ui::Windows::NoggitWindow* pare
                        [=](const QPoint& pos)
                        {
                          QMenu context_menu(map_list_item->tr("Context menu"), map_list_item);
-                         QAction action_1("Pin Map", map_list_item);
+                         QAction action_1(QObject::tr("Pin Map"), map_list_item);
                          auto icon = QIcon();
                          icon.addPixmap(FontAwesomeIcon(FontAwesome::star).pixmap(QSize(16, 16)));
                          action_1.setIcon(icon);

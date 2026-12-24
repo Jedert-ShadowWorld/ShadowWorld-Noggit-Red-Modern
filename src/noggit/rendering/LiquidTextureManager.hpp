@@ -15,6 +15,7 @@
 #include <tuple>
 #include <array>
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace OpenGL::Scoped { struct use_program; }
@@ -40,6 +41,7 @@ namespace Noggit::Rendering
 
     explicit LiquidTextureManager(Noggit::NoggitRenderContext context);
     LiquidTextureManager() = delete;
+    ~LiquidTextureManager();
 
     void upload();
     void unload();
@@ -63,8 +65,12 @@ namespace Noggit::Rendering
       std::vector<glm::vec4> values;
       std::size_t draws = 0;
     };
-    Material loadMaterial(unsigned id, bool ocean);
-    GLuint uploadFrames(std::vector<ClientData::Liquid::Frame> const& frames);
+    struct PreparedMaterial;
+    Material finishMaterial(PreparedMaterial& prepared);
+    Material fallbackMaterial(unsigned id, bool ocean) const;
+    GLuint uploadFrames(PreparedMaterial& prepared, unsigned slot);
+    // Limit outstanding decoded BLP data to one material per renderer.
+    std::unique_ptr<PreparedMaterial> _pending;
     // A WMO can request ocean shading for a type also drawn by the ADT.
     std::map<std::pair<unsigned, bool>, Material> _materials;
     std::map<std::vector<ClientData::Liquid::Frame>, GLuint> _arrays;

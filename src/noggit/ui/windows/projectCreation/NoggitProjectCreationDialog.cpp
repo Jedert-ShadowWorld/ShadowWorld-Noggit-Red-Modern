@@ -47,7 +47,7 @@ NoggitProjectCreationDialog::NoggitProjectCreationDialog(ProjectInformation& pro
                      auto default_path = settings.value("project/game_path").toString();
                      ui->clientPathField->setText(default_path);
 
-                     QString folder_name = QFileDialog::getExistingDirectory(this, "Select Client Directory", default_path,
+                     QString folder_name = QFileDialog::getExistingDirectory(this, QObject::tr("Select Client Directory"), default_path,
                                                                              QFileDialog::ShowDirsOnly |
                                                                              QFileDialog::DontResolveSymlinks);
                      ui->clientPathField->setText(folder_name);
@@ -56,7 +56,7 @@ NoggitProjectCreationDialog::NoggitProjectCreationDialog(ProjectInformation& pro
 
   QObject::connect(ui->projectPathField_browse, &QPushButton::clicked, [this]
                    {
-                     QString folder_name = QFileDialog::getExistingDirectory(this, "Select Project Directory", "/",
+                     QString folder_name = QFileDialog::getExistingDirectory(this, QObject::tr("Select Project Directory"), "/",
                                                                              QFileDialog::ShowDirsOnly |
                                                                              QFileDialog::DontResolveSymlinks);
                      ui->projectPathField->setText(folder_name);
@@ -69,7 +69,7 @@ NoggitProjectCreationDialog::NoggitProjectCreationDialog(ProjectInformation& pro
 
                      if (project_information.project_name.empty())
                      {
-                       QMessageBox::critical(this, "Error", "Project must have a name.");
+                       QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("Project must have a name."));
                        return;
                      }
 
@@ -77,14 +77,14 @@ NoggitProjectCreationDialog::NoggitProjectCreationDialog(ProjectInformation& pro
 
                      if (project_information.game_client_path.empty())
                      {
-                       QMessageBox::critical(this, "Error", "Game client path is empty.");
+                       QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("Game client path is empty."));
                        return;
                      }
 
                      std::filesystem::path game_path(project_information.game_client_path);
                      if (!std::filesystem::exists(game_path))
                      {
-                       QMessageBox::critical(this, "Error", "Game client path does not exist. \nAvoid special characters.");
+                       QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("Game client path does not exist. \nAvoid special characters."));
                        return;
                      }
 
@@ -94,19 +94,19 @@ NoggitProjectCreationDialog::NoggitProjectCreationDialog(ProjectInformation& pro
 
                      if (project_path.empty())
                      {
-                       QMessageBox::critical(this, "Error", "Project path is empty.");
+                       QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("Project path is empty."));
                        return;
                      }
 
                      if (!std::filesystem::exists(project_path))
                      {
-                       QMessageBox::critical(this, "Error", "Project path does not exist. \nAvoid special characters.");
+                       QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("Project path does not exist. \nAvoid special characters."));
                        return;
                      }
 
                      if (project_path == project_path.root_path())
                      {
-                       QMessageBox::critical(this, "Error", "Project path can't be the root of a drive.\nPoint to a folder, preferrably empty.");
+                       QMessageBox::critical(this, QObject::tr("Error"), QObject::tr("Project path can't be the root of a drive.\nPoint to a folder, preferrably empty."));
                        return;
                      }
 

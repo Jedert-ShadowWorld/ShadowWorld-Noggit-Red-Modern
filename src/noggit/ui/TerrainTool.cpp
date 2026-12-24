@@ -41,19 +41,19 @@ namespace Noggit
       layout->setAlignment(Qt::AlignTop);
 
       _type_button_group = new QButtonGroup (this);
-      QRadioButton* radio_flat = new QRadioButton ("Flat", this);
-      QRadioButton* radio_linear = new QRadioButton ("Linear", this);
-      QRadioButton* radio_smooth = new QRadioButton ("Smooth", this);
-      QRadioButton* radio_polynomial = new QRadioButton ("Polynomial", this);
-      QRadioButton* radio_trigo = new QRadioButton ("Trigonom", this);
-      QRadioButton* radio_quadra = new QRadioButton ("Quadratic", this);
-      QRadioButton* radio_gauss = new QRadioButton ("Gaussian", this);
+      QRadioButton* radio_flat = new QRadioButton (QObject::tr("Flat"), this);
+      QRadioButton* radio_linear = new QRadioButton (QObject::tr("Linear"), this);
+      QRadioButton* radio_smooth = new QRadioButton (QObject::tr("Smooth"), this);
+      QRadioButton* radio_polynomial = new QRadioButton (QObject::tr("Polynomial"), this);
+      QRadioButton* radio_trigo = new QRadioButton (QObject::tr("Trigonom"), this);
+      QRadioButton* radio_quadra = new QRadioButton (QObject::tr("Quadratic"), this);
+      QRadioButton* radio_gauss = new QRadioButton (QObject::tr("Gaussian"), this);
 
       QRadioButton* radio_vertex;
       if (!stamp)
-        radio_vertex = new QRadioButton ("Vertex", this);
+        radio_vertex = new QRadioButton (QObject::tr("Vertex"), this);
 
-      QRadioButton* radio_script = new QRadioButton ("Script", this);
+      QRadioButton* radio_script = new QRadioButton (QObject::tr("Script"), this);
 
       _type_button_group->addButton (radio_flat, (int)eTerrainType_Flat);
       _type_button_group->addButton (radio_linear, (int)eTerrainType_Linear);
@@ -70,7 +70,7 @@ namespace Noggit
 
       radio_linear->toggle();
 
-      QGroupBox* terrain_type_group (new QGroupBox ("Type", this));
+      QGroupBox* terrain_type_group (new QGroupBox (QObject::tr("Type"), this));
       QGridLayout* terrain_type_layout (new QGridLayout (terrain_type_group));
       terrain_type_layout->addWidget (radio_flat, 0, 0);
       terrain_type_layout->addWidget (radio_linear, 0, 1);
@@ -105,7 +105,7 @@ namespace Noggit
       _inner_radius_slider->setSingleStep(0.05f);
       _inner_radius_slider->setValue(0);
 
-      QGroupBox* settings_group(new QGroupBox ("Settings", this));
+      QGroupBox* settings_group(new QGroupBox (QObject::tr("Settings"), this));
       auto settings_layout (new QVBoxLayout (settings_group));
       settings_layout->setContentsMargins(0, 12, 0, 12);
 
@@ -115,10 +115,10 @@ namespace Noggit
       _speed_slider->setSingleStep (1);
       _speed_slider->setValue(2);
 
-      _snap_m2_objects_chkbox = new QCheckBox("Snap M2 objects", this);
+      _snap_m2_objects_chkbox = new QCheckBox(QObject::tr("Snap M2 objects"), this);
       _snap_m2_objects_chkbox->setChecked(true);
 
-      _snap_wmo_objects_chkbox = new QCheckBox("Snap WMO objects", this);
+      _snap_wmo_objects_chkbox = new QCheckBox(QObject::tr("Snap WMO objects"), this);
       _snap_wmo_objects_chkbox->setChecked(true);
 
       settings_layout->addWidget(_radius_slider);
@@ -140,16 +140,16 @@ namespace Noggit
       customBrushBox->setExpanded(false);
       layout->addWidget(customBrushBox);
 
-      _vertex_type_group = new QGroupBox ("Vertex edit", this);
+      _vertex_type_group = new QGroupBox (QObject::tr("Vertex edit"), this);
       _vertex_type_group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
       QVBoxLayout* vertex_layout (new QVBoxLayout (_vertex_type_group));
 
       _vertex_button_group = new QButtonGroup (this);
-      QRadioButton* radio_mouse = new QRadioButton ("Cursor", _vertex_type_group);
-      QRadioButton* radio_center = new QRadioButton ("Selection center", _vertex_type_group);
+      QRadioButton* radio_mouse = new QRadioButton (QObject::tr("Cursor"), _vertex_type_group);
+      QRadioButton* radio_center = new QRadioButton (QObject::tr("Selection center"), _vertex_type_group);
 
-      radio_mouse->setToolTip ("Orient vertices using the cursor pos as reference");
-      radio_center->setToolTip ("Orient vertices using the selection center as reference");
+      radio_mouse->setToolTip (QObject::tr("Orient vertices using the cursor pos as reference"));
+      radio_center->setToolTip (QObject::tr("Orient vertices using the selection center as reference"));
 
       _vertex_button_group->addButton (radio_mouse, (int)eVertexMode_Mouse);
       _vertex_button_group->addButton (radio_center, (int)eVertexMode_Center);
@@ -166,13 +166,13 @@ namespace Noggit
       _orientation_dial->setRange(0, 360);
       _orientation_dial->setWrapping(true);
       _orientation_dial->setSliderPosition(_vertex_orientation._ - 90); // to get ingame orientation
-      _orientation_dial->setToolTip("Orientation");
+      _orientation_dial->setToolTip(QObject::tr("Orientation"));
       _orientation_dial->setSingleStep(10);
 
       vertex_angle_layout->addWidget (_angle_slider = new QSlider (_vertex_type_group));
       _angle_slider->setRange(-89, 89);
       _angle_slider->setSliderPosition(_vertex_angle._);
-      _angle_slider->setToolTip("Angle");
+      _angle_slider->setToolTip(QObject::tr("Angle"));
 
       vertex_layout->addItem (vertex_angle_layout);
 

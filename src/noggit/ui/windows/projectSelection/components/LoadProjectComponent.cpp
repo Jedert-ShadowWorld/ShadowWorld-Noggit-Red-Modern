@@ -115,14 +115,14 @@ namespace Noggit::Ui::Component
       {
         QMessageBox prompt;
         prompt.setWindowIcon(QIcon(":/icon"));
-        prompt.setWindowTitle("Convert project?");
+        prompt.setWindowTitle(QObject::tr("Convert project?"));
         prompt.setIcon(QMessageBox::Warning);
         prompt.setWindowFlags(Qt::WindowStaysOnTopHint);
-        prompt.setText("Your project contains upper-case named files, "
+        prompt.setText(QObject::tr("Your project contains upper-case named files, "
           "which won't be visible to Noggit running on your OS with case-sensitive filesystems. "
-          "Do you want to fix your filenames?");
-        prompt.addButton("Accept", QMessageBox::AcceptRole);
-        prompt.setDefaultButton(prompt.addButton("Cancel", QMessageBox::RejectRole));
+          "Do you want to fix your filenames?"));
+        prompt.addButton(QObject::tr("Accept"), QMessageBox::AcceptRole);
+        prompt.setDefaultButton(prompt.addButton(QObject::tr("Cancel"), QMessageBox::RejectRole));
         prompt.setWindowFlags(Qt::CustomizeWindowHint | Qt::WindowTitleHint);
 
         prompt.exec();

@@ -710,8 +710,9 @@ void WorldRender::draw (glm::mat4x4 const& model_view
       mcnk_shader.uniform("enable_mists_heightmapping", retail_client || modern_features);
       mcnk_shader.uniform("retail_terrain", retail_client);
       mcnk_shader.uniform("terrain_lod_bias", retail_client && !render_settings.minimap_render ? -0.5f : 0.f);
-      static int const terrainDebug = std::clamp(qEnvironmentVariableIntValue("NOGGIT_TERRAIN_DEBUG"), 0, 24);
-      if (terrainDebug) mcnk_shader.uniform("terrain_debug", retail_client && !render_settings.minimap_render ? terrainDebug : 0);
+      static bool const terrainDiagnostics = qEnvironmentVariableIntValue("NOGGIT_TERRAIN_DEBUG") > 0;
+      int const terrainDebug = terrainDiagnostics ? std::clamp(qEnvironmentVariableIntValue("NOGGIT_TERRAIN_DEBUG"), 1, 30) : 30;
+      mcnk_shader.uniform("terrain_debug", retail_client && !render_settings.minimap_render ? terrainDebug : 0);
       mcnk_shader.uniform("camera", glm::vec3(camera_pos.x, camera_pos.y, camera_pos.z));
       mcnk_shader.uniform("animtime", static_cast<int>(_world->animtime));
 
@@ -2306,7 +2307,9 @@ void WorldRender::upload()
   // GL 4.1 guarantees only 16 fragment samplers. Use the vertex stage for
   // the extra comparison sampler on devices with that limit.
   std::vector<std::string> terrainDefines;
-  if (qEnvironmentVariableIntValue("NOGGIT_TERRAIN_DEBUG") > 0) terrainDefines.emplace_back("NOGGIT_TERRAIN_DEBUG");
+  // Keep the runtime uniform on the regular path too. The constant-folded
+  // shader variant rendered Retail terrain black on the Radeon RX 580.
+  terrainDefines.emplace_back("NOGGIT_TERRAIN_DEBUG");
   if (fragmentUnits <= 16) terrainDefines.emplace_back("NOGGIT_VERTEX_SHADOWS");
   auto const terrainVertex = OpenGL::shader::src_from_qrc("terrain_vs", terrainDefines);
   if (fragmentUnits > 16) terrainDefines.emplace_back("NOGGIT_DYNAMIC_SHADOWS");

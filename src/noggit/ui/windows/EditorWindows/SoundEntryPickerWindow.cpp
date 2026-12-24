@@ -28,7 +28,7 @@ namespace Noggit
         SoundEntryPickerWindow::SoundEntryPickerWindow(QPushButton* button, int sound_type_filter, bool allow_none, QWidget* parent)
         : QWidget(parent)
         {
-            setWindowTitle("Sound Entry Picker");
+            setWindowTitle(QObject::tr("Sound Entry Picker"));
             setWindowFlags(Qt::Dialog);
 
             auto layout = new QHBoxLayout(this);
@@ -45,10 +45,10 @@ namespace Noggit
 
 
             _tree_filter_cbbox = new QComboBox(this);
-            _tree_filter_cbbox->addItem("Show All");
+            _tree_filter_cbbox->addItem(QObject::tr("Show All"));
             for (auto sound_types : sound_types_names)
             {
-                _tree_filter_cbbox->addItem(sound_types.second.c_str());
+                _tree_filter_cbbox->addItem(QObject::tr(sound_types.second.c_str()));
             }
             list_layout->addWidget(_tree_filter_cbbox);
 
@@ -78,9 +78,9 @@ namespace Noggit
                 }
             }
 
-            auto select_entry_btn = new QPushButton("Select Entry", this);
-            auto select_entry_none_btn = new QPushButton("Select -NONE-", this);
-            auto duplicate_entry_btn = new QPushButton("Duplicate selected Entry (create new)", this);
+            auto select_entry_btn = new QPushButton(QObject::tr("Select Entry"), this);
+            auto select_entry_none_btn = new QPushButton(QObject::tr("Select -NONE-"), this);
+            auto duplicate_entry_btn = new QPushButton(QObject::tr("Duplicate selected Entry (create new)"), this);
             list_layout->addWidget(duplicate_entry_btn);
             list_layout->addWidget(select_entry_btn);
             list_layout->addWidget(select_entry_none_btn);
@@ -88,60 +88,60 @@ namespace Noggit
             list_layout->addStretch();
 
             // Editor frame
-            QGroupBox* editor_group = new QGroupBox("Edit Selected Entry", this);
+            QGroupBox* editor_group = new QGroupBox(QObject::tr("Edit Selected Entry"), this);
             Editor_layout->addWidget(editor_group);
 
             auto editor_form_layout = new QFormLayout(editor_group);
 
             _entry_id_lbl = new QLabel(this);
-            editor_form_layout->addRow("Id:", _entry_id_lbl);
+            editor_form_layout->addRow(QObject::tr("Id:"), _entry_id_lbl);
             _entry_id_lbl->setEnabled(false);
 
             _name_ledit = new QLineEdit(this);
-            editor_form_layout->addRow("Sound Entry Name:", _name_ledit);
+            editor_form_layout->addRow(QObject::tr("Sound Entry Name:"), _name_ledit);
 
             _sound_type_cbbox = new QComboBox(this);
             for (auto sound_type : sound_types_names)
             {
-                _sound_type_cbbox->addItem(sound_type.second.c_str(), sound_type.first);
+                _sound_type_cbbox->addItem(QObject::tr(sound_type.second.c_str()), sound_type.first);
             }
-            editor_form_layout->addRow("Sound Type:", _sound_type_cbbox);
+            editor_form_layout->addRow(QObject::tr("Sound Type:"), _sound_type_cbbox);
 
             _volume_slider = new QSlider(Qt::Horizontal, this);
             _volume_slider->setMaximum(100);
             // ticks should be 1, should bt QT's default ?
-            editor_form_layout->addRow("Volume:", _volume_slider);
+            editor_form_layout->addRow(QObject::tr("Volume:"), _volume_slider);
 
             _min_distance_spinbox = new QSpinBox(this);
             _min_distance_spinbox->setMaximum(1000);
-            editor_form_layout->addRow("Min Distance:", _min_distance_spinbox);
+            editor_form_layout->addRow(QObject::tr("Min Distance:"), _min_distance_spinbox);
 
             _max_distance_spinbox = new QSpinBox(this);
             _max_distance_spinbox->setMaximum(1000);
-            editor_form_layout->addRow("Distance Cut off:", _max_distance_spinbox);
+            editor_form_layout->addRow(QObject::tr("Distance Cut off:"), _max_distance_spinbox);
 
             _eax_type_cbbox = new QComboBox(this);
-            _eax_type_cbbox->addItem("None");
-            _eax_type_cbbox->addItem("Effect 1");
-            _eax_type_cbbox->addItem("Effect 2");
-            editor_form_layout->addRow("EAX definition:", _eax_type_cbbox);
+            _eax_type_cbbox->addItem(QObject::tr("None"));
+            _eax_type_cbbox->addItem(QObject::tr("Effect 1"));
+            _eax_type_cbbox->addItem(QObject::tr("Effect 2"));
+            editor_form_layout->addRow(QObject::tr("EAX definition:"), _eax_type_cbbox);
 
-            _flag6_checkbox = new QCheckBox("Use OS sound settings", this);
+            _flag6_checkbox = new QCheckBox(QObject::tr("Use OS sound settings"), this);
             editor_form_layout->addRow(_flag6_checkbox);
-            _flag10_checkbox = new QCheckBox("PlaySpellLoopedSound", this);
+            _flag10_checkbox = new QCheckBox(QObject::tr("PlaySpellLoopedSound"), this);
             editor_form_layout->addRow(_flag10_checkbox);
-            _flag11_checkbox = new QCheckBox("SetFrequencyAndVolume", this);
+            _flag11_checkbox = new QCheckBox(QObject::tr("SetFrequencyAndVolume"), this);
             editor_form_layout->addRow(_flag11_checkbox);
 
             _directory_ledit = new QLineEdit(this);
-            editor_form_layout->addRow("Directory Path", _directory_ledit);
+            editor_form_layout->addRow(QObject::tr("Directory Path"), _directory_ledit);
 
             auto filecount_layout = new QHBoxLayout(this);
             Editor_layout->addLayout(filecount_layout);
 
             _filescount_lbl = new QLabel(this);
             filecount_layout->addWidget(_filescount_lbl);
-            auto add_file_button = new QPushButton("Add sound file");
+            auto add_file_button = new QPushButton(QObject::tr("Add sound file"));
             filecount_layout->addWidget(add_file_button);
 
             _files_listview = new QListWidget(this);
@@ -151,13 +151,13 @@ namespace Noggit
             Editor_layout->addWidget(_files_listview);
 
 
-            auto save_music_entry_btn = new QPushButton("Save changes", this);
+            auto save_music_entry_btn = new QPushButton(QObject::tr("Save changes"), this);
             auto project = Noggit::Project::CurrentProject::get();
             if (project && project->projectVersion != Noggit::Project::ProjectVersion::WOTLK)
             {
                 duplicate_entry_btn->setEnabled(false);
                 save_music_entry_btn->setEnabled(false);
-                duplicate_entry_btn->setToolTip("Modern SoundKit/SoundKitEntry editing is not implemented in this legacy sound editor.");
+                duplicate_entry_btn->setToolTip(QObject::tr("Modern SoundKit/SoundKitEntry editing is not implemented in this legacy sound editor."));
                 save_music_entry_btn->setToolTip(duplicate_entry_btn->toolTip());
             }
             Editor_layout->addWidget(save_music_entry_btn, 0, Qt::AlignRight);
@@ -231,7 +231,7 @@ namespace Noggit
             });
 
             connect(select_entry_none_btn, &QPushButton::clicked, [=]() {
-                button->setText("-NONE-");
+                button->setText(QObject::tr("-NONE-"));
                 button->setProperty("id", 0);
                 this->close();
             });
@@ -265,7 +265,7 @@ namespace Noggit
 
                 auto new_record = gSoundEntriesDB.addRecord(new_id);
 
-                _name_ledit->setText("Noggit Unnamed entry");
+                _name_ledit->setText(QObject::tr("Noggit Unnamed entry"));
 
                 save_entry(new_id);
 
@@ -462,7 +462,7 @@ namespace Noggit
         : QWidget(parent)
         {
             auto layout = new QHBoxLayout(this);
-            layout->addWidget(new QLabel("File:", this));
+            layout->addWidget(new QLabel(QObject::tr("File:"), this));
 
             // auto lol = _filenames_ledits[i];
             // auto _filename_ledit = new QLineEdit(filename.c_str(), this);

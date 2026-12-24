@@ -116,8 +116,8 @@ namespace Noggit
             "Continue unfinished LOD, map textures and heightmap work for saved tiles.", MapTextureScope::Stale);
         addTerrainAction("Rebuild project LOD + map textures + heightmap...",
             "Rebuild derived data for all saved project tiles of the open map.", MapTextureScope::Project);
-        auto* reference = menu->addAction("Choose LOD reference folder...");
-        reference->setToolTip("Choose original ROOT and LOD files for the open map. They are read only.");
+        auto* reference = menu->addAction(QObject::tr("Choose LOD reference folder..."));
+        reference->setToolTip(QObject::tr("Choose original ROOT and LOD files for the open map. They are read only."));
         QObject::connect(reference, &QAction::triggered, _minimapTool, [this]() {
             if (saving_minimap) return;
             auto const& map = mapView()->getWorld()->basename;
@@ -329,7 +329,7 @@ namespace Noggit
             "0000/0000 · diffuse map texture 00_00 · 0000 failed, 0000 blocked") + 12);
         _progress->setValue(0);
         _progress->setFormat("Starting · %v/%m");
-        _cancel = new QPushButton("Cancel");
+        _cancel = new QPushButton(QObject::tr("Cancel"));
         mapView()->mainWindow()->statusBar()->addPermanentWidget(_progress);
         mapView()->mainWindow()->statusBar()->addPermanentWidget(_cancel);
         QObject::connect(_cancel, &QPushButton::clicked, _cancel, [this]() {
@@ -601,7 +601,7 @@ namespace Noggit
             mv->mainWindow()->statusBar()->addPermanentWidget(progress);
 
             cancel_btn = new QPushButton(nullptr);
-            cancel_btn->setText("Cancel");
+            cancel_btn->setText(QObject::tr("Cancel"));
 
             QObject::connect(cancel_btn, &QPushButton::clicked,
                 [=]

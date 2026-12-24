@@ -3089,7 +3089,7 @@ void World::importADTHeightmap(glm::vec3 const& pos, float min_height, float max
       {
           QMessageBox::warning
           (nullptr
-              , "File not found"
+              , QObject::tr("File not found")
               , "File not found: " + filename
               , QMessageBox::Ok
           );

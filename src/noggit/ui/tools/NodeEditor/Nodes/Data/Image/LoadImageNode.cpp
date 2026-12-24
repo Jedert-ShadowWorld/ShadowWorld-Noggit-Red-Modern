@@ -23,14 +23,14 @@ LoadImageNode::LoadImageNode()
   addPort<StringData>(PortType::In, "Path<String>", true);
   addDefaultWidget(_in_ports[1].data_type->default_widget(&_embedded_widget), PortType::In, 1);
 
-  _load_button = new QPushButton("Load", &_embedded_widget);
+  _load_button = new QPushButton(QObject::tr("Load"), &_embedded_widget);
   addWidgetTop(_load_button);
 
   connect(_load_button, &QPushButton::clicked
     , [=]
     {
       auto result(QFileDialog::getOpenFileName(
-          nullptr, "Load image", static_cast<QLineEdit*>(_in_ports[1].default_widget)->text(), "*.png"));
+          nullptr, QObject::tr("Load image"), static_cast<QLineEdit*>(_in_ports[1].default_widget)->text(), "*.png"));
 
       if (!result.isNull())
       {

@@ -277,7 +277,7 @@ namespace Noggit::Project
         && !refreshWowdevListfile(project_path, listfile_error))
     {
       LogError << listfile_error << std::endl;
-      QMessageBox::critical(nullptr, "Error", QString::fromStdString(listfile_error));
+      QMessageBox::critical(nullptr, QObject::tr("Error"), QString::fromStdString(listfile_error));
       return {};
     }
     if (client_archive_version == BlizzardArchive::ClientVersion::WOTLK)
@@ -297,31 +297,31 @@ namespace Noggit::Project
     catch (BlizzardArchive::Exceptions::Locale::LocaleNotFoundError& e)
     {
       LogError << e.what() << std::endl;
-      QMessageBox::critical(nullptr, "Error", e.what());
+      QMessageBox::critical(nullptr, QObject::tr("Error"), e.what());
       return {};
     }
     catch (BlizzardArchive::Exceptions::Locale::IncorrectLocaleModeError& e)
     {
       LogError << e.what() << std::endl;
-      QMessageBox::critical(nullptr, "Error", e.what());
+      QMessageBox::critical(nullptr, QObject::tr("Error"), e.what());
       return {};
     }
     catch (BlizzardArchive::Exceptions::Archive::ArchiveOpenError& e)
     {
       LogError << e.what() << std::endl;
-      QMessageBox::critical(nullptr, "Error", e.what());
+      QMessageBox::critical(nullptr, QObject::tr("Error"), e.what());
       return {};
     }
     catch (std::exception const& e)
     {
       LogError << "Failed loading Client data: " << e.what() << std::endl;
-      QMessageBox::critical(nullptr, "Error", QString("Failed loading Client data:\n%1").arg(e.what()));
+      QMessageBox::critical(nullptr, QObject::tr("Error"), QString("Failed loading Client data:\n%1").arg(e.what()));
       return {};
     }
     catch (...)
     {
       LogError << "Failed loading Client data. Unhandled exception." << std::endl;
-      QMessageBox::critical(nullptr, "Error", "Failed loading Client data. Unhandled exception.");
+      QMessageBox::critical(nullptr, QObject::tr("Error"), QObject::tr("Failed loading Client data. Unhandled exception."));
       return {};
     }
 
@@ -341,7 +341,7 @@ namespace Noggit::Project
         "This usually means the selected client is only partially downloaded. "
         "Finish downloading the client data, or place the required DB2 in the Noggit project override directory.");
       LogError << message.toStdString() << std::endl;
-      QMessageBox::critical(nullptr, "Incomplete CASC client", message);
+      QMessageBox::critical(nullptr, QObject::tr("Incomplete CASC client"), message);
       return {};
     }
 

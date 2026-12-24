@@ -154,7 +154,7 @@ namespace Noggit
     tileset_chooser::tileset_chooser (QWidget* parent)
       : widget (parent, Qt::Window)
     {
-      setWindowTitle ("Texture palette");
+      setWindowTitle (QObject::tr("Texture palette"));
       setWindowIcon (QIcon (":/icon"));
       setMinimumHeight(490);
 

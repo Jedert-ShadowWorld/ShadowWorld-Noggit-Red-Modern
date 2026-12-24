@@ -28,7 +28,7 @@ namespace Noggit
         SoundEntryPlayer::SoundEntryPlayer(QWidget* parent)
             : QWidget(parent)
         {
-            setWindowTitle("Sound entry player");
+            setWindowTitle(QObject::tr("Sound entry player"));
             setWindowFlags(Qt::Tool);
 
             auto layout = new QVBoxLayout(this);
@@ -40,7 +40,7 @@ namespace Noggit
             auto dir_layout = new QHBoxLayout(this);
             layout->addLayout(dir_layout);
 
-            dir_layout->addWidget(new QLabel("Directory:"));
+            dir_layout->addWidget(new QLabel(QObject::tr("Directory:")));
             _directory_lbl = new QLabel(this);
             dir_layout->addWidget(_directory_lbl);
 
@@ -185,7 +185,7 @@ namespace Noggit
                 QMessageBox not_found_messagebox;
                 not_found_messagebox.setIcon(QMessageBox::Warning);
                 not_found_messagebox.setWindowIcon(QIcon(":/icon"));
-                not_found_messagebox.setWindowTitle("File not found");
+                not_found_messagebox.setWindowTitle(QObject::tr("File not found"));
                 std::stringstream ss;
                 ss << "The requested sound file \"" << filename.str() << "\" was not found in the client." << std::endl;
                 not_found_messagebox.setText(ss.str().c_str());

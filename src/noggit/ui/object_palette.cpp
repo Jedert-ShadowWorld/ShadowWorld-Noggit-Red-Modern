@@ -81,7 +81,7 @@ namespace Noggit
     ObjectPalette::ObjectPalette(MapView* map_view, std::shared_ptr<Noggit::Project::NoggitProject> Project, QWidget* parent)
         : widget(parent), layout(new ::QGridLayout(this)), _map_view(map_view), _project(Project)
     {
-      setWindowTitle("Object Palette");
+      setWindowTitle(QObject::tr("Object Palette"));
       setWindowFlags(Qt::Tool | Qt::WindowStaysOnTopHint);
       setMinimumSize(330, 100);
       setAcceptDrops(true);
@@ -114,13 +114,13 @@ namespace Noggit
       QVBoxLayout* button_layout = new QVBoxLayout(this);
 
       _add_button = new QPushButton(this);
-      _add_button->setToolTip("Add from Asset Browser");
+      _add_button->setToolTip(QObject::tr("Add from Asset Browser"));
       _add_button->setIcon(FontAwesomeIcon(FontAwesome::plus));
       button_layout->addWidget(_add_button);
       connect(_add_button, &QAbstractButton::clicked, this, &ObjectPalette::addObjectFromAssetBrowser);
 
       _remove_button = new QPushButton(this);
-      _remove_button->setToolTip("Remove selected Object");
+      _remove_button->setToolTip(QObject::tr("Remove selected Object"));
       _remove_button->setIcon(FontAwesomeIcon(FontAwesome::times));
       button_layout->addWidget(_remove_button);
       connect(_remove_button, &QAbstractButton::clicked, this, &ObjectPalette::removeSelectedTexture);

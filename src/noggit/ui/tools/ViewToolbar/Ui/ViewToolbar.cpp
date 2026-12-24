@@ -201,13 +201,13 @@ ViewToolbar::ViewToolbar(MapView *mapView, ViewToolbar *tb)
     /*
     auto tile_view_btn = new QPushButton(this);
     tile_view_btn->setIcon(FontNoggitIcon{ FontNoggit::VIEW_MODE_2D });
-    tile_view_btn->setToolTip("2D View");
+    tile_view_btn->setToolTip(QObject::tr("2D View"));
     addWidget(tile_view_btn);
     */
 
     auto undo_stack_btn = new QPushButton(this);
     undo_stack_btn->setIcon(FontAwesomeIcon(FontAwesome::undo));
-    undo_stack_btn->setToolTip("History");
+    undo_stack_btn->setToolTip(QObject::tr("History"));
     addWidget(undo_stack_btn);
 
 
@@ -487,7 +487,7 @@ void ViewToolbar::add_tool_icon(MapView* mapView,
     connect (view_state, &Noggit::BoolToggleProperty::changed, [action, view_state, mapView] () {
       
       /* it has been removed from the bar
-        if (action->text() == "Game view" && view_state->get())
+        if (action->text() == tr("Game view") && view_state->get())
         {
             // hack, manually update camera when switch to game_view
             mapView->setCameraDirty();

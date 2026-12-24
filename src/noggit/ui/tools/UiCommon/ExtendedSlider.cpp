@@ -27,7 +27,7 @@ ExtendedSlider::ExtendedSlider(QWidget* parent)
   auto layout = new QVBoxLayout(_tablet_popup);
 
   auto tablet_enabled = new QCheckBox(_tablet_popup);
-  tablet_enabled->setText("Use Tablet");
+  tablet_enabled->setText(QObject::tr("Use Tablet"));
   layout->addWidget(tablet_enabled);
   _ui.tabletControlMenuButton->setIcon(FontAwesomeIcon(FontAwesome::Icons::pen));
 
@@ -41,7 +41,7 @@ ExtendedSlider::ExtendedSlider(QWidget* parent)
             _ui.pressureBar->setVisible(state);
           });
 
-  layout->addWidget(new QLabel("Sensitivity:", _tablet_popup));
+  layout->addWidget(new QLabel(QObject::tr("Sensitivity:"), _tablet_popup));
   auto sens_slider = new QSlider(_tablet_popup);
   sens_slider->setRange(0, 1000);
   sens_slider->setValue(300);

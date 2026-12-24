@@ -27,7 +27,7 @@ namespace Noggit
         ZoneIntroMusicPickerWindow::ZoneIntroMusicPickerWindow(QPushButton* button, QWidget* parent)
             : QWidget(parent)
         {
-            setWindowTitle("Zone Intro Music Picker");
+            setWindowTitle(QObject::tr("Zone Intro Music Picker"));
             setWindowFlags(Qt::Dialog);
 
             auto layout = new QHBoxLayout(this);
@@ -59,28 +59,28 @@ namespace Noggit
                 _picker_listview->addItem(item);
             }
 
-            auto select_entry_btn = new QPushButton("Select Entry", this);
-            auto select_entry_none_btn = new QPushButton("Select -NONE-", this);
-            auto duplicate_entry_btn = new QPushButton("Duplicate selected Entry (create new)", this);
+            auto select_entry_btn = new QPushButton(QObject::tr("Select Entry"), this);
+            auto select_entry_none_btn = new QPushButton(QObject::tr("Select -NONE-"), this);
+            auto duplicate_entry_btn = new QPushButton(QObject::tr("Duplicate selected Entry (create new)"), this);
             list_layout->addWidget(duplicate_entry_btn);
             list_layout->addWidget(select_entry_btn);
             list_layout->addWidget(select_entry_none_btn);
 
             // Editor frame
-            QGroupBox* editor_group = new QGroupBox("Edit Selected Entry", this);
+            QGroupBox* editor_group = new QGroupBox(QObject::tr("Edit Selected Entry"), this);
             Editor_layout->addWidget(editor_group);
 
             auto editor_form_layout = new QFormLayout(editor_group);
 
             _entry_id_lbl = new QLabel(this);
-            editor_form_layout->addRow("Id:", _entry_id_lbl);
+            editor_form_layout->addRow(QObject::tr("Id:"), _entry_id_lbl);
             _entry_id_lbl->setEnabled(false);
 
             _name_ledit = new QLineEdit(this);
-            editor_form_layout->addRow("Intro Music Name:", _name_ledit);
+            editor_form_layout->addRow(QObject::tr("Intro Music Name:"), _name_ledit);
 
 
-            _sound_button = new QPushButton("-NONE-", this);
+            _sound_button = new QPushButton(QObject::tr("-NONE-"), this);
             _sound_button->setProperty("id", 0);
             connect(_sound_button, &QPushButton::clicked, [=]() {
                 auto window = new SoundEntryPickerWindow(_sound_button, SoundEntryTypes::ZONE_MUSIC_FILES, false, this);
@@ -89,16 +89,16 @@ namespace Noggit
             auto music_layout = new QHBoxLayout(this);
             auto play_music_button = new QToolButton(this);
             play_music_button->setIcon(Noggit::Ui::FontAwesomeIcon(FontAwesome::play));
-            music_layout->addWidget(new QLabel("Music sound entry:"));
+            music_layout->addWidget(new QLabel(QObject::tr("Music sound entry:")));
             music_layout->addWidget(_sound_button);
             music_layout->addWidget(play_music_button);
             editor_form_layout->addRow(music_layout);
 
             _min_delay_spinbox = new QSpinBox(this);
             _min_delay_spinbox->setMaximum(300);
-            editor_form_layout->addRow("Min Delay (minutes):", _min_delay_spinbox);
+            editor_form_layout->addRow(QObject::tr("Min Delay (minutes):"), _min_delay_spinbox);
 
-            auto save_music_entry_btn = new QPushButton("Save changes", this);
+            auto save_music_entry_btn = new QPushButton(QObject::tr("Save changes"), this);
             Editor_layout->addWidget(save_music_entry_btn, 0, Qt::AlignRight);
 
             Editor_layout->addStretch();
@@ -148,7 +148,7 @@ namespace Noggit
                 });
 
             connect(select_entry_none_btn, &QPushButton::clicked, [=]() {
-                button->setText("-NONE-");
+                button->setText(QObject::tr("-NONE-"));
             button->setProperty("id", 0);
             this->close();
                 });
@@ -172,7 +172,7 @@ namespace Noggit
 
                 auto new_record = gZoneIntroMusicTableDB.addRecord(new_id);
 
-                _name_ledit->setText("Noggit Unnamed entry");
+                _name_ledit->setText(QObject::tr("Noggit Unnamed entry"));
 
                 save_entry(new_id);
 
@@ -232,7 +232,7 @@ namespace Noggit
                 }
                 else
                 {
-                    _sound_button->setText("-NONE-");
+                    _sound_button->setText(QObject::tr("-NONE-"));
                     _sound_button->setProperty("id", 0);
                 }
 

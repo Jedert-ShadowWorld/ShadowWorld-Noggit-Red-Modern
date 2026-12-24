@@ -94,7 +94,7 @@ MapCreationWizard::MapCreationWizard(std::shared_ptr<Project::NoggitProject> pro
   auto layout_left = new QVBoxLayout(this);
   layout->addLayout(layout_left);
 
-  auto info_label = new QLabel("Left Click on the grid to add Tiles, Ctrl+click to erase, Shift+Click to add 3x3.");
+  auto info_label = new QLabel(QObject::tr("Left Click on the grid to add Tiles, Ctrl+click to erase, Shift+Click to add 3x3."));
   info_label->setWindowIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::info));
   layout_left->addWidget(info_label);
 
@@ -125,7 +125,7 @@ MapCreationWizard::MapCreationWizard(std::shared_ptr<Project::NoggitProject> pro
   layout_right->addWidget(layout_selector_wgt);
 
   _corpse_map_id = new QComboBox(this);
-  _corpse_map_id->addItem("None");
+  _corpse_map_id->addItem(QObject::tr("None"));
   _corpse_map_id->setItemData(0, QVariant (-1));
 
 
@@ -209,19 +209,19 @@ MapCreationWizard::MapCreationWizard(std::shared_ptr<Project::NoggitProject> pro
     LogError << "Could not populate map wizard corpse-map selector: " << e.what() << std::endl;
   }
 
-  auto add_btn = new QPushButton("New",this);
+  auto add_btn = new QPushButton(QObject::tr("New"),this);
   add_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::plus));
   layout_selector->addWidget(add_btn);
 
   add_btn->setAccessibleName("map_wizard_add_button");
 
-  auto remove_btn = new QPushButton("Remove",this);
+  auto remove_btn = new QPushButton(QObject::tr("Remove"),this);
   remove_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::times));
   layout_selector->addWidget(remove_btn);
   
   remove_btn->setAccessibleName("map_wizard_remove_button");
 
-  _map_settings = new QGroupBox("Map settings", this);
+  _map_settings = new QGroupBox(QObject::tr("Map settings"), this);
   layout_right->addWidget(_map_settings);
 
   auto box_map_settings_layout = new QVBoxLayout(_map_settings);
@@ -242,14 +242,14 @@ MapCreationWizard::MapCreationWizard(std::shared_ptr<Project::NoggitProject> pro
   bottom_row_wgt->setLayout(btn_row_layout);
   btn_row_layout->setAlignment(Qt::AlignRight);
 
-  auto save_btn = new QPushButton("Save", this);
+  auto save_btn = new QPushButton(QObject::tr("Save"), this);
   save_btn->setIcon(Noggit::Ui::FontAwesomeIcon(Noggit::Ui::FontAwesome::save));
-  auto discard_btn = new QPushButton("Discard", this);
+  auto discard_btn = new QPushButton(QObject::tr("Discard"), this);
   btn_row_layout->addWidget(save_btn);
   btn_row_layout->addWidget(discard_btn);
   if (Noggit::Project::MapCopies::supported())
   {
-    auto copies = new QPushButton("Duplicate / sync map...", this);
+    auto copies = new QPushButton(QObject::tr("Duplicate / sync map..."), this);
     copies->setAccessibleName("map_wizard_duplicate_button");
     btn_row_layout->addWidget(copies);
     connect(copies, &QPushButton::clicked, this, [this] {
@@ -262,7 +262,7 @@ MapCreationWizard::MapCreationWizard(std::shared_ptr<Project::NoggitProject> pro
       }
       catch (std::exception const& error)
       {
-        QMessageBox::warning(this, "Map copy failed", QString::fromUtf8(error.what()));
+        QMessageBox::warning(this, QObject::tr("Map copy failed"), QString::fromUtf8(error.what()));
       }
     });
   }
@@ -374,75 +374,75 @@ MapCreationWizard::MapCreationWizard(std::shared_ptr<Project::NoggitProject> pro
 void MapCreationWizard::createMapSettingsTab()
 {
     auto map_settings_widget(new QWidget(this));
-    _tabs->addTab(map_settings_widget, "Map Settings");
+    _tabs->addTab(map_settings_widget, QObject::tr("Map Settings"));
 
     auto map_settings_layout = new QFormLayout(map_settings_widget);
 
     _directory = new QLineEdit(_map_settings);
-    map_settings_layout->addRow("Map directory:", _directory);
+    map_settings_layout->addRow(QObject::tr("Map directory:"), _directory);
 
     _is_big_alpha = new QCheckBox(this);
-    map_settings_layout->addRow("Big alpha:", _is_big_alpha);
+    map_settings_layout->addRow(QObject::tr("Big alpha:"), _is_big_alpha);
     _is_big_alpha->setChecked(true);
-    _is_big_alpha->setToolTip("Sets the alphamaps(terrain textures) precision.\nSmall alpha uses 4 bits precision, big alpha uses 8 bits.");
+    _is_big_alpha->setToolTip(QObject::tr("Sets the alphamaps(terrain textures) precision.\nSmall alpha uses 4 bits precision, big alpha uses 8 bits."));
 
     _sort_by_size_cat = new QCheckBox(this);
-    map_settings_layout->addRow("Sort models", _sort_by_size_cat);
+    map_settings_layout->addRow(QObject::tr("Sort models"), _sort_by_size_cat);
     _sort_by_size_cat->setChecked(true);
-    _sort_by_size_cat->setToolTip("Sorts models based on their size on save. May help increase loading speed of the map.");
+    _sort_by_size_cat->setToolTip(QObject::tr("Sorts models based on their size on save. May help increase loading speed of the map."));
 
 
     _instance_type = new QComboBox(_map_settings);
-    _instance_type->addItem("None");
+    _instance_type->addItem(QObject::tr("None"));
     _instance_type->setItemData(0, QVariant(0));
 
-    _instance_type->addItem("Instance");
+    _instance_type->addItem(QObject::tr("Instance"));
     _instance_type->setItemData(1, QVariant(1));
 
-    _instance_type->addItem("Raid");
+    _instance_type->addItem(QObject::tr("Raid"));
     _instance_type->setItemData(2, QVariant(2));
 
-    _instance_type->addItem("Battleground");
+    _instance_type->addItem(QObject::tr("Battleground"));
     _instance_type->setItemData(3, QVariant(3));
 
-    _instance_type->addItem("Arena");
+    _instance_type->addItem(QObject::tr("Arena"));
     _instance_type->setItemData(4, QVariant(4));
 
-    map_settings_layout->addRow("Map type:", _instance_type);
+    map_settings_layout->addRow(QObject::tr("Map type:"), _instance_type);
 
     _map_name = new LocaleDBCEntry(_map_settings);
-    map_settings_layout->addRow("Map name:", _map_name);
+    map_settings_layout->addRow(QObject::tr("Map name:"), _map_name);
 
     _area_table_id = new QSpinBox(_map_settings);
-    map_settings_layout->addRow("Area ID:", _area_table_id);
+    map_settings_layout->addRow(QObject::tr("Area ID:"), _area_table_id);
     _area_table_id->setMaximum(std::numeric_limits<std::int32_t>::max());
 
     _map_desc_alliance = new LocaleDBCEntry(_map_settings);
-    map_settings_layout->addRow("Description (Alliance):", _map_desc_alliance);
+    map_settings_layout->addRow(QObject::tr("Description (Alliance):"), _map_desc_alliance);
 
     _map_desc_horde = new LocaleDBCEntry(_map_settings);
-    map_settings_layout->addRow("Description (Horde):", _map_desc_horde);
+    map_settings_layout->addRow(QObject::tr("Description (Horde):"), _map_desc_horde);
 
     _loading_screen = new QSpinBox(_map_settings);
-    map_settings_layout->addRow("Loading screen:", _loading_screen);
+    map_settings_layout->addRow(QObject::tr("Loading screen:"), _loading_screen);
     _loading_screen->setMaximum(std::numeric_limits<std::int32_t>::max());
-    _loading_screen->setToolTip("Reference to LoadingScreens.dbc");
+    _loading_screen->setToolTip(QObject::tr("Reference to LoadingScreens.dbc"));
 
     _minimap_icon_scale = new QDoubleSpinBox(_map_settings);
-    map_settings_layout->addRow("Minimap icon scale:", _minimap_icon_scale);
+    map_settings_layout->addRow(QObject::tr("Minimap icon scale:"), _minimap_icon_scale);
 
     _corpse_map_id->setCurrentText("None");
-    map_settings_layout->addRow("Corpse map:", _corpse_map_id);
-    _corpse_map_id->setToolTip("Map in which player will spawn as a ghost.Used for dungeons spawning dead players in continents."
-                               "\nSet to -1 to spawn in this map.");
+    map_settings_layout->addRow(QObject::tr("Corpse map:"), _corpse_map_id);
+    _corpse_map_id->setToolTip(QObject::tr("Map in which player will spawn as a ghost.Used for dungeons spawning dead players in continents."
+                               "\nSet to -1 to spawn in this map."));
 
     _corpse_x = new QDoubleSpinBox(_map_settings);
-    map_settings_layout->addRow("Corpse X:", _corpse_x);
+    map_settings_layout->addRow(QObject::tr("Corpse X:"), _corpse_x);
     _corpse_x->setMinimum(-17066.66656); // map size
     _corpse_x->setMaximum(17066.66656);
 
     _corpse_y = new QDoubleSpinBox(_map_settings);
-    map_settings_layout->addRow("Corpse Y:", _corpse_y);
+    map_settings_layout->addRow(QObject::tr("Corpse Y:"), _corpse_y);
     _corpse_y->setMinimum(-17066.66656); // map size
     _corpse_y->setMaximum(17066.66656);
 
@@ -450,10 +450,10 @@ void MapCreationWizard::createMapSettingsTab()
     _time_of_day_override->setMinimum(-1);
     _time_of_day_override->setMaximum(2880); // Time Values from 0 to 2880 where each number represents a half minute from midnight to midnight 
     _time_of_day_override->setValue(-1);
-    _time_of_day_override->setToolTip("Override map time to a static time. Set to -1 for dynamic (normal) time."
-      "Time Values from 0 to 2880 where each number represents a half minute from midnight to midnight.");
+    _time_of_day_override->setToolTip(QObject::tr("Override map time to a static time. Set to -1 for dynamic (normal) time."
+      "Time Values from 0 to 2880 where each number represents a half minute from midnight to midnight."));
 
-    map_settings_layout->addRow("Daytime override:", _time_of_day_override);
+    map_settings_layout->addRow(QObject::tr("Daytime override:"), _time_of_day_override);
 
     _expansion_id = new QComboBox(_map_settings);
 
@@ -470,22 +470,22 @@ void MapCreationWizard::createMapSettingsTab()
     _expansion_id->addItem(QIcon(":/icon-battle"), "The War Within", QVariant(10));
     _expansion_id->addItem(QIcon(":/icon-shadow"), "Midnight", QVariant(11));
 
-    map_settings_layout->addRow("Expansion:", _expansion_id);
+    map_settings_layout->addRow(QObject::tr("Expansion:"), _expansion_id);
 
     _raid_offset = new QSpinBox(_map_settings);
     _raid_offset->setMaximum(std::numeric_limits<std::int32_t>::max());
-    map_settings_layout->addRow("Raid offset:", _raid_offset);
-    _raid_offset->setToolTip("Unknown. Used only by Onyxia and ZG.");
+    map_settings_layout->addRow(QObject::tr("Raid offset:"), _raid_offset);
+    _raid_offset->setToolTip(QObject::tr("Unknown. Used only by Onyxia and ZG."));
 
     _max_players = new QSpinBox(_map_settings);
     _max_players->setMaximum(std::numeric_limits<std::int32_t>::max());
-    map_settings_layout->addRow("Max players:", _max_players);
+    map_settings_layout->addRow(QObject::tr("Max players:"), _max_players);
 }
 
 void MapCreationWizard::createDifficultyTab()
 {
     auto map_difficulty_widget(new QWidget(this));
-    _tabs->addTab(map_difficulty_widget, "Map Difficulty Settings");
+    _tabs->addTab(map_difficulty_widget, QObject::tr("Map Difficulty Settings"));
 
     auto difficulty_settings_layout = new QFormLayout(map_difficulty_widget);
     _map_settings->setLayout(difficulty_settings_layout);
@@ -493,24 +493,24 @@ void MapCreationWizard::createDifficultyTab()
     _difficulty_type = new QComboBox(_map_settings);
     _difficulty_type->setDisabled(true);
 
-    difficulty_settings_layout->addRow("Difficulty Index", _difficulty_type);
+    difficulty_settings_layout->addRow(QObject::tr("Difficulty Index"), _difficulty_type);
 
     _difficulty_req_message = new LocaleDBCEntry(_map_settings);
     _difficulty_req_message->setDisabled(true); // disable them until they're actually saveable, only "display" it for now
-    difficulty_settings_layout->addRow("Requirement Message", _difficulty_req_message);
+    difficulty_settings_layout->addRow(QObject::tr("Requirement Message"), _difficulty_req_message);
 
     _difficulty_raid_duration = new QSpinBox(_map_settings);
     _difficulty_raid_duration->setDisabled(true);
     _difficulty_raid_duration->setRange(0, 7);
-    difficulty_settings_layout->addRow("Instance Duration(days)", _difficulty_raid_duration);
+    difficulty_settings_layout->addRow(QObject::tr("Instance Duration(days)"), _difficulty_raid_duration);
 
     _difficulty_max_players = new QSpinBox(_map_settings);
     _difficulty_max_players->setDisabled(true);
-    difficulty_settings_layout->addRow("Max Players", _difficulty_max_players);
+    difficulty_settings_layout->addRow(QObject::tr("Max Players"), _difficulty_max_players);
 
     _difficulty_string = new QLineEdit(_map_settings);
     _difficulty_string->setDisabled(true);
-    difficulty_settings_layout->addRow("Difficulty String", _difficulty_string);
+    difficulty_settings_layout->addRow(QObject::tr("Difficulty String"), _difficulty_string);
 
     difficulty_settings_layout->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding));
 }
@@ -518,7 +518,7 @@ void MapCreationWizard::createDifficultyTab()
 void MapCreationWizard::createWmoEntryTab()
 {
     auto wmo_widget(new QWidget(this));
-    _tabs->addTab(wmo_widget, "WMO Entry");
+    _tabs->addTab(wmo_widget, QObject::tr("WMO Entry"));
 
     auto layout = new QFormLayout(wmo_widget);
     _map_settings->setLayout(layout);
@@ -536,7 +536,7 @@ void MapCreationWizard::createWmoEntryTab()
         _wmoEntryTab.doodadSet->setDisabled(!state);
         _wmoEntryTab.nameSet->setDisabled(!state);
         });
-    layout->addRow("WMO only (disable terrain):", _wmoEntryTab.disableTerrain);
+    layout->addRow(QObject::tr("WMO only (disable terrain):"), _wmoEntryTab.disableTerrain);
 
     _wmoEntryTab.wmoPath = new QLineEdit(_map_settings);
     _wmoEntryTab.wmoPath->setDisabled(true);
@@ -561,7 +561,7 @@ void MapCreationWizard::createWmoEntryTab()
         populateDoodadSet(wmo);
         populateNameSet(wmo);
         });
-    layout->addRow("Path:", _wmoEntryTab.wmoPath);
+    layout->addRow(QObject::tr("Path:"), _wmoEntryTab.wmoPath);
 
     _wmoEntryTab.nameId = new QSpinBox(_map_settings);
     _wmoEntryTab.nameId->setDisabled(true);
@@ -570,7 +570,7 @@ void MapCreationWizard::createWmoEntryTab()
     connect(_wmoEntryTab.nameId, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), [=](int value) {
         _wmoEntryTab.wmoEntry.nameID = value;
         });
-    layout->addRow("Name Id:", _wmoEntryTab.nameId);
+    layout->addRow(QObject::tr("Name Id:"), _wmoEntryTab.nameId);
 
     _wmoEntryTab.uniqueId = new QSpinBox(_map_settings);
     _wmoEntryTab.uniqueId->setDisabled(true);
@@ -579,7 +579,7 @@ void MapCreationWizard::createWmoEntryTab()
     connect(_wmoEntryTab.uniqueId, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), [=](int value) {
         _wmoEntryTab.wmoEntry.uniqueID = value;
         });
-    layout->addRow("Unique Id:", _wmoEntryTab.uniqueId);
+    layout->addRow(QObject::tr("Unique Id:"), _wmoEntryTab.uniqueId);
 
     _wmoEntryTab.position = new Vector3fWidget(_map_settings);
     _wmoEntryTab.position->setDisabled(true);
@@ -588,7 +588,7 @@ void MapCreationWizard::createWmoEntryTab()
         _wmoEntryTab.wmoEntry.pos[1] = value.y;
         _wmoEntryTab.wmoEntry.pos[2] = value.z;
         });
-    layout->addRow("Position:", _wmoEntryTab.position);
+    layout->addRow(QObject::tr("Position:"), _wmoEntryTab.position);
 
     _wmoEntryTab.rotation = new Vector3fWidget(_map_settings);
     _wmoEntryTab.rotation->setDisabled(true);
@@ -597,7 +597,7 @@ void MapCreationWizard::createWmoEntryTab()
         _wmoEntryTab.wmoEntry.rot[1] = value.y;
         _wmoEntryTab.wmoEntry.rot[2] = value.z;
         });
-    layout->addRow("Rotation:", _wmoEntryTab.rotation);
+    layout->addRow(QObject::tr("Rotation:"), _wmoEntryTab.rotation);
 
     _wmoEntryTab.flags = new QSpinBox(_map_settings);
     _wmoEntryTab.flags->setDisabled(true);
@@ -606,7 +606,7 @@ void MapCreationWizard::createWmoEntryTab()
     connect(_wmoEntryTab.flags, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), [=](int value) {
         _wmoEntryTab.wmoEntry.flags = static_cast<uint16_t>(value);
         });
-    layout->addRow("Flags:", _wmoEntryTab.flags);
+    layout->addRow(QObject::tr("Flags:"), _wmoEntryTab.flags);
 
     _wmoEntryTab.doodadSet = new QComboBox(_map_settings);
     _wmoEntryTab.doodadSet->setDisabled(true);
@@ -614,7 +614,7 @@ void MapCreationWizard::createWmoEntryTab()
         {
             _wmoEntryTab.wmoEntry.doodadSet = _wmoEntryTab.doodadSet->currentIndex();
         });
-    layout->addRow("Doodad Set:", _wmoEntryTab.doodadSet);
+    layout->addRow(QObject::tr("Doodad Set:"), _wmoEntryTab.doodadSet);
 
     _wmoEntryTab.nameSet = new QComboBox(_map_settings);
     _wmoEntryTab.nameSet->setDisabled(true);
@@ -622,7 +622,7 @@ void MapCreationWizard::createWmoEntryTab()
         {
             _wmoEntryTab.wmoEntry.nameSet = _wmoEntryTab.nameSet->currentIndex();
         });
-    layout->addRow("Name set:", _wmoEntryTab.nameSet);
+    layout->addRow(QObject::tr("Name set:"), _wmoEntryTab.nameSet);
 }
 
 void MapCreationWizard::populateWmoEntryTab()
@@ -776,7 +776,7 @@ void MapCreationWizard::selectMap(int map_id)
   auto directoryName = shadowWorldWizardTextValue(record, {"Directory"});
   if (directoryName.empty())
   {
-    QMessageBox::warning(this, "Map load failed", QString("Map %1 has no Directory field in Map.db2.").arg(map_id));
+    QMessageBox::warning(this, QObject::tr("Map load failed"), QString("Map %1 has no Directory field in Map.db2.").arg(map_id));
     return;
   }
   auto instanceType = std::to_string(shadowWorldWizardIntValueOr(record, "InstanceType", 0));
@@ -798,12 +798,12 @@ void MapCreationWizard::selectMap(int map_id)
   }
   catch (std::exception const& e)
   {
-    QMessageBox::warning(this, "Map load failed", QString("Failed to open map %1 (%2):\n%3").arg(map_id).arg(QString::fromStdString(directoryName)).arg(e.what()));
+    QMessageBox::warning(this, QObject::tr("Map load failed"), QString("Failed to open map %1 (%2):\n%3").arg(map_id).arg(QString::fromStdString(directoryName)).arg(e.what()));
     return;
   }
   catch (...)
   {
-    QMessageBox::warning(this, "Map load failed", QString("Failed to open map %1 (%2).").arg(map_id).arg(QString::fromStdString(directoryName)));
+    QMessageBox::warning(this, QObject::tr("Map load failed"), QString("Failed to open map %1 (%2).").arg(map_id).arg(QString::fromStdString(directoryName)));
     return;
   }
 
@@ -985,9 +985,9 @@ void MapCreationWizard::saveCurrentEntry()
       QMessageBox prompt;
       prompt.setIcon (QMessageBox::Warning);
       prompt.setWindowFlags(Qt::WindowStaysOnTopHint);
-      prompt.setText ("Warning!");
-      prompt.setInformativeText ("Saving failed. The map with this directory name already exists. Rename it to save.");
-      prompt.addButton ("Okay", QMessageBox::AcceptRole);
+      prompt.setText (QObject::tr("Warning!"));
+      prompt.setInformativeText (QObject::tr("Saving failed. The map with this directory name already exists. Rename it to save."));
+      prompt.addButton (QObject::tr("Okay"), QMessageBox::AcceptRole);
       prompt.setWindowFlags (Qt::CustomizeWindowHint | Qt::WindowTitleHint);
 
       prompt.exec();
@@ -998,9 +998,9 @@ void MapCreationWizard::saveCurrentEntry()
     {
         QMessageBox prompt;
         prompt.setIcon(QMessageBox::Warning);
-        prompt.setWindowTitle("Empty map");
+        prompt.setWindowTitle(QObject::tr("Empty map"));
         prompt.setText(std::string("Warning : Your map is empty.").c_str());
-        prompt.setInformativeText("You didn't set any tile. To add tiles to your map click on the squares in the grid.\nDo you still want to save the empty map ?");
+        prompt.setInformativeText(QObject::tr("You didn't set any tile. To add tiles to your map click on the squares in the grid.\nDo you still want to save the empty map ?"));
         prompt.setStandardButtons(QMessageBox::StandardButton::Yes | QMessageBox::StandardButton::No);
         prompt.setDefaultButton(QMessageBox::No);
         prompt.setWindowFlags(Qt::CustomizeWindowHint | Qt::WindowTitleHint | Qt::WindowStaysOnTopHint);
@@ -1030,8 +1030,8 @@ void MapCreationWizard::saveCurrentEntry()
   {
     if (!_world->mapIndex.saveChanged(_world.get(), true))
     {
-      QMessageBox::warning(this, "Map save failed",
-          "Some map tiles could not be saved. The map database was not updated. Check the log and retry.");
+      QMessageBox::warning(this, QObject::tr("Map save failed"),
+          QObject::tr("Some map tiles could not be saved. The map database was not updated. Check the log and retry."));
       return;
     }
     _world->mapIndex.save(); // save wdt file
@@ -1044,7 +1044,7 @@ void MapCreationWizard::saveCurrentEntry()
   catch (std::exception const& error)
   {
     LogError << "[Map Creation] Save failed: " << error.what() << std::endl;
-    QMessageBox::warning(this, "Map save failed", QString::fromUtf8(error.what()));
+    QMessageBox::warning(this, QObject::tr("Map save failed"), QString::fromUtf8(error.what()));
     return;
   }
   auto save_default_light = [&]() {
@@ -1139,7 +1139,7 @@ void MapCreationWizard::saveCurrentEntry()
       {
         gLightDB.overwriteWith(previousLights);
         LogError << "[Map Creation] Map saved, default light failed: " << error.what() << std::endl;
-        QMessageBox::warning(this, "Default light save failed",
+        QMessageBox::warning(this, QObject::tr("Default light save failed"),
             "Map.db2 was saved, but the default Light.db2 entry failed: " + QString::fromUtf8(error.what()));
       }
     }
@@ -1152,7 +1152,7 @@ void MapCreationWizard::saveCurrentEntry()
   catch (MapDB::AlreadyExists)
   {
       QMessageBox::information(this
-          , "Error"
+          , QObject::tr("Error")
           , QString("A map with Id %1 already exists").arg(_cur_map_id)
           , QMessageBox::Ok
       );
@@ -1162,7 +1162,7 @@ void MapCreationWizard::saveCurrentEntry()
       LogError << "Map.dbc entry " << _cur_map_id << " was not found" << std::endl;
 
       QMessageBox::information(this
-          , "Error"
+          , QObject::tr("Error")
           , QString("Map.dbc entry %1 was not found").arg(_cur_map_id)
           , QMessageBox::Ok
       );
@@ -1171,7 +1171,7 @@ void MapCreationWizard::saveCurrentEntry()
   {
     gMapDB.overwriteWith(previousMaps);
     LogError << "[ModernDB2][Map] Save failed: " << error.what() << std::endl;
-    QMessageBox::warning(this, "Map database save failed", QString::fromUtf8(error.what()));
+    QMessageBox::warning(this, QObject::tr("Map database save failed"), QString::fromUtf8(error.what()));
   }
 }
 
@@ -1264,7 +1264,7 @@ void MapCreationWizard::removeMap()
 {
   QMessageBox prompt;
   prompt.setIcon(QMessageBox::Warning);
-  prompt.setWindowTitle("Remove Map");
+  prompt.setWindowTitle(QObject::tr("Remove Map"));
   prompt.setText(std::string("Are you sure you want to remove this map ?").c_str());
   prompt.setStandardButtons(QMessageBox::StandardButton::Yes | QMessageBox::StandardButton::No);
   prompt.setDefaultButton(QMessageBox::No);
@@ -1282,7 +1282,7 @@ void MapCreationWizard::removeMap()
       try { Noggit::ClientData::removeModernMapDB2(_cur_map_id); }
       catch (std::exception const& error)
       {
-        QMessageBox::warning(this, "Map database delete failed", QString::fromUtf8(error.what()));
+        QMessageBox::warning(this, QObject::tr("Map database delete failed"), QString::fromUtf8(error.what()));
         return;
       }
     }

@@ -30,7 +30,7 @@ TexturingTilesetNode::TexturingTilesetNode()
   _image->setPixmap(pixmap);
   _image->setAlignment(Qt::AlignHCenter);
 
-  _update_btn = new QPushButton("Update", &_embedded_widget);
+  _update_btn = new QPushButton(QObject::tr("Update"), &_embedded_widget);
   addWidgetBottom(_update_btn);
 
   connect(_update_btn, &QPushButton::clicked,
