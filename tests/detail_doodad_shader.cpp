@@ -158,7 +158,9 @@ int main(int argc, char** argv)
   if (!expect("sun", sample(false, 0.f), 204.f * 0.71f)
       || !expect("MCSH", sample(true, 0.f), 204.f * 0.51f)
       || !expect("stronger baked", sample(true, 0.2f), 204.f * 0.51f)
-      || !expect("stronger dynamic", sample(true, 0.7f), 204.f * 0.29f)
+      // The receiver converts linear transmission to gamma space before applying direct light.
+      || !expect("stronger dynamic", sample(true, 0.7f), 204.f * (0.11f + 0.6f * std::sqrt(0.3f)))
+      || !expect("fully shadowed", sample(false, 1.f), 204.f * 0.11f)
       || !expect("restore", sample(false, 0.f), 204.f * 0.71f)) return 1;
 
   // Distinct axes expose sign and basis errors that a vertical light can hide.

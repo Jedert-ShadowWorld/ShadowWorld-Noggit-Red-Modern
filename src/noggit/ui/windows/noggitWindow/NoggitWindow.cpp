@@ -1,3 +1,4 @@
+#include <noggit/application/InterfaceLanguage.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/ContextObject.hpp>
@@ -128,21 +129,24 @@ namespace Noggit::Ui::Windows
 
     auto file_menu(_menuBar->addMenu("&Noggit"));
 
-    auto settings_action(file_menu->addAction("Settings"));
+    auto settings_action(file_menu->addAction(tr("Settings")));
     QObject::connect(settings_action, &QAction::triggered, [&]
                      {
                        _settings->show();
                      }
     );
 
-    auto about_action(file_menu->addAction("About"));
+    auto* languageAction = file_menu->addAction(Noggit::InterfaceLanguage::label());
+    connect(languageAction, &QAction::triggered, this, [this] { Noggit::InterfaceLanguage::choose(this); });
+
+    auto about_action(file_menu->addAction(tr("About")));
     QObject::connect(about_action, &QAction::triggered, [&]
                      {
                        _about->show();
                      }
     );
 
-    auto proj_selec_action(file_menu->addAction("Exit to Project Selection"));
+    auto proj_selec_action(file_menu->addAction(tr("Exit to Project Selection")));
     QObject::connect(proj_selec_action, &QAction::triggered, [this]
         {
             // auto noggit = Noggit::Application::NoggitApplication::instance();
@@ -154,7 +158,7 @@ namespace Noggit::Ui::Windows
         }
     );
 
-    auto mapmenu_action(file_menu->addAction("Exit"));
+    auto mapmenu_action(file_menu->addAction(tr("Exit")));
     QObject::connect(mapmenu_action, &QAction::triggered, [this]
                      {
                        close();

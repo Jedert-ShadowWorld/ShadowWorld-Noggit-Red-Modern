@@ -233,7 +233,7 @@ ACTION_CODE                                                                     
 // add action no shortcut
 #define ADD_ACTION_NS(menu, name, on_action)                      \
   {                                                               \
-    auto action (menu->addAction (name));                         \
+    auto action (menu->addAction (tr(name)));                         \
     connect (action, &QAction::triggered, on_action);             \
   }
 
@@ -321,7 +321,7 @@ ACTION_CODE                                                                     
 
 #define ADD_ACTION(menu, name, shortcut, on_action)               \
   {                                                               \
-    auto action (menu->addAction (name));                         \
+    auto action (menu->addAction (tr(name)));                         \
     action->setShortcut (QKeySequence (shortcut));                \
     auto callback = on_action;                                    \
     connect (action, &QAction::triggered, [this, callback]()      \
@@ -1014,7 +1014,7 @@ void MapView::setupKeybindingsGui()
 
 void MapView::setupFileMenu()
 {
-  auto file_menu (_main_window->_menuBar->addMenu ("Editor"));
+  auto file_menu (_main_window->_menuBar->addMenu(tr("Editor")));
   connect (this, &QObject::destroyed, file_menu, &QObject::deleteLater);
 
   ADD_ACTION (file_menu, "Save current tile", "Ctrl+Shift+S", [this] { save(save_mode::current); emit saved();});
@@ -1126,7 +1126,7 @@ namespace
 
 void MapView::setupEditMenu()
 {
-  auto edit_menu (_main_window->_menuBar->addMenu ("Edit"));
+  auto edit_menu (_main_window->_menuBar->addMenu(tr("Edit")));
   connect (this, &QObject::destroyed, edit_menu, &QObject::deleteLater);
 
   edit_menu->addSeparator();
@@ -1189,7 +1189,7 @@ void MapView::setupEditMenu()
 
 void MapView::setupAssistMenu()
 {
-  auto assist_menu (_main_window->_menuBar->addMenu ("Assist"));
+  auto assist_menu (_main_window->_menuBar->addMenu(tr("Assist")));
   connect (this, &QObject::destroyed, assist_menu, &QObject::deleteLater);
 
   assist_menu->addSeparator();
@@ -1210,7 +1210,7 @@ void MapView::setupAssistMenu()
     }
   );
 
-  auto cleanup_menu (assist_menu->addMenu ("Clean up"));
+  auto cleanup_menu (assist_menu->addMenu(tr("Clean up")));
 
   ADD_ACTION_NS ( cleanup_menu
   , "Clear height map"
@@ -1292,7 +1292,7 @@ void MapView::setupAssistMenu()
                   }
   );
 
-  auto cur_adt_export_menu(assist_menu->addMenu("Export"));
+  auto cur_adt_export_menu(assist_menu->addMenu(tr("Export")));
   ADD_ACTION_NS ( cur_adt_export_menu
   , "Export alphamaps"
   , [this]
@@ -1438,7 +1438,7 @@ void MapView::setupAssistMenu()
       }
   );
 
-  auto cur_adt_import_menu(assist_menu->addMenu("Import"));
+  auto cur_adt_import_menu(assist_menu->addMenu(tr("Import")));
 
   // alphamaps import
   auto const alphamap_image_format = "Required Image format :\n1024x1024 and 8bit color channel.";
@@ -1899,7 +1899,7 @@ void MapView::setupAssistMenu()
       }
   );
 
-  auto all_adts_export_menu(assist_menu->addMenu("Export"));
+  auto all_adts_export_menu(assist_menu->addMenu(tr("Export")));
 
   ADD_ACTION_NS ( all_adts_export_menu
   , "Export alphamaps"
@@ -1959,7 +1959,7 @@ void MapView::setupAssistMenu()
     }
   );
 
-  auto all_adts_import_menu(assist_menu->addMenu("Import"));
+  auto all_adts_import_menu(assist_menu->addMenu(tr("Import")));
 
   ADD_ACTION_NS ( all_adts_import_menu
   , "Import alphamaps"
@@ -2045,7 +2045,7 @@ void MapView::setupAssistMenu()
   }
   );
 
-  auto debug_menu(assist_menu->addMenu("Debug"));
+  auto debug_menu(assist_menu->addMenu(tr("Debug")));
 
   ADD_ACTION_NS ( debug_menu
   , "Load all tiles"
@@ -2062,7 +2062,7 @@ void MapView::setupAssistMenu()
 
 void MapView::setupViewMenu()
 {
-  auto view_menu (_main_window->_menuBar->addMenu ("View"));
+  auto view_menu (_main_window->_menuBar->addMenu(tr("View")));
   connect (this, &QObject::destroyed, view_menu, &QObject::deleteLater);
 
   view_menu->addSeparator();
@@ -2209,7 +2209,7 @@ void MapView::setupViewMenu()
   ADD_TOGGLE_NS(view_menu, "Draw Sky", _draw_sky);
   ADD_TOGGLE_NS(view_menu, "Draw Skybox", _draw_skybox);
 
-  auto debug_menu (view_menu->addMenu ("Debug"));
+  auto debug_menu (view_menu->addMenu(tr("Debug")));
   ADD_TOGGLE_NS (debug_menu, "Occlusion boxes", _draw_occlusion_boxes);
 
   view_menu->addSeparator();
@@ -2363,7 +2363,7 @@ void MapView::setupViewMenu()
 
 void MapView::setupToolsMenu()
 {
-    auto menu(_main_window->_menuBar->addMenu("Tools"));
+    auto menu(_main_window->_menuBar->addMenu(tr("Tools")));
     connect(this, &QObject::destroyed, menu, &QObject::deleteLater);
 
     for (auto&& tool : _tools)
@@ -2384,7 +2384,7 @@ void MapView::setupToolsMenu()
 
 void MapView::setupHelpMenu()
 {
-  auto help_menu (_main_window->_menuBar->addMenu ("Help"));
+  auto help_menu (_main_window->_menuBar->addMenu(tr("Help")));
   connect (this, &QObject::destroyed, help_menu, &QObject::deleteLater);
 
   ADD_TOGGLE (help_menu, "Key Bindings", "Ctrl+F1", _show_keybindings_window);
@@ -2438,7 +2438,7 @@ void MapView::setupClientMenu()
 {
   // can add this to main menu instead in NoggitWindow()
 
-  auto client_menu(_main_window->_menuBar->addMenu("Client"));
+  auto client_menu(_main_window->_menuBar->addMenu(tr("Client")));
   connect(this, &QObject::destroyed, client_menu, &QObject::deleteLater); // to remove from main menu
 
   // ADD_ACTION_NS(client_menu, "Start Client",  [this] { _main_window->startWowClient(); });

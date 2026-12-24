@@ -90,7 +90,7 @@ namespace Noggit
       previewLayout->addWidget(_retail_generate_derived_on_save);
       previewLayout->addStretch();
       ui->tabWidget->addTab(previewTab, tr("Retail"));
-      setWindowTitle("Settings");
+      setWindowTitle(tr("Settings"));
 
       // dev QOL, selecting another tab when editing the UI file makes it the default
       ui->tabWidget->setCurrentIndex(0);

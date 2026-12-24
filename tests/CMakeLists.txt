@@ -38,6 +38,11 @@ noggit_test(retail_map_lights retail_map_lights.cpp
 
 find_package(Qt5 QUIET COMPONENTS Core Widgets)
 if(Qt5_FOUND)
+  qt5_add_resources(language_resources "${CMAKE_CURRENT_LIST_DIR}/../resources/languages.qrc")
+  noggit_test(interface_language interface_language.cpp
+    "${NOGGIT_SOURCE}/noggit/application/InterfaceLanguage.cpp" ${language_resources})
+  target_link_libraries(interface_language PRIVATE Qt5::Widgets)
+  set_tests_properties(interface_language PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   foreach(name IN ITEMS project_bookmark render_preview_settings scatter_brush prefab_data)
     noggit_test(${name} ${name}.cpp)
     target_link_libraries(${name} PRIVATE Qt5::Core)

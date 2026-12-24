@@ -68,7 +68,7 @@ void RecentProjectsComponent::buildRecentProjectsList(Noggit::Ui::Windows::Noggi
 
       // removing the option to delete project files due to people accidentally removing their work...
       /*
-      QAction action_1("Delete Project", project_list_item);
+      QAction action_1(QObject::tr("Delete Project"), project_list_item);
       action_1.setIcon(FontAwesomeIcon(FontAwesome::trash).pixmap(QSize(16, 16)));
 
       QObject::connect(&action_1, &QAction::triggered, [=]()
@@ -79,7 +79,7 @@ void RecentProjectsComponent::buildRecentProjectsList(Noggit::Ui::Windows::Noggi
       context_menu.addAction(&action_1);
       */
 
-      QAction action_2("Forget Project", project_list_item);
+      QAction action_2(QObject::tr("Forget Project"), project_list_item);
       action_2.setIcon(FontAwesomeIcon(FontAwesome::cloud).pixmap(QSize(16, 16)));
 
       QObject::connect(&action_2, &QAction::triggered, [=]()
@@ -89,7 +89,7 @@ void RecentProjectsComponent::buildRecentProjectsList(Noggit::Ui::Windows::Noggi
 
       context_menu.addAction(&action_2);
       /////
-      QAction action_3("Open Project Directory", project_list_item);
+      QAction action_3(QObject::tr("Open Project Directory"), project_list_item);
       action_3.setIcon(FontAwesomeIcon(FontAwesome::folderopen).pixmap(QSize(16, 16)));
 
       QObject::connect(&action_3, &QAction::triggered, [=]()
@@ -99,7 +99,7 @@ void RecentProjectsComponent::buildRecentProjectsList(Noggit::Ui::Windows::Noggi
 
       context_menu.addAction(&action_3);
       /////
-      QAction action_4("Open WoW Client Directory", project_list_item);
+      QAction action_4(QObject::tr("Open WoW Client Directory"), project_list_item);
       action_4.setIcon(FontAwesomeIcon(FontAwesome::gamepad).pixmap(QSize(16, 16)));
 
       QObject::connect(&action_4, &QAction::triggered, [=]()
@@ -110,13 +110,13 @@ void RecentProjectsComponent::buildRecentProjectsList(Noggit::Ui::Windows::Noggi
       context_menu.addAction(&action_4);
 
       // if (!project_data.is_favorite)
-        QAction action_5("Favorite Project(auto load)", project_list_item);
+        QAction action_5(QObject::tr("Favorite Project(auto load)"), project_list_item);
         auto fav_icon = QIcon();
         fav_icon.addPixmap(FontAwesomeIcon(FontAwesome::star).pixmap(QSize(16, 16)));
         action_5.setIcon(fav_icon);
 
         if (project_data.is_favorite)
-            action_5.setText("Unfavorite Project");
+            action_5.setText(QObject::tr("Unfavorite Project"));
 
         QObject::connect(&action_5, &QAction::triggered, [=]()
             {
@@ -134,7 +134,7 @@ void RecentProjectsComponent::buildRecentProjectsList(Noggit::Ui::Windows::Noggi
         context_menu.addAction(&action_5);
       // else
       // {
-      //   QAction action_6("Unfavorite Project", project_list_item);
+      //   QAction action_6(QObject::tr("Unfavorite Project"), project_list_item);
       //   auto fav_icon = QIcon();
       //   fav_icon.addPixmap(FontAwesomeIcon(FontAwesome::star).pixmap(QSize(16, 16)));
       //   action_6.setIcon(fav_icon);

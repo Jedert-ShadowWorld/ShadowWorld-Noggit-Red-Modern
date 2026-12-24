@@ -1,4 +1,5 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
+#include <noggit/application/InterfaceLanguage.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/errorHandling.h>
@@ -38,6 +39,7 @@ int main(int argc, char *argv[])
   q_application.setApplicationName ("Noggit");
   q_application.setOrganizationName ("Noggit");
 
+  Noggit::InterfaceLanguage::install();
   auto parser = ProcessCommandLine();
   parser->process(q_application);
 

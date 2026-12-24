@@ -217,6 +217,7 @@ namespace OpenGL{
 }
 struct TileTextureSet
 {
+ TileTextureSet* renderLayers(){return this;}
  std::vector<std::shared_ptr<Texture>> textures;
  std::array<std::shared_ptr<Texture>,16> heightTextures{};
  std::array<bool,16> heightTextureOverrides=[] {std::array<bool,16> flags;flags.fill(true);return flags;}();

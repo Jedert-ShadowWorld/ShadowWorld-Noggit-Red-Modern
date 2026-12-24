@@ -1,3 +1,4 @@
+#include <noggit/application/InterfaceLanguage.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/Log.h>
@@ -97,6 +98,15 @@ NoggitProjectSelectionWindow::NoggitProjectSelectionWindow(Noggit::Application::
   , _noggit_application(noggit_app)
 {
   _ui->setupUi(this);
+  auto* language = new QPushButton(Noggit::InterfaceLanguage::label(), this);
+  language->setObjectName("interfaceLanguage");
+  language->setStyleSheet("QPushButton#interfaceLanguage { background:#091838; color:#f2dfa9;"
+                          " border:1px solid #5379c4; padding:2px 16px; font-size:14px; }"
+                          "QPushButton#interfaceLanguage:hover, QPushButton#interfaceLanguage:focus"
+                          " { background:#234e91; border-color:#aed2ff; }");
+  _ui->footerLayout->setContentsMargins(12, 0, 12, 0);
+  _ui->footerLayout->insertWidget(1, language);
+  connect(language, &QPushButton::clicked, this, [this] { Noggit::InterfaceLanguage::choose(this); });
   _ui->recentHint->hide();
   _ui->headerLayout->removeWidget(_ui->titleCrest);
   _ui->titleCrest->setParent(_ui->centralwidget);
@@ -155,7 +165,7 @@ NoggitProjectSelectionWindow::NoggitProjectSelectionWindow(Noggit::Application::
       _ui->heroLayout->setContentsMargins(6, 6, 6, 6);
       _ui->heroArtwork->setMinimumSize(180, 180);
       _ui->topBar->setFixedHeight(84);
-      _ui->bottomBar->setFixedHeight(24);
+      _ui->bottomBar->setFixedHeight(30);
       _ui->button_open_project_folder->setMinimumHeight(48);
       for (auto* button : {_ui->button_create_new_project,
                            _ui->button_open_existing_project,
@@ -387,12 +397,12 @@ void NoggitProjectSelectionWindow::handleContextMenuProjectListItemDelete(std::s
 {
   QMessageBox prompt;
   prompt.setWindowIcon(QIcon(":/icon"));
-  prompt.setWindowTitle("Delete Project");
+  prompt.setWindowTitle(tr("Delete Project"));
   prompt.setIcon(QMessageBox::Warning);
   prompt.setWindowFlags(Qt::WindowStaysOnTopHint);
   prompt.setText("Deleting a project will remove all saved data. Do you want to continue?");
-  prompt.addButton("Accept", QMessageBox::AcceptRole);
-  prompt.setDefaultButton(prompt.addButton("Cancel", QMessageBox::RejectRole));
+  prompt.addButton(tr("Accept"), QMessageBox::AcceptRole);
+  prompt.setDefaultButton(prompt.addButton(tr("Cancel"), QMessageBox::RejectRole));
   prompt.setWindowFlags(Qt::CustomizeWindowHint | Qt::WindowTitleHint);
 
   prompt.exec();
@@ -419,12 +429,12 @@ void NoggitProjectSelectionWindow::handleContextMenuProjectListItemForget(std::s
 {
   QMessageBox prompt;
   prompt.setWindowIcon(QIcon(":/icon"));
-  prompt.setWindowTitle("Forget Project");
+  prompt.setWindowTitle(tr("Forget Project"));
   prompt.setIcon(QMessageBox::Warning);
   prompt.setWindowFlags(Qt::WindowStaysOnTopHint);
   prompt.setText("Data on the disk will not be removed, this action will only hide the project. Continue?.");
-  prompt.addButton("Accept", QMessageBox::AcceptRole);
-  prompt.setDefaultButton(prompt.addButton("Cancel", QMessageBox::RejectRole));
+  prompt.addButton(tr("Accept"), QMessageBox::AcceptRole);
+  prompt.setDefaultButton(prompt.addButton(tr("Cancel"), QMessageBox::RejectRole));
   prompt.setWindowFlags(Qt::CustomizeWindowHint | Qt::WindowTitleHint);
 
   prompt.exec();
