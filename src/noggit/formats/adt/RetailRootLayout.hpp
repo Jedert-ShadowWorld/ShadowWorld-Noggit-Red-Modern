@@ -47,7 +47,12 @@ namespace Noggit::Formats::ADT
     if(!(read(input,0)&0x10000)) {put(20,offset("MCVT"));put(24,offset("MCNR"));}
     put(44,offset("MCSH"));put(48,size("MCSH")?size("MCSH")+8:0);
     if(size("MCSE")%28) throw std::runtime_error("Invalid Retail sound emitter records");
-    put(88,offset("MCSE"));put(92,size("MCSE")/28);
+    // Some Retail chunks point to an empty MCSE. Retain a valid native
+    // offset, but never copy a stale pointer after subchunks have moved.
+    auto const sounds=parts.find("MCSE");
+    bool const emptyPointer=sounds!=parts.end() && !sounds->second.second
+      && !read(input,92) && read(input,88)==sounds->second.first;
+    put(88,emptyPointer ? sounds->second.first : offset("MCSE"));put(92,size("MCSE")/28);
     put(116,offset("MCCV"));put(120,offset("MCLV"));
     return output;
   }

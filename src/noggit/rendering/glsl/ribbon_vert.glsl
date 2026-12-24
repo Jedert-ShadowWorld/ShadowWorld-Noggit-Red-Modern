@@ -8,8 +8,12 @@ out vec2 f_uv;
 
 uniform mat4 model_view_projection;
 
+#define FX_VERTEX
+#include "fog.glsl"
+
 void main()
 {
+  fx_fog = effectFog(position.xyz);
   f_uv = uv;
   gl_Position = model_view_projection * position;
 }

@@ -68,6 +68,7 @@ struct blp_texture : public AsyncObject
   void upload();
   void uploadToArray(unsigned layer);
   void unload();
+  bool redMaskBC3() const { return _red_mask_bc3; }
   bool is_uploaded() const;;
   GLuint texture_array() const;;
   int array_index() const;;
@@ -88,6 +89,7 @@ struct blp_texture : public AsyncObject
   blp_texture* getHeightMap();;
 private:
   bool _uploaded = false;
+  bool _red_mask_bc3 = false;
 
   int _width;
   int _height;

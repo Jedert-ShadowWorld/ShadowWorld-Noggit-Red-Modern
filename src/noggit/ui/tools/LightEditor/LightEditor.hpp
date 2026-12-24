@@ -170,6 +170,8 @@ namespace Noggit::Ui::Tools
 		void refreshRetailLightingSource();
 		void exportRetailLighting();
 		QComboBox* _retail_source = nullptr;
+		QComboBox* _zoneCondition = nullptr;
+		QLabel* _skyDetails = nullptr;
 		QStackedWidget* _retail_source_pages = nullptr;
 		QLabel* _retail_source_path = nullptr;
 		QLabel* _retail_source_help = nullptr;

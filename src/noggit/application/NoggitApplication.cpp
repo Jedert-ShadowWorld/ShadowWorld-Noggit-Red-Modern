@@ -5,14 +5,13 @@
 #include <noggit/application/Configuration/NoggitApplicationConfigurationReader.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
 #include <opengl/context.hpp>
+#include <opengl/desktop_context.hpp>
 #include <opengl/context.inl>
 #include <noggit/Log.h>
-#include <revision.h>
+#include <noggit/application/BuildVersion.hpp>
 #include <util/exception_to_string.hpp>
 #include <ClientData.hpp>
 
-#include <chrono>
-#include <thread>
 #include <filesystem>
 
 #include <QCoreApplication>
@@ -22,29 +21,6 @@
 #include <QMessageBox>
 #include <QString>
 #include <QSettings>
-#include <QOffscreenSurface>
-#include <QOpenGLContext>
-
-namespace
-{
-  std::atomic_bool success = false;
-  
-  void opengl_context_creation_stuck_failsafe()
-  {
-  	for (int i = 0; i < 50; ++i)
-  	{
-  		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  		if (success.load())
-  		{
-  			return;
-  		}
-  	}
-  
-  	LogError << "OpenGL Context creation failed (timeout), closing..." << std::endl;
-  
-  	std::terminate();
-  }
-}
 
 namespace Noggit::Application
 {
@@ -79,8 +55,8 @@ namespace Noggit::Application
 	  Log << "Start time : " << dateTimeText.toStdString() << std::endl;
 
 	 //Locate application relative path
-	  Log << "Noggit Studio - " << STRPRODUCTVER << std::endl;
-	  Log << "Build Date : " << __DATE__ ", " __TIME__ << std::endl;
+	  Log << "Noggit Studio - " << Noggit::buildVersion() << std::endl;
+	  Log << "Build Date : " << Noggit::buildTimestamp() << std::endl;
 
 	  auto applicationLocation = std::filesystem::path(argv[0]);
 	  Log << "Noggit Application Path: " << applicationLocation << std::endl;
@@ -242,9 +218,6 @@ namespace Noggit::Application
 	  // Initialize OpenGL
 	  QSurfaceFormat format;
 	  
-	  format.setRenderableType(QSurfaceFormat::OpenGL);
-	  format.setVersion(4, 1); // will automatically set to the highest version available
-	  format.setProfile(QSurfaceFormat::CoreProfile);
 	  format.setSwapBehavior(applicationConfiguration.GraphicsConfiguration.SwapChainDepth); // default is TripleBuffer
 	  QSettings app_settings;
 	  bool vsync = app_settings.value("vsync", false).toBool();
@@ -257,63 +230,23 @@ namespace Noggit::Application
 		// Multisample anti-aliasing (MSAA). 0x, 2x, 4x, 8x or 16x. Default is 0, no AA
 	  format.setSamples(doAntiAliasing ? 4 : applicationConfiguration.GraphicsConfiguration.SamplesCount); 
 
-	  // context creation seems to get stuck sometimes, this ensure the app is killed
-	  // otherwise it's wasting cpu resources and is annoying when developping
-	  // auto failsafe = std::async(&opengl_context_creation_stuck_failsafe);
+    bool const legacy = qEnvironmentVariableIntValue("NOGGIT_GL_LEGACY") == 1;
+    auto probe = OpenGL::DesktopContext::create(format, legacy);
+    if (!probe)
+    {
+      LogError << "Cannot initialize desktop OpenGL 4.1 Core or newer." << std::endl;
+      QMessageBox::critical(nullptr, "OpenGL Context Error",
+                            "Noggit requires OpenGL 4.1 Core or newer. Check your graphics driver.");
+      return false;
+    }
 
-	  QSurfaceFormat::setDefaultFormat(format);
-	  QOpenGLContext context;
-		if (!context.create()) [[unlikely]]
-		{
-			LogError << "Failed to create OpenGL 4.1 context." << std::endl;
-
-			QMessageBox msgBox;
-			msgBox.setIcon(QMessageBox::Critical);
-			msgBox.setWindowTitle("OpenGL Context Error");
-			msgBox.setText("Failed to create an OpenGL 4.1 context. Ensure your graphic device and drivers are compatible with OpenGL 4.1"
-											"\nThe application will now close.");
-			msgBox.setStandardButtons(QMessageBox::Ok);
-			msgBox.exec();
-
-			// qFatal("Noggit : Failed to create OpenGL 4.1 context.\n Ensure your graphic device and drivers are compatible with OpenGL 4.1");
-			QCoreApplication::exit(EXIT_FAILURE);
-			return false;
-			// exit(EXIT_FAILURE);
-		}
-
-	  QOffscreenSurface surface;
-	  surface.create();
-
-	  context.makeCurrent(&surface);
-
-	  success = true;
-
-	  OpenGL::context::scoped_setter const _(::gl, &context);
-
-	  GLint majVers = 0, minVers = 0;
-	  glGetIntegerv(GL_MAJOR_VERSION, &majVers);
-	  glGetIntegerv(GL_MINOR_VERSION, &minVers);
-
-	  if (majVers != 4)
-	  {
-		  LogError << "Default GL major version is not 4" << std::endl;
-	  }
-	  else if (minVers < 1) // noggit required 4.1
-	  {
-		  LogError << "Default GL minor version is less than 1" << std::endl;
-	  }
-		auto profile = format.profile();
-
-	  LogDebug << "GL: Version: " << gl.getString(GL_VERSION) << std::endl;
-	  LogDebug << "GL: Vendor: " << gl.getString(GL_VENDOR) << std::endl;
-	  LogDebug << "GL: Renderer: " << gl.getString(GL_RENDERER) << std::endl;
-
-	  if (profile != QSurfaceFormat::OpenGLContextProfile::CoreProfile) // allow compatibility profile ?
-	  {
-		  LogError << "OpenGL version profile is not valid. Profile id : " << profile << std::endl;
-		  throw std::runtime_error(
-			  "OpenGL version profile is not valid.");
-	  }
+    QSurfaceFormat::setDefaultFormat(probe->requested);
+    OpenGL::context::scoped_setter const _(::gl, &probe->context);
+    LogDebug << "GL: Requested 4." << probe->requested.minorVersion() << " Core"
+             << (legacy ? " (forced)" : probe->requested.minorVersion() == 1 ? " (fallback)" : "") << std::endl;
+    LogDebug << "GL: Version: " << gl.getString(GL_VERSION) << std::endl;
+    LogDebug << "GL: Vendor: " << gl.getString(GL_VENDOR) << std::endl;
+    LogDebug << "GL: Renderer: " << gl.getString(GL_RENDERER) << std::endl;
 
     _application_configuration = std::make_shared<Noggit::Application::NoggitApplicationConfiguration>(applicationConfiguration);
 	  //All of the below should be Project Initalisation

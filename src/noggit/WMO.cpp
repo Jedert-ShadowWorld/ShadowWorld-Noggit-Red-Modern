@@ -1,6 +1,8 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include <ClientFile.hpp>
+#include <noggit/AsyncLoader.h>
+#include <noggit/rendering/WmoLodFrame.hpp>
 #include <noggit/formats/WmoPlaneGroup.hpp>
 #include <noggit/formats/WmoGroupIds.hpp>
 #include <math/frustum.hpp>
@@ -21,10 +23,29 @@
 #include <iomanip>
 #include <map>
 #include <sstream>
-#include <set>
 #include <string>
 #include <vector>
 
+
+// The root owns each optional mesh until its worker is detached. Workers only
+// decode CPU geometry. Upload and selection run in the current render context.
+class WMO::LodTask final : public AsyncObject
+{
+public:
+  LodTask(WMO* owner, int index, std::uint32_t id)
+    : AsyncObject(BlizzardArchive::Listfile::FileKey(id)), mesh(owner, index, id) {}
+
+  async_priority loading_priority() const override { return async_priority::low; }
+  void waitForChildrenLoaded() override {}
+  void finishLoading() override
+  {
+    mesh.load();
+    if (!mesh.drawTriangles()) throw std::runtime_error("Empty optional WMO LOD.");
+    complete_loading();
+  }
+
+  WMOGroup mesh;
+};
 
 WMO::WMO(BlizzardArchive::Listfile::FileKey const& file_key, Noggit::NoggitRenderContext context)
   : AsyncObject(file_key)
@@ -35,6 +56,58 @@ WMO::WMO(BlizzardArchive::Listfile::FileKey const& file_key, Noggit::NoggitRende
 
 WMO::~WMO()
 {
+  releaseLods(false);
+}
+
+void WMO::releaseLods(bool unload)
+{
+  for (auto& task : _lodTasks)
+  {
+    if (!task) continue;
+    if (AsyncLoader::instance) AsyncLoader::instance->ensure_deletable(task.get());
+    if (unload) task->mesh.renderer()->unload();
+  }
+  _lodTasks.clear();
+}
+
+WMOGroup& WMO::renderGroup(std::size_t index, unsigned& level, Noggit::Rendering::WmoLodStats& stats)
+{
+  auto const& ids = _groupIds[index];
+  auto const target = ids.level(level);
+  level = target;
+  if (!level) return groups[index];
+  if (_lodTasks.empty()) _lodTasks.resize(_groupIds.size() * 3);
+
+  // Only request the best matching file. While pending, reuse a resident
+  // finer mesh or LOD0. A broken optional file may try the next finer one.
+  bool pending = false;
+  for (; level; --level)
+  {
+    auto const file = ids.files[level];
+    if (!file) continue;
+    auto& task = _lodTasks[index * 3 + level - 1];
+    if (!task)
+    {
+      if (pending) continue;
+      if (AsyncLoader::instance && stats.queued < 32)
+      {
+        task = std::make_unique<LodTask>(this, static_cast<int>(index), file);
+        AsyncLoader::instance->queue_for_load(task.get());
+        ++stats.queued;
+      }
+    }
+    else if (task->finishedLoading())
+    {
+      auto* renderer = task->mesh.renderer();
+      if (task->loading_failed()) { ++stats.failed; continue; }
+      if (renderer->prepare()) break;
+      if (renderer->uploadFailed()) { ++stats.failed; continue; }
+    }
+    pending = true;
+  }
+  if (pending) ++stats.pending;
+  if (level != target) ++stats.fallback;
+  return level ? _lodTasks[index * 3 + level - 1]->mesh : groups[index];
 }
 
 void WMO::finishLoading ()
@@ -50,7 +123,7 @@ void WMO::finishLoading ()
   }
 
   if (retail)
-    _primary_group_ids = Noggit::Format::primaryWmoGroupIds({f.getBuffer(), f.getSize()});
+    _groupIds = Noggit::Format::readWmoGroupIds({f.getBuffer(), f.getSize()});
 
   struct RootChunk
   {
@@ -140,8 +213,32 @@ void WMO::finishLoading ()
   ambient_light_color.z = static_cast<float>(ambient_color.b) / 255.f;
   ambient_light_color.w = static_cast<float>(ambient_color.a) / 255.f;
   ambient_volumes.clear();
+  retail_lights.clear();
   if (retail)
   {
+    if (auto const* chunk = find_root_chunk('MNLD'))
+      retail_lights = Noggit::Format::readWmoLights(
+          {reinterpret_cast<char const*>(f.getBuffer() + chunk->payload_offset), chunk->size});
+    std::map<std::uint32_t, glm::vec3> cookies;
+    for (auto& light : retail_lights)
+    {
+      if (!light.cookieId) continue;
+      auto [it, first] = cookies.try_emplace(light.cookieId, 1.f);
+      if (first)
+      {
+        try
+        {
+          BlizzardArchive::ClientFile mask(BlizzardArchive::Listfile::FileKey(light.cookieId), source);
+          if (!mask.isEof())
+            it->second = Noggit::Format::wmoCookieProfile({mask.getBuffer(), mask.getSize()});
+        }
+        catch (std::exception const& error)
+        {
+          LogDebug << "WMO light cookie " << light.cookieId << ": " << error.what() << std::endl;
+        }
+      }
+      light.cookie = it->second;
+    }
     if (auto const* chunk = find_root_chunk('MAVG'))
       ambient_volumes = Noggit::Format::read_wmo_ambient_volumes(
           {reinterpret_cast<std::uint8_t const*>(f.getBuffer() + chunk->payload_offset), chunk->size});
@@ -313,26 +410,19 @@ void WMO::finishLoading ()
     modelis.reserve(modd.size / 0x28);
     for (size_t i = 0; i < modd.size / 0x28; ++i)
     {
-      struct
-      {
-        uint32_t name_offset : 24;
-        uint32_t flag_AcceptProjTex : 1;
-        uint32_t flag_0x2 : 1;
-        uint32_t flag_0x4 : 1;
-        uint32_t flag_0x8 : 1;
-        uint32_t flags_unused : 4;
-      } entry_header;
-
       auto const after_entry = f.getPos() + 0x28;
-      f.read(&entry_header, sizeof(entry_header));
-      auto const file_data_id = entry_header.name_offset < modern_doodad_file_ids.size()
-        ? modern_doodad_file_ids[entry_header.name_offset]
+      std::uint32_t header;
+      f.read(&header, sizeof(header));
+      auto const name_offset = header & 0x00ffffffu;
+      auto const file_data_id = name_offset < modern_doodad_file_ids.size()
+        ? modern_doodad_file_ids[name_offset]
         : 0;
       auto const path = client_data->listfile()->getPath(file_data_id);
       BlizzardArchive::Listfile::FileKey doodad_key(
         path.empty() ? "unknown/" + std::to_string(file_data_id) + ".m2" : path,
         file_data_id);
-      modelis.emplace_back(doodad_key, &f, _context);
+      modelis.emplace_back(doodad_key, &f, _context,
+          Noggit::Format::usesWmoDoodadLight(static_cast<std::uint8_t>(header >> 24)));
       model_nearest_light_vector.emplace_back();
       f.seek(after_entry);
     }
@@ -643,68 +733,6 @@ std::vector<float> WMO::intersect (math::ray const& ray, bool do_exterior, bool 
   return results;
 }
 
-std::map<uint32_t, std::vector<wmo_doodad_instance>> WMO::doodads_per_group(uint16_t doodadset) const
-{
-  std::map<uint32_t, std::vector<wmo_doodad_instance>> doodads;
-
-  if (doodadset >= doodadsets.size())
-  {
-    LogError << "Invalid doodadset for instance of wmo " << _file_key.stringRepr() << std::endl;
-    return doodads;
-  }
-
-  auto const& dset = doodadsets[doodadset];
-  uint32_t start = dset.start, end = start + dset.size;
-
-  // the client always instantiates set 0 (Set_$DefaultGlobal) in addition to
-  // the placement's selected set (CMap::CreateMapObjDefGroupDoodads)
-  uint32_t start0 = 0, end0 = 0;
-  if (doodadset != 0)
-  {
-    auto const& dset0 = doodadsets[0];
-    start0 = dset0.start;
-    end0 = start0 + dset0.size;
-  }
-
-  for (int i = 0; i < groups.size(); ++i)
-  {
-    for (uint16_t ref : groups[i].doodad_ref())
-    {
-      if ((ref >= start && ref < end) || (ref >= start0 && ref < end0))
-      {
-        doodads[i].push_back(modelis[ref]);
-      }
-    }
-  }
-
-  return doodads;
-}
-
-std::map<uint32_t, std::vector<wmo_doodad_instance>> WMO::doodads_per_group(std::vector<uint16_t> const& selected_sets) const
-{
-  std::map<uint32_t, std::vector<wmo_doodad_instance>> doodads;
-  if (doodadsets.empty()) return doodads;
-  auto selected = [&](std::uint32_t ref)
-  {
-    auto contains = [&](std::uint16_t set)
-    {
-      if (set >= doodadsets.size()) return false;
-      auto const& range = doodadsets[set];
-      return ref >= range.start && ref - range.start < range.size;
-    };
-    if (contains(0)) return true;
-    return std::any_of(selected_sets.begin(), selected_sets.end(), contains);
-  };
-  for (std::size_t i = 0; i < groups.size(); ++i)
-  {
-    std::set<std::uint16_t> emitted;
-    for (auto ref : groups[i].doodad_ref())
-      if (ref < modelis.size() && selected(ref) && emitted.insert(ref).second)
-        doodads[static_cast<uint32_t>(i)].push_back(modelis[ref]);
-  }
-  return doodads;
-}
-
 [[nodiscard]]
 bool WMO::is_hidden() const
 {
@@ -811,6 +839,11 @@ WMOGroup::WMOGroup(WMO *_wmo, BlizzardArchive::ClientFile* f, int _num, char con
   else name = "(no name)";
 }
 
+WMOGroup::WMOGroup(WMO* owner, int index, std::uint32_t lodFile)
+  : wmo(owner), num(index), _lodFile(lodFile), _renderer(this)
+{
+}
+
 WMOGroup::WMOGroup(WMOGroup const& other)
   : BoundingBoxMin(other.BoundingBoxMin)
   , BoundingBoxMax(other.BoundingBoxMax)
@@ -823,6 +856,8 @@ WMOGroup::WMOGroup(WMOGroup const& other)
   , center(other.center)
   , rad(other.rad)
   , num(other.num)
+  , _lodFile(other._lodFile)
+  , _drawTriangles(other._drawTriangles)
   , fog(other.fog)
   , _doodad_ref(other._doodad_ref)
   , _batches(other._batches)
@@ -840,7 +875,7 @@ WMOGroup::WMOGroup(WMOGroup const& other)
 {
   if (other.lq)
   {
-    lq = std::make_unique<wmo_liquid>(*other.lq.get());
+    lq = std::make_shared<wmo_liquid>(*other.lq);
   }
 }
 
@@ -876,7 +911,7 @@ void WMOGroup::load()
   }
   else
   {
-    auto const group_id = wmo->primary_group_file_id(num);
+    auto const group_id = _lodFile ? _lodFile : wmo->primary_group_file_id(num);
     group_key = [&]() -> BlizzardArchive::Listfile::FileKey {
       if (group_id)
         return BlizzardArchive::Listfile::FileKey(group_id);
@@ -907,6 +942,7 @@ void WMOGroup::load()
   // load() also runs again for a cached group after its GPU resources were freed;
   // optional chunks must not keep streams from the previous load.
   _vertices.clear();
+  _drawTriangles = 0;
   _normals.clear();
   _texcoords.clear();
   _indices.clear();
@@ -953,10 +989,7 @@ void WMOGroup::load()
   {
       fog_index = 0;
   }
-  WMOFog &wf = wmo->fogs[fog_index];
-
-  if (wf.r2 <= 0) fog = -1; // default outdoor fog..?
-  else fog = header.fogs[0];
+  fog = wmo->fogs.empty() || wmo->fogs[fog_index].r2 <= 0 ? -1 : static_cast<int>(fog_index);
 
   BoundingBoxMin = ::glm::vec3 (header.box1[0], header.box1[2], -header.box1[1]);
   BoundingBoxMax = ::glm::vec3 (header.box2[0], header.box2[2], -header.box2[1]);
@@ -1109,6 +1142,9 @@ void WMOGroup::load()
       f.read(_batches.data(), moba.size);
     }
 
+    if (_lodFile && (_vertices.empty() || _normals.size() != _vertices.size()
+        || motv_chunks.empty() || _texcoords.size() != _vertices.size()))
+      throw std::runtime_error("Incomplete optional WMO LOD vertex streams.");
     if (_normals.size() != _vertices.size())
     {
       LogError << "[ModernWMOGroup] MONR vertex count mismatch in \"" << fname
@@ -1162,14 +1198,23 @@ void WMOGroup::load()
         || batch.vertex_end >= _vertices.size()
         || batch.vertex_end < batch.vertex_start;
     }), _batches.end());
+    if (_lodFile)
+    {
+      if (_batches.size() != old_batch_count || _batches.empty())
+        throw std::runtime_error("Invalid optional WMO LOD batches.");
+      for (auto const& batch : _batches)
+      {
+        std::uint16_t const material = (batch.flags & 2) ? batch.unused[5] : batch.texture;
+        if (batch.index_count % 3 || material >= wmo->materials.size())
+          throw std::runtime_error("Invalid optional WMO LOD material or indices.");
+      }
+    }
     if (_batches.size() != old_batch_count)
       LogError << "[ModernWMOGroup] Dropped " << (old_batch_count - _batches.size())
                << " invalid render batches from \"" << fname << "\"." << std::endl;
 
-    _renderer.initRenderBatches();
-
     auto const modr_chunks = find_group_chunks('MODR');
-    if (!modr_chunks.empty())
+    if (!_lodFile && !modr_chunks.empty())
     {
       auto const& modr = *modr_chunks.front();
       if (modr.size % sizeof(std::int16_t) != 0)
@@ -1182,7 +1227,8 @@ void WMOGroup::load()
     auto const mocv_chunks = find_group_chunks('MOCV');
     if (retail) _material_blend_alpha.assign(_vertices.size(), 1.f);
     if (retail && header.flags.has_vertex_color)
-      _vertex_colors.assign(_vertices.size(), glm::vec4(0.f, 0.f, 0.f, 1.f));
+      // No lighting stream means no baked light and no outdoor visibility.
+      _vertex_colors.assign(_vertices.size(), glm::vec4(0.f));
     if (retail)
       for (auto const* chunk : mocv_chunks)
         if (chunk->size < _vertices.size() * sizeof(CImVector))
@@ -1227,15 +1273,19 @@ void WMOGroup::load()
         _material_weights[i] = glm::vec4(colors[i].r, colors[i].g, colors[i].b, colors[i].a) / 255.f;
     }
 
+    // Transition batches inspect the decoded primary MOCV alpha. Building
+    // them before loading MOCV silently disabled all indoor/outdoor blends.
+    _renderer.initRenderBatches();
+
     auto const mliq_chunks = find_group_chunks('MLIQ');
-    if (!mliq_chunks.empty() && mliq_chunks.front()->size >= 0x1E)
+    if (!_lodFile && !mliq_chunks.empty() && mliq_chunks.front()->size >= 0x1E)
     {
       auto const& mliq = *mliq_chunks.front();
       f.seek(mliq.payload_offset);
       WMOLiquidHeader liquid_header{};
       f.read(&liquid_header, 0x1E);
 
-      bool valid_liquid = liquid_header.A > 0 && liquid_header.B > 0;
+      bool valid_liquid = mliq_chunks.size() == 1 && liquid_header.A > 0 && liquid_header.B > 0;
       std::size_t vertex_count = 0;
       std::size_t tile_count = 0;
       if (valid_liquid)
@@ -1243,6 +1293,7 @@ void WMOGroup::load()
         auto const width = static_cast<std::size_t>(liquid_header.A);
         auto const height = static_cast<std::size_t>(liquid_header.B);
         valid_liquid = width <= 512 && height <= 512
+          && liquid_header.X == liquid_header.A + 1 && liquid_header.Y == liquid_header.B + 1
           && width <= (std::numeric_limits<std::size_t>::max() / height);
         if (valid_liquid)
         {
@@ -1259,7 +1310,7 @@ void WMOGroup::load()
 
       if (valid_liquid)
       {
-        lq = std::make_unique<wmo_liquid>(&f, liquid_header, header.group_liquid,
+        lq = std::make_shared<wmo_liquid>(&f, liquid_header, header.group_liquid,
           static_cast<bool>(wmo->flags.use_liquid_type_dbc_id),
           static_cast<bool>(header.flags.ocean));
       }
@@ -1538,7 +1589,7 @@ void WMOGroup::load()
       WMOLiquidHeader hlq;
       f.read(&hlq, 0x1E);
 
-      lq = std::make_unique<wmo_liquid> ( &f
+      lq = std::make_shared<wmo_liquid> ( &f
           , hlq
           // , wmo->materials[hlq.material_id] // some models have mat_id = -1, eg "world/wmo/dungeon/md_fishinghole/md_fishingholeice_001.wmo"
           , header.group_liquid
@@ -1635,6 +1686,8 @@ void WMOGroup::load()
 
   }
   }
+
+  for (auto const& batch : _batches) _drawTriangles += batch.index_count / 3;
 
   //dl_light = 0;
   // "real" lighting?
@@ -1826,7 +1879,7 @@ bool WMOGroup::is_visible( glm::mat4x4 const& transform
 }
 
 [[nodiscard]]
-std::vector<uint16_t> WMOGroup::doodad_ref() const
+std::vector<uint16_t> const& WMOGroup::doodad_ref() const
 {
   return _doodad_ref;
 }
@@ -1877,27 +1930,6 @@ void WMOGroup::intersect (math::ray const& ray, std::vector<float>* results, boo
     }
   }
 }
-
-/*
-void WMOGroup::drawLiquid ( glm::mat4x4 const& transform
-                          , liquid_render& render
-                          , bool // draw_fog
-                          , int animtime
-                          )
-{
-  // draw liquid
-  //! \todo  culling for liquid boundingbox or something
-  if (lq) 
-  { 
-    gl.enable(GL_BLEND);
-    gl.depthMask(GL_TRUE);
-
-    lq->draw ( transform, render, animtime);
-
-    gl.disable(GL_BLEND);
-  }
-}
-*/
 
 void WMOGroup::setupFog (bool draw_fog, std::function<void (bool)> setup_fog)
 {

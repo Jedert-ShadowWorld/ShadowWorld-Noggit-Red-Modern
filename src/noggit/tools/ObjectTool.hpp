@@ -6,6 +6,9 @@
 #include <noggit/object_paste_params.hpp>
 #include <noggit/BoolToggleProperty.hpp>
 
+class QWidget;
+class QTabBar;
+class QComboBox;
 class QRubberBand;
 class QDockWidget;
 
@@ -15,7 +18,13 @@ namespace Noggit
     {
         class object_editor;
         class ObjectPalette;
+        class ObjectHints;
+        class ModuleSnap;
+        class VolumeSelect;
     }
+
+    class ScatterBrush;
+    class ObjectPath;
 
     class ObjectTool final : public Tool
     {
@@ -68,8 +77,23 @@ namespace Noggit
         void hidePopups() override;
 
         void onFocusLost() override;
+        void postRender() override;
+        void unload() override;
+        bool draftKey(int key, Qt::KeyboardModifiers mods);
+        [[nodiscard]] bool placementActive() const;
+        [[nodiscard]] bool scatterActive() const;
+        [[nodiscard]] bool pathActive() const;
 
     private:
+        QWidget* _panel = nullptr;
+        QTabBar* _pages = nullptr;
+        ScatterBrush* _scatter = nullptr;
+        ObjectPath* _path = nullptr;
+        QComboBox* _operation = nullptr;
+        QWidget* _arrange = nullptr;
+        Ui::VolumeSelect* _volume = nullptr;
+        Ui::ModuleSnap* _snap = nullptr;
+        Ui::ObjectHints* _hints = nullptr;
         Ui::object_editor* _objectEditor = nullptr;
         QRubberBand* _area_selection = nullptr;
         Ui::ObjectPalette* _object_palette = nullptr;

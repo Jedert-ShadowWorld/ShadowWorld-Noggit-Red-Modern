@@ -2,12 +2,13 @@
 
 #include "GetChunksInRange.hpp"
 
+#include <noggit/MapTile.h>
 #include <noggit/ui/tools/NodeEditor/Nodes/BaseNode.inl>
 #include <noggit/ui/tools/NodeEditor/Nodes/DataTypes/GenericData.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/Scene/NodesContext.hpp>
 #include <noggit/ActionManager.hpp>
 #include <noggit/Action.hpp>
-#include <noggit/World.h>
+#include <noggit/map_index.hpp>
 
 #include <external/NodeEditor/include/nodes/Node>
 
@@ -35,7 +36,7 @@ GetChunksInRangeNode::GetChunksInRangeNode()
 
 void GetChunksInRangeNode::compute()
 {
-  World* world = gCurrentContext->getWorld();
+  auto& mapIndex = gCurrentContext->getMapIndex();
   gCurrentContext->getViewport()->makeCurrent();
   OpenGL::context::scoped_setter const _ (::gl, gCurrentContext->getViewport()->context());
 
@@ -44,7 +45,7 @@ void GetChunksInRangeNode::compute()
   double radius = std::max(0.0, defaultPortData<DecimalData>(PortType::In, 2)->value());
 
 
-  for (MapTile* tile : world->mapIndex.tiles_in_range({pos.x, pos.y, pos.z}, radius))
+  for (MapTile* tile : mapIndex.tiles_in_range({pos.x, pos.y, pos.z}, radius))
   {
     if (!tile->finishedLoading())
     {

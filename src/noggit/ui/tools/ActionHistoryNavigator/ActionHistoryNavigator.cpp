@@ -3,13 +3,10 @@
 #include "ActionHistoryNavigator.hpp"
 #include <noggit/ActionManager.hpp>
 #include <noggit/Action.hpp>
-#include <noggit/ui/FontAwesome.hpp>
 
 #include <QLabel>
 #include <QListWidget>
-#include <QButtonGroup>
 #include <QVBoxLayout>
-#include <QRadioButton>
 #include <QDateTime>
 
 using namespace Noggit::Ui::Tools;
@@ -20,11 +17,8 @@ ActionHistoryNavigator::ActionHistoryNavigator(QWidget* parent)
 {
   auto action_mgr = NOGGIT_ACTION_MGR;
 
-  _active_action_button_group = new QButtonGroup(this);
-
   auto layout = new QVBoxLayout(this);
 
-  unsigned int limit = action_mgr->limit();
   _stack_size_label = new QLabel(this);
 
   layout->addWidget(_stack_size_label);
@@ -44,172 +38,134 @@ ActionHistoryNavigator::ActionHistoryNavigator(QWidget* parent)
   connect(action_mgr, &Noggit::ActionManager::purged, this, &ActionHistoryNavigator::purge);
   connect(action_mgr, &Noggit::ActionManager::currentActionChanged, this, &ActionHistoryNavigator::changeCurrentAction);
 
-  connect(_active_action_button_group, &QButtonGroup::idClicked
-          , [=](int index)
-          {
-            QSignalBlocker const blocker(action_mgr);
-            emit currentActionChanged((_action_stack->count() - (_action_stack->count() - index)) - 1);
-            action_mgr->setCurrentAction((_action_stack->count() - index) - 1);
-          });
+  // The manager outlives the toolbar. A newly created navigator may already
+  // have undo and redo entries, even if its popup has never been displayed.
+  connect(_action_stack, &QListWidget::itemClicked, this, [this, action_mgr](QListWidgetItem* item) {
+    int const row = _action_stack->row(item);
+    if (row < 0 || action_mgr->getCurrentAction()) return;
+    if (std::size_t(_action_stack->count()) != action_mgr->getActionStack()->size())
+    {
+      rebuild();
+      return;
+    }
+    unsigned const index = unsigned(_action_stack->count() - 1 - row);
+    action_mgr->setCurrentAction(index);
+    emit currentActionChanged(index);
+  });
+  rebuild();
+}
 
-  updateStackSizeLabel();
+void ActionHistoryNavigator::rebuild()
+{
+  _action_stack->clear();
+  auto* mgr = NOGGIT_ACTION_MGR;
+  for (auto* action : *mgr->getActionStack())
+    if (action != mgr->getCurrentAction()) pushAction(action);
+  changeCurrentAction(unsigned(mgr->redoDepth()));
 }
 
 void ActionHistoryNavigator::pushAction(Noggit::Action* action)
 {
-  auto item = new QListWidgetItem();
-  _action_stack->insertItem(_action_stack->count(), item);
-
-  auto widget = new QWidget();
-  widget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-  widget->setMinimumWidth(150);
-  widget->setMinimumHeight(17);
-  auto layout = new QHBoxLayout(widget);
-  layout->setContentsMargins(1, 1, 1, 1);
-  layout->setAlignment(Qt::AlignLeft);
-
-  auto radio = new QRadioButton(widget);
-  _active_action_button_group->addButton(radio);
-  _active_action_button_group->setId(radio, _action_stack->count() - 1);
-  layout->addWidget(radio);
-
-  QDateTime date = QDateTime::currentDateTime();
-  layout->addWidget(new QLabel(date.toString("hh:mm:ss ap"), widget));
-
+  QString label = QDateTime::currentDateTime().toString("hh:mm:ss ap");
   if (action->getFlags() & ActionFlags::eCHUNKS_TERRAIN)
   {
-    layout->addWidget(new QLabel(" | Terrain", widget));
+    label += tr(" | Terrain");
   }
   if (action->getFlags() & ActionFlags::eCHUNKS_AREAID)
   {
-      layout->addWidget(new QLabel(" | Area ID", widget));
+      label += tr(" | Area ID");
   }
   if (action->getFlags() & ActionFlags::eCHUNKS_HOLES)
   {
-      layout->addWidget(new QLabel(" | Holes", widget));
+      label += tr(" | Holes");
   }
   if (action->getFlags() & ActionFlags::eCHUNKS_VERTEX_COLOR)
   {
-      layout->addWidget(new QLabel(" | Vertex Color", widget));
+      label += tr(" | Vertex Color");
   }
   if (action->getFlags() & ActionFlags::eCHUNKS_WATER)
   {
-      layout->addWidget(new QLabel(" | Liquid", widget));
+      label += tr(" | Liquid");
   }
   if (action->getFlags() & ActionFlags::eCHUNKS_TEXTURE)
   {
-      layout->addWidget(new QLabel(" | Textures", widget));
+      label += tr(" | Textures");
   }
   if (action->getFlags() & ActionFlags::eOBJECTS_REMOVED)
   {
-      layout->addWidget(new QLabel(" | Objects Removed", widget));
+      label += tr(" | Objects Removed");
   }
   if (action->getFlags() & ActionFlags::eOBJECTS_ADDED)
   {
-      layout->addWidget(new QLabel(" | Objects Added", widget));
+      label += tr(" | Objects Added");
   }
   if (action->getFlags() & ActionFlags::eOBJECTS_TRANSFORMED)
   {
-      layout->addWidget(new QLabel(" | Objects Transformed", widget));
+      label += tr(" | Objects Transformed");
   }
   if (action->getFlags() & ActionFlags::eCHUNKS_FLAGS)
   {
-      layout->addWidget(new QLabel(" | Chunk Flags", widget));
+      label += tr(" | Chunk Flags");
   }
   if (action->getFlags() & ActionFlags::eVERTEX_SELECTION)
   {
-      layout->addWidget(new QLabel(" | Vertex Selection", widget));
+      label += tr(" | Vertex Selection");
   }
   if (action->getFlags() & ActionFlags::eCHUNK_SHADOWS)
   {
-      layout->addWidget(new QLabel(" | Shadows", widget));
+      label += tr(" | Shadows");
   }
   if (action->getFlags() & ActionFlags::eCHUNK_DOODADS_EXCLUSION)
   {
-      layout->addWidget(new QLabel(" | Ground Effects Exclusion", widget));
+      label += tr(" | Ground Effects Exclusion");
+  }
+  if (action->getFlags() & ActionFlags::eCHUNK_GROUND_EFFECT)
+  {
+      label += tr(" | Grass brush");
   }
   if (action->getFlags() & ActionFlags::eCHUNKS_LAYERINFO)
   {
-      layout->addWidget(new QLabel(" | Texture Layer Info", widget)); // todo : separate anim & ground effect?
+      label += tr(" | Texture Layer Info"); // todo : separate anim & ground effect?
   }
 
-  layout->addStretch();
-  _action_stack->setItemWidget(item, widget);
-
+  _action_stack->addItem(label);
   updateStackSizeLabel();
 }
 
 void ActionHistoryNavigator::popFront()
 {
-
-  auto radio = static_cast<QRadioButton*>(static_cast<QHBoxLayout*>(_action_stack->itemWidget(
-    _action_stack->item(0))->layout())->itemAt(0)->widget());
-  _active_action_button_group->removeButton(radio);
-  delete radio;
-
-  _action_stack->removeItemWidget(_action_stack->item(0));
-  auto item = _action_stack->takeItem(0);
-  delete item;
-
+  delete _action_stack->takeItem(0);
   updateStackSizeLabel();
 }
 
 void ActionHistoryNavigator::popBack()
 {
-  auto radio = static_cast<QRadioButton*>(static_cast<QHBoxLayout*>(_action_stack->itemWidget(
-    _action_stack->item(_action_stack->count() - 1))->layout())->itemAt(0)->widget());
-  _active_action_button_group->removeButton(radio);
-  delete radio;
-
-  _action_stack->removeItemWidget(_action_stack->item(_action_stack->count() - 1));
-  auto item = _action_stack->takeItem(_action_stack->count() - 1);
-  delete item;
-
+  // takeItem returns nullptr for a missing row. Never dereference a removed
+  // row's widget when branching history after Undo.
+  delete _action_stack->takeItem(_action_stack->count() - 1);
   updateStackSizeLabel();
 }
 
 void ActionHistoryNavigator::purge()
 {
-  for (int i = 0; i < _action_stack->count(); ++i)
-  {
-    auto radio = static_cast<QRadioButton*>(static_cast<QHBoxLayout*>(_action_stack->itemWidget(
-      _action_stack->item(i))->layout())->itemAt(0)->widget());
-    _active_action_button_group->removeButton(radio);
-    delete radio;
-  }
   _action_stack->clear();
-
   updateStackSizeLabel();
 }
 
 void ActionHistoryNavigator::changeCurrentAction(unsigned index)
 {
-  QSignalBlocker const _(_action_stack);
-
-  int idx = _action_stack->count() - 1 - index;
-  if (idx >= 0)
+  auto* mgr = NOGGIT_ACTION_MGR;
+  if (!mgr->getCurrentAction() && std::size_t(_action_stack->count()) != mgr->getActionStack()->size())
   {
-    static_cast<QRadioButton*>(static_cast<QHBoxLayout*>(_action_stack->itemWidget(
-      _action_stack->item(idx))->layout())->itemAt(0)->widget())->setChecked(true);
+    rebuild();
+    return;
   }
-  else if (_action_stack->count())
-  {
-    _active_action_button_group->setExclusive(false);
-    static_cast<QRadioButton*>(static_cast<QHBoxLayout*>(_action_stack->itemWidget(
-      _action_stack->item(0))->layout())->itemAt(0)->widget())->setChecked(false);
-    _active_action_button_group->setExclusive(true);
-  }
-
-  //_action_stack->setCurrentItem(_action_stack->item(_action_stack->count() - 1 - index));
+  int count = _action_stack->count();
+  _action_stack->setCurrentRow(index < unsigned(count) ? count - 1 - int(index) : -1);
   updateStackSizeLabel();
 }
 
-void Noggit::Ui::Tools::ActionHistoryNavigator::updateStackSizeLabel()
+void ActionHistoryNavigator::updateStackSizeLabel()
 {
-    auto action_mgr = NOGGIT_ACTION_MGR;
-    unsigned int limit = action_mgr->limit();
-    auto stack_size = _action_stack->count(); // action_mgr->_action_stack.size()
-
-    QString labelText = QString("Action stack size : %1/%2").arg(stack_size).arg(limit);
-    _stack_size_label->setText(labelText);
+  _stack_size_label->setText(tr("Actions %1 / %2").arg(_action_stack->count()).arg(NOGGIT_ACTION_MGR->limit()));
 }

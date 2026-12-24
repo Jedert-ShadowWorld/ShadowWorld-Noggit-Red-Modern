@@ -2,6 +2,7 @@
 
 #include "ChunkFindTextureNode.hpp"
 
+#include <noggit/MapChunk.h>
 #include <noggit/texture_set.hpp>
 #include <noggit/tool_enums.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/BaseNode.inl>

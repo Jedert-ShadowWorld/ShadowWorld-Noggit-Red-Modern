@@ -9,7 +9,9 @@
 #include <noggit/world_tile_update_queue.hpp>
 #include <noggit/world_model_instances_storage.hpp>
 #include <noggit/ContextObject.hpp>
+#include <noggit/GroundEffectBrush.hpp>
 #include <noggit/TextureManager.h>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -117,8 +119,19 @@ public:
 
   Noggit::Rendering::WorldRender* renderer();
 
+  enum class PivotMode { Center, First, Last };
+  void setPivotMode(PivotMode mode)
+  {
+    _pivotMode = mode;
+    update_selection_pivot();
+  }
+
   void update_selection_pivot();
   std::optional<glm::vec3> const& multi_select_pivot() const;
+
+private:
+  PivotMode _pivotMode = PivotMode::Center;
+public:
 
   // Selection related methods.
   bool is_selected(selection_type selection);
@@ -235,7 +248,11 @@ public:
 
   void eraseTextures(glm::vec3 const& pos);
   void overwriteTextureAtCurrentChunk(glm::vec3 const& pos, scoped_blp_texture_reference const& oldTexture, scoped_blp_texture_reference newTexture);
-  void paintGroundEffectExclusion(glm::vec3 const& pos, float radius, bool exclusion);
+  std::optional<Noggit::GroundEffectBrush::Cell> groundEffectCellAt(glm::vec3 const& pos);
+  Noggit::GroundEffectBrush::Result paintGroundEffectCells(glm::vec3 const& pos, float radius,
+      Noggit::GroundEffectBrush::Mode mode, Noggit::GroundEffectBrush::Source const& source = {},
+      bool preview = false, std::function<void()> const& beginAction = {},
+      std::function<void(MapChunk*, std::uint64_t)> const& showSkipped = {});
   void paintGroundEffect(glm::vec3 const& pos, float radius, std::string const& texture, unsigned int effect_id);
   void applyGroundEffectToTileAt(glm::vec3 const& pos, std::string const& texture, unsigned int effect_id, bool override_existing);
   // area_id is an exact area match, or a zone id matched against each chunk's parent zone

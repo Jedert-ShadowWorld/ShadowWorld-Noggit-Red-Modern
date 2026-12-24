@@ -2,6 +2,7 @@
 
 #include "ChunkGetHeightmap.hpp"
 
+#include <noggit/MapChunk.h>
 #include <noggit/ui/tools/NodeEditor/Nodes/BaseNode.inl>
 #include <noggit/ui/tools/NodeEditor/Nodes/DataTypes/GenericData.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/Scene/NodesContext.hpp>

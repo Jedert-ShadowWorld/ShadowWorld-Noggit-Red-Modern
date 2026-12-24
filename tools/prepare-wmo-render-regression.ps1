@@ -50,6 +50,11 @@ $lookupEnd = $sets.IndexOf('void TextureSet::setHeightMappingData(', $lookupStar
 if ($lookupStart -lt 0 -or $lookupEnd -lt 0) { throw 'Height texture lookup extraction markers missing' }
 $lookup = $sets.Substring($lookupStart, $lookupEnd-$lookupStart).Replace('blp_texture* TextureSet::heightTexture', 'Texture* TileTextureSet::heightTexture')
 $fixture = $fixture.Replace('// ACTUAL_HEIGHT_TEXTURE_LOOKUP', $lookup)
+$mapTile = [IO.File]::ReadAllText((Join-Path $root 'src\noggit\MapTile.cpp'))
+$readyStart = $mapTile.IndexOf('bool MapTile::texturesFinishedLoading()')
+$readyEnd = $mapTile.IndexOf('bool MapTile::objectsFinishedLoading()', $readyStart)
+if ($readyStart -lt 0 -or $readyEnd -lt 0) { throw 'Tile BLP readiness extraction markers missing' }
+$fixture = $fixture.Replace('// ACTUAL_TILE_BLP_READINESS', $mapTile.Substring($readyStart, $readyEnd-$readyStart).Replace('MapTile::', 'TileMap::'))
 $tileSource = [IO.File]::ReadAllText((Join-Path $root 'src\noggit\rendering\TileRender.cpp'))
 $tileHeader = [IO.File]::ReadAllText((Join-Path $root 'src\noggit\rendering\TileRender.hpp'))
 $pruneStart = $tileSource.IndexOf('void TileRender::pruneUnusedSamplers(')

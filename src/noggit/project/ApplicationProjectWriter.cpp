@@ -37,18 +37,7 @@ namespace Noggit::Project
     auto bookmarks = QJsonArray();
     for (auto const& bookmark: project->Bookmarks)
     {
-      auto json_position = QJsonObject();
-      json_position.insert("X", bookmark.position.x);
-      json_position.insert("Y", bookmark.position.y);
-      json_position.insert("Z", bookmark.position.z);
-
-      auto json_bookmark = QJsonObject();
-      json_bookmark.insert("BookmarkName", bookmark.name.c_str());
-      json_bookmark.insert("MapId", bookmark.map_id);
-      json_bookmark.insert("CameraPitch", bookmark.camera_pitch);
-      json_bookmark.insert("CameraYaw", bookmark.camera_yaw);
-      json_bookmark.insert("Position", json_position);
-      bookmarks.push_back(json_bookmark);
+      bookmarks.push_back(bookmark.toJson());
     }
 
     project_configuration.insert("PinnedMaps", pinned_maps);

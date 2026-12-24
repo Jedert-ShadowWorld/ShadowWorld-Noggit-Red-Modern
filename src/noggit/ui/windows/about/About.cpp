@@ -2,7 +2,7 @@
 
 #include <noggit/ui/windows/about/About.h>
 
-#include "revision.h"
+#include <noggit/application/BuildVersion.hpp>
 
 #include <ui_About.h>
 
@@ -17,8 +17,8 @@ namespace Noggit
       ::Ui::About AboutUi;
      
       AboutUi.setupUi(this);
-      AboutUi.version->setText("v. " STRPRODUCTVER);
-      AboutUi.build_date->setText("build date:   " __DATE__ ", " __TIME__);
+      AboutUi.version->setText(QStringLiteral("v. ") + QString::fromUtf8(Noggit::buildVersion()));
+      AboutUi.build_date->setText(QStringLiteral("build date:   ") + QString::fromLatin1(Noggit::buildTimestamp()));
     }
   }
 }

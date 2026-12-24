@@ -6,7 +6,6 @@
 #include <QWidget>
 
 class QListWidget;
-class QButtonGroup;
 class QLabel;
 
 namespace Noggit
@@ -33,11 +32,10 @@ namespace Noggit
 
     private:
       QListWidget* _action_stack;
-      QButtonGroup* _active_action_button_group;
       QLabel* _stack_size_label;
 
-    private:
-        void updateStackSizeLabel();
+      void rebuild();
+      void updateStackSizeLabel();
 
     };
   }

@@ -1,6 +1,5 @@
 #include "ChunkAddDetailDoodads.hpp"
 #include <noggit/DBC.h>
-#include <noggit/World.h>
 #include <noggit/texture_set.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/BaseNode.inl>
 #include <noggit/ui/tools/NodeEditor/Nodes/DataTypes/GenericData.hpp>

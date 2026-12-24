@@ -189,7 +189,7 @@ namespace Noggit
       draw_elements_box_layout->addWidget(draw_elevation, 1, 1);
 
       auto draw_shadows = new QCheckBox("Shadows", render_settings_box);
-      draw_elevation->setChecked(_render_settings.draw_shadows);
+      draw_shadows->setChecked(_render_settings.draw_shadows);
       draw_elements_box_layout->addWidget(draw_shadows, 2, 1);
 
       auto combined_minimap = new QCheckBox("Combine", render_settings_box);

@@ -2,6 +2,8 @@
 #include <opengl/scoped.hpp>
 #include <opengl/shader.hpp>
 #include <noggit/ModelHeaders.h>
+#include <noggit/SkyTime.hpp>
+#include <noggit/formats/RetailSkyScenes.hpp>
 #include <noggit/client_data/ModernMapDB2Writer.hpp>
 #include <math/bounding_box.hpp>
 #include <math/trig.hpp>
@@ -12,6 +14,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
+#include <unordered_map>
 #include <unordered_set>
 #include <array>
 #include <map>
@@ -63,6 +66,7 @@ struct Skies {
   std::vector<ZoneLight> zoneLightsWotlk;
   bool _last_global_only=false;
   int _previewLightId=0;
+  unsigned _previewConditionId=0;
   bool _retailLighting=true;
   struct ZoneVertexMove { ZoneLightVertex vertex; glm::vec2 before; };
   struct ZoneVertexEdit { glm::vec2 saved, current; };
@@ -91,6 +95,41 @@ struct Skies {
 
 int main(int argc, char** argv) {
   try {
+    OutdoorLighting clock;
+    for (int tick = -DAY_DURATION; tick <= DAY_DURATION; ++tick) {
+      auto const sample=clock.getLightStats(tick), next=clock.getLightStats(tick+DAY_DURATION);
+      check(sample.dayDir==next.dayDir && std::abs(glm::length(sample.dayDir)-1.f)<1e-5f &&
+            sample.nightIntensity==next.nightIntensity, "Lighting discontinuity across midnight");
+    }
+    check(clock.getLightStats(5*120+60).nightIntensity==.5f && clock.getLightStats(21*120+60).nightIntensity==.5f &&
+          clock.getLightStats(1440).nightIntensity==0.f, "Star fade is not relative to the current hour");
+    check(skyAnimationTime(1440,800000)==400000 && skyAnimationTime(-720,800000)==600000 &&
+          skyAnimationTime(2880,800000)==0, "Full-day animation drift");
+    {
+      using namespace Noggit::Formats;
+      RetailWorldTables::Bytes bytes;
+      auto add = [&](char const* name, std::initializer_list<unsigned> fields) {
+        for(int i=3;i>=0;--i) bytes.push_back(name[i]);
+        auto word = [&](unsigned value) {
+          for(int i=0;i<4;++i) bytes.push_back(char((value>>(i*8))&255));
+        };
+        word(unsigned(fields.size())*4);
+        for(auto value:fields) word(value);
+      };
+      auto bits=[](float v){return std::bit_cast<unsigned>(v);};
+      add("MSSN",{12,3,0xffff,1u<<16,0,0,0,0});
+      add("MSSO",{1,1,123,0,0,0,0,0,bits(180.f),bits(1.5f),0,0});
+      add("MSSF",{bits(200.f),bits(400.f)});
+      auto scenes=readSkyScenes(bytes);
+      check(scenes.size()==1 && scenes[0].requiresPlayer && scenes[0].id==12 &&
+            scenes[0].objects.size()==1 && scenes[0].objects[0].fileId==123 &&
+            scenes[0].objects[0].rotation.z==180.f && scenes[0].objects[0].opacity(300.f)==.5f,
+            "WDL sky placement or distance fade lost");
+      bytes[22]=2;
+      bool rejected=false;
+      try { readSkyScenes(bytes); } catch(std::runtime_error const&) { rejected=true; }
+      check(rejected,"WDL scene with missing objects was accepted");
+    }
     Skies skies{{{1,{0,0,0}}, {2,{100,0,0}}, {3,{200,0,0}}}};
     for(float x : {95.f, 195.f, 95.f, 400.f}) {
       auto* global=skies.findSkyWeights({x,0,0});
@@ -122,10 +161,58 @@ int main(int argc, char** argv) {
     check(skies.findSkyById(2)->weight==1.f, "Unconditional zone not applied within height range");
     skies.findSkyWeights({305,25,305});
     check(skies.findSkyById(2)->weight==0.f, "Zone leaked above its height range");
+    ZoneLight outer{3, {{{290,290},{320,320}}}, {{290,290},{320,290},{320,320},{290,320}}};
+    skies.zoneLightsWotlk.push_back(outer);
+    skies.findSkyWeights({305,15,305});
+    check(skies.findDominantSky()->Id==2 && skies.atmosphereAt({305,15,305})==2,
+          "Nested zone lost to a nearer authoring center");
+    auto flight=zone;
+    flight.lightId=3; flight.zMin=15; flight.zMax=30;
+    auto weights=enclosingZones(std::vector<ZoneLight>{zone,flight}, {305,17.5f,305}, 0, true);
+    check(weights.at(2)==.5f && weights.at(3)==1.f, "Flight band transition ignored");
+    for(bool reverse : {false,true})
+    {
+      Skies bands{{{1,{0,0,0}}, {2,{100,0,0}}, {3,{100,0,0}}}};
+      bands.zoneLightsWotlk={zone,flight};
+      if(reverse)
+      {
+        std::reverse(bands.zoneLightsWotlk.begin(),bands.zoneLightsWotlk.end());
+        std::reverse(bands.skies.begin(),bands.skies.end());
+      }
+      for(float y : {15.f,16.25f,17.5f,18.75f,20.f,16.25f})
+      {
+        glm::vec3 const pos{305.f,y,305.f};
+        bands.findSkyWeights(pos);
+        float const ground=(20.f-y)/5.f;
+        check(bands.findSkyById(2)->weight==ground && bands.findSkyById(3)->weight==1.f,
+              "Ground/flight blend changed with load order or camera direction");
+        int const expected = ground>=.5f ? 2 : 3;
+        check(bands.atmosphereAt(pos)==expected && bands.findDominantSky()->Id==expected,
+              "Probe and rendered flight profiles diverged");
+      }
+    }
+    skies.zoneLightsWotlk.resize(1);
     skies.zoneLightsWotlk[0].playerConditionId=123;
+    skies.findSkyById(2)->zone_light=true;
+    skies.findSkyWeights({100,0,0});
+    check(skies.findDominantSky()->Id==1 && skies.atmosphereAt({100,0,0})==1,
+          "Zone authoring radius bypassed the condition");
+    skies.findSkyById(2)->zone_light=false;
+    {
+      auto conditional=zone;
+      conditional.lightId=3; conditional.playerConditionId=123;
+      auto both=enclosingZones(std::vector<ZoneLight>{zone,conditional}, {305,15,305}, 123, true);
+      check(both.at(2)==0.f && both.at(3)==1.f, "Identical conditional zone lost to ID order");
+    }
     skies.findSkyWeights({305,15,305});
     check(skies.findSkyById(2)->weight==0.f, "PlayerCondition activated without player state");
     check(skies.atmosphereAt({305,15,305})==1, "Ground probe ignored player condition");
+    skies._previewConditionId=123;
+    skies.findSkyWeights({305,15,305});
+    check(skies.findSkyById(2)->weight==1.f && skies.atmosphereAt({305,15,305})==2 &&
+          skies.atmosphereAt({305,25,305})==1, "Preview condition failed to respect volume bounds");
+    skies._previewConditionId=0;
+    skies.findSkyWeights({305,15,305});
     skies.zoneLightsWotlk[0].playerConditionId=0;
     check(skies.atmosphereAt({305,15,305})==2 && skies.atmosphereAt({305,25,305})==1,
           "Ground probe must use the polygon and its height interval");

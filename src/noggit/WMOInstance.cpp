@@ -6,6 +6,7 @@
 #include <noggit/MapTile.h>
 #include <noggit/ModelInstance.h>
 #include <noggit/rendering/Primitives.hpp>
+#include <noggit/rendering/MaterialBatch.hpp>
 #include <noggit/scoped_blp_texture_reference.hpp>
 #include <noggit/TextureManager.h>
 #include <noggit/WMO.h> // WMO
@@ -80,7 +81,7 @@ WMOInstance::WMOInstance(WMOInstance&& other) noexcept
   , mNameset(other.mNameset)
   , _doodadset(other._doodadset)
   , _retail_source(std::move(other._retail_source))
-  , _doodads_per_group(other._doodads_per_group)
+  , _doodads(std::move(other._doodads))
   , _need_doodadset_update(other._need_doodadset_update)
   , _update_group_extents(other._update_group_extents)
   // , hasLowResModel(other.hasLowResModel)
@@ -112,7 +113,7 @@ WMOInstance& WMOInstance::operator= (WMOInstance&& other) noexcept
   std::swap(mNameset, other.mNameset);
   std::swap(_doodadset, other._doodadset);
   std::swap(_retail_source, other._retail_source);
-  std::swap(_doodads_per_group, other._doodads_per_group);
+  std::swap(_doodads, other._doodads);
   std::swap(_need_doodadset_update, other._need_doodadset_update);
   std::swap(_transform_mat, other._transform_mat);
   std::swap(_transform_mat_inverted, other._transform_mat_inverted);
@@ -160,7 +161,8 @@ void WMOInstance::draw ( OpenGL::Scoped::use_program& wmo_shader
     {
       for (auto& tile : getTiles())
       {
-        if (tile->renderer()->objectsFrustumCullTest() && !tile->renderer()->isOccluded())
+        // A delayed terrain query cannot establish visibility of a building.
+        if (tile->renderer()->objectsFrustumCullTest())
         {
           region_visible = tile->renderer()->objectsFrustumCullTest();
 
@@ -231,6 +233,8 @@ void WMOInstance::draw ( OpenGL::Scoped::use_program& wmo_shader
   // axis aligned bounding box (extents)
   if (render_selection_aabb && (force_box || is_selected) && !_grouped)
   {
+    if (auto* batch = Noggit::Rendering::MaterialBatch::get(Noggit::Rendering::GeometryPass::WMO))
+      batch->flush();
     gl.enable(GL_BLEND);
     gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
@@ -504,7 +508,8 @@ void WMOInstance::refresh_doodadset()
 
   if (_retail_source && (mFlags & 0x80))
   {
-    _doodads_per_group = wmo->doodads_per_group(_retail_source->primary.sets);
+    _doodads.reset(wmo->modelis, wmo->groups, wmo->doodadsets,
+                   _retail_source->primary.sets, wmo->uses_file_data_ids());
   }
   else
   {
@@ -515,7 +520,8 @@ void WMOInstance::refresh_doodadset()
     if (Noggit::Application::NoggitApplication::instance()->clientData()->version()
         != BlizzardArchive::ClientVersion::RETAIL)
       _doodadset = visibleSet;
-    _doodads_per_group = wmo->doodads_per_group(visibleSet);
+    _doodads.reset(wmo->modelis, wmo->groups, wmo->doodadsets,
+                   std::span<std::uint16_t const>(&visibleSet, 1), wmo->uses_file_data_ids());
   }
   _need_doodadset_update = false;
 
@@ -533,16 +539,24 @@ std::map<int, std::pair<glm::vec3, glm::vec3>> const& WMOInstance::getGroupExten
 
 void WMOInstance::update_doodads()
 {
-  for (auto& group_doodads : _doodads_per_group)
+  _doodads.forEach([&](wmo_doodad_instance& doodad, std::uint16_t)
   {
-    for (auto& doodad : group_doodads.second)
-    {
-      // if (!doodad.need_matrix_update())
-      //   continue;
+    doodad.update_transform_matrix_wmo(this);
+  });
+}
 
+bool WMOInstance::prepare_doodads(bool draw_hidden_models)
+{
+  if (!wmo->finishedLoading() || wmo->loading_failed() || (wmo->is_hidden() && !draw_hidden_models))
+    return false;
+
+  if (_need_doodadset_update) refresh_doodadset();
+  _doodads.forEach([&](wmo_doodad_instance& doodad, std::uint16_t)
+  {
+    if (doodad.finishedLoading() && doodad.need_matrix_update())
       doodad.update_transform_matrix_wmo(this);
-    }
-  }
+  });
+  return true;
 }
 
 std::vector<wmo_doodad_instance*> WMOInstance::get_visible_doodads
@@ -554,69 +568,15 @@ std::vector<wmo_doodad_instance*> WMOInstance::get_visible_doodads
   )
 {
   std::vector<wmo_doodad_instance*> doodads;
-
-  if (!wmo->finishedLoading() || wmo->loading_failed())
+  if (prepare_doodads(draw_hidden_models))
   {
-    return doodads;
-  }
-
-  if (_need_doodadset_update)
-  {
-    refresh_doodadset();
-  }
-
-  if (!wmo->is_hidden() || draw_hidden_models)
-  {
-    for (int i = 0; i < wmo->groups.size(); ++i)
+    _doodads.forEachVisible([&](std::size_t i)
     {
-      if (wmo->groups[i].is_visible(_transform_mat, frustum, cull_distance, camera, display))
-      {
-        for (auto& doodad : _doodads_per_group[i])
-        {
-          if (doodad.need_matrix_update())
-          {
-            doodad.update_transform_matrix_wmo(this);
-          }
-
-          doodads.push_back(&doodad);
-        }
-      }
-    }
-  } 
-
+      return wmo->groups[i].is_visible(_transform_mat, frustum, cull_distance, camera, display);
+    }, [&](wmo_doodad_instance& doodad, std::uint16_t)
+    {
+      doodads.push_back(&doodad);
+    });
+  }
   return doodads;
-}
-
-std::map<uint32_t, std::vector<wmo_doodad_instance>>* WMOInstance::get_doodads(bool draw_hidden_models)
-{
-
-  if (!wmo->finishedLoading() || wmo->loading_failed())
-  {
-    return nullptr;
-  }
-
-  if (_need_doodadset_update)
-  {
-    refresh_doodadset();
-  }
-
-  if (wmo->is_hidden() && !draw_hidden_models)
-  {
-    return nullptr;
-  }
-  else
-  {
-    for (int i = 0; i < wmo->groups.size(); ++i)
-    {
-      for (auto& doodad : _doodads_per_group[i])
-      {
-        if (doodad.finishedLoading() && doodad.need_matrix_update())
-        {
-          doodad.update_transform_matrix_wmo(this);
-        }
-      }
-    }
-  }
-
-  return &_doodads_per_group;
 }

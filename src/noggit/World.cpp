@@ -43,6 +43,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cassert>
 #include <cstdint>
@@ -340,12 +341,21 @@ void World::update_selection_pivot()
     {
       if (entry.index() == eEntry_Object)
       {
-        pivot += std::get<selected_object_type>(entry)->pos;
+        auto const& position = std::get<selected_object_type>(entry)->pos;
+        if (_pivotMode == PivotMode::First)
+        {
+          _multi_select_pivot = position;
+          return;
+        }
+        if (_pivotMode == PivotMode::Last)
+          pivot = position;
+        else
+          pivot += position;
         model_count++;
       }
     }
 
-    _multi_select_pivot = pivot / static_cast<float>(model_count);
+    _multi_select_pivot = _pivotMode == PivotMode::Last ? pivot : pivot / static_cast<float>(model_count);
   }
   else
   {
@@ -918,17 +928,16 @@ void World::delete_selected_models()
 
 glm::vec3 World::get_ground_height(glm::vec3 pos)
 {
+  // Projection is a read. for_chunk_at() flags the tile for saving, even
+  // when the caller only wants to draw a guide over the terrain.
+  auto* chunk = for_maybe_chunk_at(pos, [](MapChunk* c) { return c; }).value_or(nullptr);
+  if (!chunk)
+    return pos;
+
   selection_result hits;
-    
-  for_chunk_at(pos, [&](MapChunk* chunk)
-  {
-      {
-        // ray origin should be independent of the object's current y 
-        glm::vec3 ray_pos(pos.x, chunk->getMaxHeight() + 1.0f, pos.z);
-        math::ray intersect_ray(ray_pos, glm::vec3(0.f, -1.f, 0.f));
-        chunk->intersect(intersect_ray, &hits, true);
-      }
-  });
+  glm::vec3 ray_pos(pos.x, chunk->getMaxHeight() + 1.0f, pos.z);
+  math::ray intersect_ray(ray_pos, glm::vec3(0.f, -1.f, 0.f));
+  chunk->intersect(intersect_ray, &hits, true);
 
   if (hits.empty())
   {
@@ -2017,21 +2026,98 @@ void World::overwriteTextureAtCurrentChunk(glm::vec3 const& pos, scoped_blp_text
   });
 }
 
-void World::paintGroundEffectExclusion(glm::vec3 const& pos, float radius, bool exclusion)
+std::optional<Noggit::GroundEffectBrush::Cell> World::groundEffectCellAt(glm::vec3 const& pos)
 {
-    ZoneScoped;
-    for_all_chunks_in_range
-    (pos, radius
-        , [&](MapChunk* chunk)
-        {
-            // TODO action
-            NOGGIT_CUR_ACTION->registerChunkDetailDoodadExclusionChange(chunk);
+  if (!(pos.x >= 0.f && pos.z >= 0.f && pos.x < 64 * TILESIZE && pos.z < 64 * TILESIZE))
+    return std::nullopt;
+  // Use one half-open world grid. Independent tests against rounded MCNK
+  // origins can leave gaps or hit two chunks at the same boundary.
+  auto const unitAt = [](float coord)
+  {
+    auto unit = static_cast<unsigned>(coord / UNITSIZE);
+    if (unit * UNITSIZE > coord) --unit;
+    else if ((unit + 1) * UNITSIZE <= coord) ++unit;
+    return unit;
+  };
+  unsigned const x = unitAt(pos.x), z = unitAt(pos.z);
+  TileIndex const index(x / 128, z / 128);
+  if (!mapIndex.tileLoaded(index)) return std::nullopt;
+  auto* tile = mapIndex.getTile(index);
+  if (tile->loading_failed()) return std::nullopt;
+  int const cx = x / 8 % 16, cz = z / 8 % 16;
+  auto* chunk = tile->getChunk(cx, cz);
+  if (!chunk || !chunk->getTextureSet() || chunk->px != cx || chunk->py != cz) return std::nullopt;
+  return Noggit::GroundEffectBrush::Cell{chunk, x % 8, z % 8};
+}
 
-            // chunk->setHole(pos, radius, exclusion);
-            chunk->paintDetailDoodadsExclusion(pos, radius, exclusion);
-            return true;
-        }
-    );
+Noggit::GroundEffectBrush::Result World::paintGroundEffectCells(glm::vec3 const& pos, float radius,
+    Noggit::GroundEffectBrush::Mode mode, Noggit::GroundEffectBrush::Source const& source,
+    bool preview, std::function<void()> const& beginAction,
+    std::function<void(MapChunk*, std::uint64_t)> const& showSkipped)
+{
+  ZoneScoped;
+  Noggit::GroundEffectBrush::Result result;
+  if (!std::isfinite(radius) || radius < 0.f || !std::isfinite(pos.x) || !std::isfinite(pos.z))
+    return result;
+
+  auto const apply = [&](MapChunk* chunk, std::uint64_t mask)
+  {
+    if (!mask) return;
+    auto* textures = chunk->getTextureSet();
+    if (!textures || chunk->mt->getChunk(chunk->px, chunk->py) != chunk)
+    {
+      result.unsupported += std::popcount(mask);
+      return;
+    }
+    auto state = textures->groundEffectState();
+    std::uint64_t skipped = 0;
+    auto delta = textures->previewGroundEffectCells(mask, mode, source, state, showSkipped ? &skipped : nullptr);
+    if (skipped) showSkipped(chunk, skipped);
+    if (!preview && delta.changed)
+    {
+      // Beginning an action discards the redo branch, even for an empty stroke.
+      if (!NOGGIT_CUR_ACTION && beginAction) beginAction();
+      auto* action = NOGGIT_CUR_ACTION;
+      if (action && (action->getFlags() & Noggit::ActionFlags::eCHUNK_GROUND_EFFECT))
+      {
+        action->registerChunkGroundEffectChange(chunk);
+        textures->restoreGroundEffectState(state);
+      }
+      else
+      {
+        delta.unsupported += delta.changed;
+        delta.changed = 0;
+      }
+    }
+    result += delta;
+  };
+
+  if (radius == 0.f)
+  {
+    if (auto const cell = groundEffectCellAt(pos))
+      apply(cell->chunk, std::uint64_t{1} << (8 * cell->z + cell->x));
+    else
+      ++result.unloaded;
+    return result;
+  }
+
+  // Hover and paint use the same loaded tiles. Neither operation should
+  // request an ADT, wait for I/O or touch partially loaded chunk data.
+  for (auto* tile : mapIndex.tiles<false>([&](TileIndex const& index, MapTile*)
+    {
+      return mapIndex.hasTile(index)
+          && misc::getShortestDist(pos.x, pos.z, index.x * TILESIZE, index.z * TILESIZE, TILESIZE) <= radius;
+    }))
+  {
+    if (!tile || !tile->finishedLoading() || tile->loading_failed())
+    {
+      ++result.unloaded;
+      continue;
+    }
+    for (auto* chunk : tile->chunks_in_range(pos, radius))
+      apply(chunk, chunk->groundEffectBrushMask(pos, radius));
+  }
+  return result;
 }
 
 namespace

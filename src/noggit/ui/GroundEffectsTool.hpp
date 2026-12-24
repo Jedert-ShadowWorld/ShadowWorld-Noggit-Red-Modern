@@ -6,6 +6,7 @@
 #include <noggit/TileIndex.hpp>
 
 #include <QtWidgets/QWidget>
+#include <memory>
 
 class World;
 class MapView;
@@ -76,6 +77,7 @@ namespace Noggit
     {
       none,
       exclusion,
+      restore,
       effect
     };
 
@@ -92,6 +94,17 @@ namespace Noggit
       ground_effect_brush_mode brush_mode() const;
       bool render_mode() const;
       void delete_renderer();
+
+      // Retail edits the low-resolution cell maps, never the source sets.
+      enum class CellInput { Pick, Preview, Press, Drag };
+      bool usesCellBrush() const { return bool(_cellBrush); }
+      void visitCell(QPoint const& screen, CellInput input, bool ctrl);
+      void finishCellStroke();
+      void clearCellPreview();
+      bool cancelGrassPick();
+
+    signals:
+      void cellBrushVisible(bool visible);
 
     protected:
       void showEvent(QShowEvent* event) override;
@@ -119,6 +132,10 @@ namespace Noggit
       void refreshOverlayForChunksInRange(glm::vec3 const& pos, float radius);
 
     private:
+      struct CellBrush;
+      std::unique_ptr<CellBrush> _cellBrush;
+      void setupCellBrush();
+      void pickCellSource(glm::vec3 const& position);
       std::optional<glm::vec3> getSelectedEffectColor();
       void refreshChunkOverlayColor(MapTile* tile, MapChunk* chunk);
       void createNewSet();
@@ -153,7 +170,7 @@ namespace Noggit
       std::vector<glm::vec3> _effects_colors;
       MapView* _map_view;
       texturing_tool* _texturing_tool;
-      Tools::PreviewRenderer* _preview_renderer;
+      Tools::PreviewRenderer* _preview_renderer = nullptr;
       QGroupBox* _render_group_box;
       QButtonGroup* _render_type_group;
       // Render all the loaded effect sets for this texture in various colors.

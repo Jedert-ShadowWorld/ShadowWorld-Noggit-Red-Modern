@@ -50,7 +50,7 @@
 #include <chrono>
 #include <sstream>
 
-#include "revision.h"
+#include <noggit/application/BuildVersion.hpp>
 
 #include "ui_TitleBar.h"
 #include <noggit/ui/tools/ViewportManager/ViewportManager.hpp>
@@ -66,7 +66,7 @@ namespace Noggit::Ui::Windows
   {
 
     std::stringstream title;
-    title << "Noggit - " << STRPRODUCTVER;
+    title << "Noggit - " << Noggit::buildVersion();
     setWindowTitle(QString::fromStdString(title.str()));
     setWindowIcon(QIcon(":/icon"));
 
@@ -231,7 +231,7 @@ namespace Noggit::Ui::Windows
   {
     World* world = getWorld();
 
-    if (world->mapIndex.hasAGlobalWMO())
+    if (!from_bookmark && world->mapIndex.hasAGlobalWMO())
     {
         // enter at mdoel's position
         // pos = glm::vec3(_world->mWmoEntry[0], _world->mWmoEntry.pos[1], _world->mWmoEntry.pos[2]);
@@ -516,9 +516,9 @@ namespace Noggit::Ui::Windows
                             emit mapSelected(entry.map_id); // to update UI
                            _map_creation_wizard->_world = std::make_unique<World>(it->getString(MapDB::InternalName),
                                                             entry.map_id, Noggit::NoggitRenderContext::MAP_VIEW);
+                           _map_creation_wizard->_world->renderer()->initialPreviewCondition = entry.preview_condition;
                            check_uid_then_enter_map(entry.position, math::degrees(entry.camera_pitch), math::degrees(entry.camera_yaw),
-                                                    true
-                           );
+                                                    entry.has_camera);
                            return;
                          }
                        }

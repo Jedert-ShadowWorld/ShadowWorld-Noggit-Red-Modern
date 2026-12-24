@@ -10,6 +10,8 @@
 #include <map>
 #include <span>
 #include <cstdint>
+#include <unordered_map>
+#include <vector>
 
 namespace OpenGL::Scoped
 {
@@ -66,6 +68,7 @@ namespace Noggit::Rendering
 
   private:
     WMO* _wmo;
+    std::unordered_map<std::uint32_t, std::vector<std::uint8_t>> _lodHistory;
   };
 }
 

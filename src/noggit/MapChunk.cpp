@@ -13,6 +13,8 @@
 #include <noggit/MapHeaders.h>
 #include <noggit/MapTile.h> // MapTile
 #include <noggit/formats/TerrainHoles.hpp>
+#include <noggit/formats/adt/RetailTerrainPatch.hpp>
+#include <noggit/project/CurrentProject.hpp>
 #include <noggit/Misc.h>
 #include <noggit/ModelInstance.h>
 #include <noggit/texture_set.hpp>
@@ -130,6 +132,8 @@ MapChunk::MapChunk(MapTile* maintile, BlizzardArchive::ClientFile* f, bool bigAl
   hasMCCV = false;
 
   MapChunkHeader tmp_chunk_header;
+  unsigned planeCount = 0;
+  std::span<std::uint8_t const> plane;
 
   // - MCNK ----------------------------------------------
   {
@@ -193,6 +197,10 @@ MapChunk::MapChunk(MapTile* maintile, BlizzardArchive::ClientFile* f, bool bigAl
         auto const offset = static_cast<std::uint32_t>(sub - base);
         switch (magic)
         {
+        case 'MPTX':
+          ++planeCount;
+          plane = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(data + sub + 8), sub_size);
+          break;
         case 'MCVT': tmp_chunk_header.ofsHeight = offset; break;
         case 'MCNR': tmp_chunk_header.ofsNormal = offset; break;
         case 'MCSH':
@@ -231,6 +239,18 @@ MapChunk::MapChunk(MapTile* maintile, BlizzardArchive::ClientFile* f, bool bigAl
 
   texture_set = std::make_unique<TextureSet>(this, f, base, bigAlpha,
      !!header_flags.flags.do_not_fix_alpha_map, mode == tile_mode::uid_fix_all, _context, tmp_chunk_header);
+
+  if (modern_root && (retail_shadows || planeCount))
+  {
+    auto* project = Noggit::Project::CurrentProject::get();
+    bool const verified = retail_shadows && project && project->ClientDatabase
+      && Noggit::Formats::ADT::RetailTerrainPatch::supportsPredominantRemap(project->buildId());
+    auto selection = texture_set->doodadMappingState();
+    if (!selection.load(verified, planeCount, plane))
+      LogError << "[ModernADT] Unsupported MPTX in " << mt->file_key().stringRepr()
+               << " chunk (" << px << "," << py << "), keeping native table." << std::endl;
+    texture_set->restoreDoodadMapping(selection);
+  }
 
   // - MCVT ----------------------------------------------
   {
@@ -1491,9 +1511,9 @@ void MapChunk::clear_shadows()
   registerChunkUpdate(ChunkUpdateFlags::SHADOW);
 }
 
-void MapChunk::paintDetailDoodadsExclusion(glm::vec3 const& pos, float radius, bool exclusion)
+std::uint64_t MapChunk::groundEffectBrushMask(glm::vec3 const& pos, float radius) const
 {
-    texture_set->setDetailDoodadsExclusion(xbase, zbase, pos, radius, false, exclusion);
+  return Noggit::GroundEffectBrush::brushMask(xbase, zbase, pos.x, pos.z, radius, UNITSIZE);
 }
 
 bool MapChunk::isHole(int i, int j)
@@ -2273,6 +2293,8 @@ void MapChunk::requeueChunkUpdate(unsigned flags)
 void MapChunk::registerChunkUpdate(unsigned flags)
 {
   if (flags & ChunkUpdateFlags::SHADOW) _shadows_changed = true;
+  // Loading a Retail tile requeues preview normals without editing its MCNR.
+  if (flags & (ChunkUpdateFlags::NORMALS | ChunkUpdateFlags::VERTEX)) _normals_changed = true;
   requeueChunkUpdate(flags);
 
   // Unlike requeueChunkUpdate(), this entry point represents an actual edit.
@@ -2283,6 +2305,7 @@ void MapChunk::registerChunkUpdate(unsigned flags)
   }
 
   if (flags & (ChunkUpdateFlags::VERTEX | ChunkUpdateFlags::ALPHAMAP | ChunkUpdateFlags::FLAGS
+             | ChunkUpdateFlags::MCCV | ChunkUpdateFlags::SHADOW
              | ChunkUpdateFlags::HOLES | ChunkUpdateFlags::GROUND_EFFECT
              | ChunkUpdateFlags::DETAILDOODADS_EXCLUSION))
   {

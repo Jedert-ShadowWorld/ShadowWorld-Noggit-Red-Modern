@@ -3,6 +3,8 @@
 #include <noggit/Misc.h>
 #include <noggit/Model.h>
 #include <noggit/Particle.h>
+#include <noggit/formats/ParticleEmitter.hpp>
+#include <noggit/rendering/ParticleTexture.hpp>
 #include <noggit/TextureManager.h>
 #include <opengl/context.hpp>
 #include <opengl/context.inl>
@@ -85,7 +87,7 @@ static float apply_m2_blend_state(int blend, bool additive_fallback)
     break;
   case 7:
     gl.enable(GL_BLEND);
-    gl.blendFunc(GL_ONE_MINUS_SRC_ALPHA, GL_ONE);
+    gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     break;
   default:
     if (additive_fallback)
@@ -108,7 +110,8 @@ ParticleSystem::ParticleSystem(Model* model_
                                , const ModelParticleEmitterDef &mta
                                , int *globals
                                , const std::vector<std::unique_ptr<BlizzardArchive::ClientFile>>& animation_files
-                               , Noggit::NoggitRenderContext context)
+                               , Noggit::NoggitRenderContext context
+                               , Noggit::Format::ParticleUV const& detail)
   : model (model_)
   , emitter_type(mta.EmitterType)
   , emitter ( mta.EmitterType == 1 ? std::unique_ptr<ParticleEmitter> (std::make_unique<PlaneParticleEmitter>())
@@ -147,8 +150,9 @@ ParticleSystem::ParticleSystem(Model* model_
   , follow ((mta.flags & ParticleFlag_FollowPosition) != 0)
   , pos (fixCoordSystem(mta.pos))
   , _texture_id (mta.texture)
+  , detail_uv(detail)
   , blend (mta.blend)
-  , order (mta.ParticleType > 0 ? -1 : 0)
+  , order (!detail.animated && mta.ParticleType > 0 ? -1 : 0)
   , type (mta.ParticleType)
   , manim (0)
   , mtime (0)
@@ -160,6 +164,13 @@ ParticleSystem::ParticleSystem(Model* model_
   , tofs (misc::frand())
   , _context(context)
 {
+  // M2Value expands each 4-byte key into a vec3 before applying the
+  // conversion to every key (including Hermite tangents).
+  if (mta.flags & 0x00800000u)
+    gravity.apply([](glm::vec3 key) { return Noggit::Format::packedParticleGravity(key.x); });
+  else
+    gravity.apply([](glm::vec3 key) { return glm::vec3(0.f, -key.x, 0.f); });
+
   // FollowPosition 2-point fit (CParticleEmitter2::SetFollowParams): factor =
   // clamp(emitter_speed * slope + intercept, 0, 1); equal speeds disable it
   float follow_span = mta.p.followSpeed2 - mta.p.followSpeed1;
@@ -244,6 +255,8 @@ ParticleSystem::ParticleSystem(ParticleSystem const& other)
   , follow_intercept(other.follow_intercept)
   , pos(other.pos)
   , _texture_id(other._texture_id)
+  , detail_uv(other.detail_uv)
+  , extension(other.extension)
   , blend(other.blend)
   , order(other.order)
   , type(other.type)
@@ -303,6 +316,8 @@ ParticleSystem::ParticleSystem(ParticleSystem&& other)
   , follow_intercept(other.follow_intercept)
   , pos(other.pos)
   , _texture_id(other._texture_id)
+  , detail_uv(other.detail_uv)
+  , extension(other.extension)
   , blend(other.blend)
   , order(other.order)
   , type(other.type)
@@ -346,7 +361,7 @@ void ParticleSystem::initTile(glm::vec2 *tc, int num)
 
 void ParticleSystem::update(float dt, glm::mat4x4 const& instance_mat, ParticleEmitterInstance& state)
 {
-  float grav = gravity.getValue(manim, mtime, manimtime);
+  glm::vec3 const gravityStep = gravity.getValue(manim, mtime, manimtime) * dt;
 
   // world-space emission frame for this placement: instance transform on top
   // of the animated bone. Directions only pick up the rotation part; the
@@ -400,14 +415,21 @@ void ParticleSystem::update(float dt, glm::mat4x4 const& instance_mat, ParticleE
         float var = variation.getValue(manim, mtime, manimtime);
         float spr = spread.getValue(manim, mtime, manimtime);
         float spr2 = lat.getValue(manim, mtime, manimtime);
-        float zs = z_source.getValue(manim, mtime, manimtime);
+        float zs = extension.present ? extension.zSource : z_source.getValue(manim, mtime, manimtime);
 
         // InheritBoneScale (disk flag 0x20 -> runtime 0x400): sprite size scales
         // with the emission frame's world scale (CParticleEmitter2::BuildVertex)
         float bone_scale = (flags & ParticleFlag_InheritBoneScale) ? glm::length(glm::vec3(emit_mat[0])) : 1.0f;
 
+        // The spherical emission radius is transformed by emit_mat, but the
+        // direction is normalized. Keep travel over the authored lifetime
+        // proportional to the radius on scale-inheriting retail emitters.
+        if (emitter_type == 2 && extension.present)
+          spd *= bone_scale;
+
         for (int i = 0; i<tospawn; ++i) {
           Particle p = emitter->newParticle(this, manim, mtime, manimtime, w, l, spd, var, spr, spr2, zs, emit_mat, emit_rot);
+          p.slot = state.next_slot++;
           p.life = misc::frand() * dt;
 
           p.spin_angle = base_spin + base_spin_vary * misc::randfloat(-1.0f, 1.0f);
@@ -426,13 +448,16 @@ void ParticleSystem::update(float dt, glm::mat4x4 const& instance_mat, ParticleE
     }
   }
 
-  for (ParticleList::iterator it = particles.begin(); it != particles.end();) {
-    Particle &p = *it;
+  // Compact in place, preserving spawn order (including spin parity
+  // and twinkle slots). Avoid one heap allocation per particle.
+  float const decay = slowdown > 0.f ? expf(-slowdown * dt) : 1.f;
+  auto alive = particles.begin();
+  for (auto it = particles.begin(); it != particles.end(); ++it)
+  {
+    Particle& p = *it;
+    p.speed *= decay;
 
-    if (slowdown > 0)
-      p.speed *= expf(-slowdown * dt);
-
-    p.speed += glm::vec3(0, -1.0f, 0) * grav * dt;
+    p.speed += gravityStep;
 
     // wind: constant acceleration for the first wind_time seconds of a
     // particle's life, then it stops (no wind at all when wind_time is 0)
@@ -445,11 +470,7 @@ void ParticleSystem::update(float dt, glm::mat4x4 const& instance_mat, ParticleE
     p.life += dt;
     float rlife = p.life / std::max(p.maxlife, 0.001f);
 
-    if (rlife >= 1.0f)
-    {
-      it = particles.erase (it);
-      continue;
-    }
+    if (rlife >= 1.0f) continue;
 
     // 2*dt < life excludes the spawn frame so a brand-new particle isn't
     // double-translated
@@ -457,13 +478,16 @@ void ParticleSystem::update(float dt, glm::mat4x4 const& instance_mat, ParticleE
       p.pos += follow_delta;
 
     p.size = scale_track.sample(rlife, glm::vec2(1.0f, 1.0f));
-    p.color = glm::vec4(color_track.sample(rlife, glm::vec3(1.0f)), alpha_track.sample(rlife, 1.0f));
+    p.color = glm::vec4(color_track.sample(rlife, glm::vec3(1.0f)) * extension.color,
+                        alpha_track.sample(rlife, 1.0f) * extension.alpha);
 
     if (!cell_track.keys.empty())
       p.tile = cell_track.sampleStep(rlife) % (rows * cols);
 
-    ++it;
+    if (alive != it) *alive = p;
+    ++alive;
   }
+  particles.erase(alive, particles.end());
 }
 
 void ParticleSystem::setup(int anim, int time, int animtime)
@@ -478,7 +502,8 @@ void ParticleSystem::draw( glm::mat4x4 const& model_view
                          , std::vector<ParticleEmitterInstance const*> const& states
 )
 {
-  if ((!render_head && !render_tail) || _texture_id >= model->_textures.size())
+  auto const layers = Noggit::Rendering::particleTextures(flags, _texture_id);
+  if (!render_head && !render_tail)
   {
     return;
   }
@@ -503,26 +528,61 @@ void ParticleSystem::draw( glm::mat4x4 const& model_view
     upload();
   }
 
+  for (unsigned i = 0; i < layers.count; ++i)
+  {
+    if (layers.ids[i] >= model->_textures.size()) return;
+    auto& layer = model->_textures[layers.ids[i]];
+    layer->upload();
+    if (!layer->is_uploaded() || !layer->texture_array() || layer->array_index() < 0) return;
+  }
   float alpha_test = apply_m2_blend_state(blend, false);
 
   gl.depthMask(blend <= 1 ? GL_TRUE : GL_FALSE);
 
-  auto& texture = model->_textures[_texture_id];
-  texture->upload();
-  gl.activeTexture(GL_TEXTURE0);
-  gl.bindTexture(GL_TEXTURE_2D_ARRAY, texture->texture_array());
-  shader.uniform("tex_index", texture->array_index());
+  auto& texture = model->_textures[layers.ids[0]];
+  bool const redMask = blend == 4 && (flags & 0x02000000u) && texture->redMaskBC3();
+  if (layers.count == 3)
+  {
+    bool const emission = blend == 7 && Noggit::Rendering::independentParticleEmission(color_track.keys);
+    shader.uniform("particle_mode", emission ? 3 : 2);
+    shader.uniform("detail1", 1);
+    shader.uniform("detail2", 2);
+    shader.uniform("atlas", glm::vec2(cols, rows));
+    shader.uniform("detail_scale", detail_uv.scale);
+  }
+  else
+    shader.uniform("particle_mode", redMask ? 1 : 0);
+  for (unsigned i = layers.count; i-- > 0;)
+  {
+    auto& layer = model->_textures[layers.ids[i]];
+    gl.activeTexture(GL_TEXTURE0 + i);
+    gl.bindTexture(GL_TEXTURE_2D_ARRAY, layer->texture_array());
+    shader.uniform(i == 0 ? "tex_index" : i == 1 ? "detail1_index" : "detail2_index", layer->array_index());
+  }
 
   // camera basis in world space (rows of the view rotation)
   glm::vec3 vRight(model_view[0][0], model_view[1][0], model_view[2][0]);
   glm::vec3 vUp(model_view[0][1], model_view[1][1], model_view[2][1]);
   glm::vec3 vDir(model_view[0][2], model_view[1][2], model_view[2][2]);
 
-  std::vector<std::uint16_t> indices;
-  std::vector<glm::vec3> vertices;
-  std::vector<glm::vec3> offsets;
-  std::vector<glm::vec4> colors_data;
-  std::vector<glm::vec2> texcoords;
+  // Only layered emitters need the per-particle offsets and atlas cell.
+  struct LayeredUV
+  {
+    glm::vec3 uv_tile;
+    glm::vec4 scroll;
+  };
+  static thread_local std::vector<LayeredUV> layered_uvs;
+  layered_uvs.clear();
+  static thread_local std::vector<std::uint16_t> indices;
+  static thread_local std::vector<glm::vec3> vertices;
+  static thread_local std::vector<glm::vec3> offsets;
+  static thread_local std::vector<glm::vec4> colors_data;
+  static thread_local std::vector<glm::vec2> texcoords;
+  indices.clear();
+  vertices.clear();
+  offsets.clear();
+  colors_data.clear();
+  texcoords.clear();
 
   std::uint16_t indice = 0;
 
@@ -539,15 +599,14 @@ void ParticleSystem::draw( glm::mat4x4 const& model_view
     start += 4;
   });
 
-  // one concatenated batch across every visible placement; the particle slot
-  // index (twinkle noise / parity flip) restarts per placement like the
-  // client's per-emitter-instance slots
+  // Use the stable spawn slot for twinkle, spin and UV variation. Vector
+  // compaction must not change a surviving particle's phase or direction.
   bool batch_full = false;
   for (auto const* state : states)
   {
-    std::size_t pi = 0;
-    for (ParticleList::const_iterator it = state->particles.begin(); it != state->particles.end(); ++it, ++pi)
+    for (auto it = state->particles.begin(); it != state->particles.end(); ++it)
     {
+      auto const pi = it->slot;
       if (it->tile >= tiles.size())
       {
         continue;
@@ -565,8 +624,6 @@ void ParticleSystem::draw( glm::mat4x4 const& model_view
       // indexed by particle slot + age*speed scales the quad, and twinklePercent
       // below 1 culls particles whose sample exceeds it. The common case
       // (percent >= 1, min == max) skips the sample and reduces to min.
-      // NOTE: pi is the particle's current list position, which shifts as older
-      // particles die; the client keeps a stable per-particle slot instead.
       float twinkle = twinkle_base;
       if (twinkle_percent < 1.0f || twinkle_range != 0.0f)
       {
@@ -581,6 +638,27 @@ void ParticleSystem::draw( glm::mat4x4 const& model_view
 
       float const sx = it->size.x * it->scale_mul.x * twinkle;
       float const sy = it->size.y * it->scale_mul.y * twinkle;
+
+      glm::vec4 scroll(0.f);
+      if (detail_uv.animated)
+      {
+        // Reuse the emitter noise table without advancing the simulation RNG
+        // on a draw or tying UV motion to the frame rate.
+        auto noise = [pi](unsigned i) { return TWINKLE_TABLE[(pi * 4u + i) & 127u] * 2.f - 1.f; };
+        scroll = detail_uv.offset(it->life, {noise(0), noise(1), noise(2), noise(3)});
+      }
+      auto append_quad = [&]
+      {
+        for (auto const& uv : tc.tc)
+        {
+          if (layers.count == 3)
+            layered_uvs.push_back({glm::vec3(uv, static_cast<float>(it->tile)), scroll});
+          else
+            texcoords.push_back(uv);
+          colors_data.push_back(it->color);
+        }
+        add_quad_indices(indices, indice);
+      };
 
       if (render_head)
       {
@@ -632,13 +710,7 @@ void ParticleSystem::draw( glm::mat4x4 const& model_view
         offsets.push_back(right * sx + up * sy);
         offsets.push_back(-(right * sx - up * sy));
 
-        for (int i = 0; i < 4; ++i)
-        {
-          texcoords.push_back(tc.tc[i]);
-          colors_data.push_back(it->color);
-        }
-
-        add_quad_indices(indices, indice);
+        append_quad();
       }
 
       if (render_tail)
@@ -672,13 +744,7 @@ void ParticleSystem::draw( glm::mat4x4 const& model_view
           continue;
         }
 
-        for (int i = 0; i < 4; ++i)
-        {
-          texcoords.push_back(tc.tc[i]);
-          colors_data.push_back(it->color);
-        }
-
-        add_quad_indices(indices, indice);
+        append_quad();
       }
     }
 
@@ -696,10 +762,14 @@ void ParticleSystem::draw( glm::mat4x4 const& model_view
   gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_vertices_vbo, vertices, GL_STREAM_DRAW);
   gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_offsets_vbo, offsets, GL_STREAM_DRAW);
   gl.bufferData<GL_ARRAY_BUFFER, glm::vec4>(_colors_vbo, colors_data, GL_STREAM_DRAW);
-  gl.bufferData<GL_ARRAY_BUFFER, glm::vec2>(_texcoord_vbo, texcoords, GL_STREAM_DRAW);
+  if (layers.count == 3)
+    gl.bufferData<GL_ARRAY_BUFFER, LayeredUV>(_texcoord_vbo, layered_uvs, GL_STREAM_DRAW);
+  else
+    gl.bufferData<GL_ARRAY_BUFFER, glm::vec2>(_texcoord_vbo, texcoords, GL_STREAM_DRAW);
   gl.bufferData<GL_ELEMENT_ARRAY_BUFFER, std::uint16_t>(_indices_vbo, indices, GL_STREAM_DRAW);
 
   shader.uniform("alpha_test", alpha_test);
+  shader.uniform("fx_blend", int(blend));
 
   OpenGL::Scoped::vao_binder const _ (_vao);
 
@@ -713,7 +783,14 @@ void ParticleSystem::draw( glm::mat4x4 const& model_view
   }
   {
     OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const texcoord_binder (_texcoord_vbo);
-    shader.attrib("uv", 2, GL_FLOAT, GL_FALSE, 0, 0);
+    if (layers.count == 3)
+    {
+      shader.attrib("uv", 3, GL_FLOAT, GL_FALSE, sizeof(LayeredUV), nullptr);
+      shader.attrib("detail_offset", 4, GL_FLOAT, GL_FALSE, sizeof(LayeredUV),
+                    reinterpret_cast<void*>(offsetof(LayeredUV, scroll)));
+    }
+    else
+      shader.attrib("uv", 2, GL_FLOAT, GL_FALSE, 0, 0);
   }
   {
     OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const colors_binder (_colors_vbo);
@@ -761,7 +838,8 @@ Particle PlaneParticleEmitter::newParticle(ParticleSystem* sys, int anim, int ti
       dir = zdir / dlen;
   }
   dir = emit_rot * glm::vec4(dir, 0);
-  dir = glm::normalize(dir);
+  float dlen = glm::length(dir);
+  dir = dlen > 1e-6f ? dir / dlen : glm::vec3(0, 1, 0);
 
   p.speed = dir * spd * (1.0f - var * misc::frand());
 
@@ -787,7 +865,7 @@ Particle SphereParticleEmitter::newParticle(ParticleSystem* sys, int anim, int t
 
   float elev = misc::randfloat(-spr, spr);
   float azim = misc::randfloat(-spr2, spr2);
-  glm::vec3 normal(cosf(elev) * cosf(azim), sinf(elev), cosf(elev) * sinf(azim));
+  glm::vec3 const normal = Noggit::Format::sphereParticleDirection(elev, azim);
   glm::vec3 local = normal * radius;
 
   p.pos = emit_mat * glm::vec4(sys->pos + local, 1);
@@ -1011,6 +1089,7 @@ void RibbonEmitter::draw( OpenGL::Scoped::use_program& shader
 
   auto& texture = model->_textures[_texture_ids[0]];
   texture->upload();
+  if (!texture->is_uploaded() || !texture->texture_array() || texture->array_index() < 0) return;
   gl.activeTexture(GL_TEXTURE0);
   gl.bindTexture(GL_TEXTURE_2D_ARRAY, texture->texture_array());
   shader.uniform("tex_index", texture->array_index());
@@ -1018,6 +1097,7 @@ void RibbonEmitter::draw( OpenGL::Scoped::use_program& shader
   // same client blend table as particles, mode from the referenced material
   float alpha_test = apply_m2_blend_state(blend, true);
   shader.uniform("alpha_test", alpha_test);
+  shader.uniform("fx_blend", int(blend));
   gl.depthMask(blend <= 1 ? GL_TRUE : GL_FALSE);
 
   shader.uniform("color", tcolor);

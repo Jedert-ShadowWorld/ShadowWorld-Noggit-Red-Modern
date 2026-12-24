@@ -2,6 +2,7 @@
 
 #include <noggit/DetailDoodads.hpp>
 #include <noggit/GroundEffectAsset.hpp>
+#include <noggit/RetailGroundEffects.hpp>
 #include <noggit/application/NoggitApplication.hpp>
 
 #include <noggit/DBC.h>
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace
 {
@@ -151,13 +153,22 @@ void Noggit::DetailDoodads::bumpDbcStamp()
   ++dbc_stamp_counter;
 }
 
-void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderContext context, ChunkDetailDoodads& out)
+void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderContext context,
+                                      ChunkDetailDoodads& out, std::vector<Selection>* trace)
 {
   out.chunk_stamp = chunk->detailDoodadStamp();
   out.dbc_stamp = dbcStamp();
   out.density = density;
   out.revision = ++revision_counter;
+  out.stats = {};
+  if (trace) trace->clear();
+  auto* client = Noggit::Application::NoggitApplication::instance()->clientData();
+  out.retail = client->version() == BlizzardArchive::ClientVersion::RETAIL;
+  // Hold references until replacement placements have reacquired their
+  // models, otherwise editing the only visible owner can restart a load.
+  auto previous_models = std::move(out.models);
   out.models.clear();
+  out.models.reserve(previous_models.size());
   out.placements.clear();
 
   TextureSet* texture_set = chunk->getTextureSet();
@@ -174,7 +185,6 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
     chunk->clearDoodadMappingNeedsUpdate();
   }
 
-  std::uint16_t const* mapping = texture_set->getDoodadMappingBase();
   std::uint8_t const* stencil = texture_set->getDoodadStencilBase();
 
   // client seed: cOffset.x | (cOffset.y << 16) with the global chunk index on
@@ -189,6 +199,7 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
 
   // pass 1: cell picks, random with replacement; duplicates spawn again
   int const D = std::clamp(density, 16, 256);
+  out.stats.picks = D;
   std::uint8_t pick_col[256];
   std::uint8_t pick_row[256];
 
@@ -206,7 +217,8 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
   struct EffectData
   {
     bool valid = false;
-    std::int32_t tbl[16] = {};
+    DoodadChoices choices;
+    std::array<int, 4> splat{};
     std::uint32_t amount = 0;
   };
   std::unordered_map<unsigned int, EffectData> effects;
@@ -227,38 +239,17 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
 
     DBCFile::Record record = gGroundEffectTextureDB.getByID(effect_id);
 
-    std::int32_t ids[4];
-    std::int32_t weights[4];
+    std::array<int, 4> weights;
     for (int k = 0; k < 4; ++k)
     {
-      ids[k] = record.getInt(GroundEffectTextureDB::Doodads + k);
+      data.choices.ids[k] = record.getInt(GroundEffectTextureDB::Doodads + k);
       weights[k] = record.getInt(GroundEffectTextureDB::Weights + k);
+      // SplatDensity is independent of the model count. Keep it available
+      // for trace comparisons rather than suppressing variants with zero.
+      if (trace && out.retail && gGroundEffectTextureDB.getFieldCount() >= EffectFields)
+        data.splat[k] = record.getInt(SplatDensity + k);
     }
-
-    // 16-slot table, stride 13 (coprime with 16 -> scatters runs); the last 16
-    // writes win, the padding cycles the id slots including zeroes
-    int w = 0;
-    int total = 0;
-    for (int k = 0; k < 4; ++k)
-    {
-      std::int32_t weight = weights[k];
-      if (weight <= 0)
-      {
-        continue;
-      }
-      total += weight;
-      while (weight--)
-      {
-        data.tbl[w & 15] = ids[k];
-        w += 13;
-      }
-    }
-    while (total < 16)
-    {
-      data.tbl[w & 15] = ids[total & 3];
-      ++total;
-      w += 13;
-    }
+    data.choices.build(weights, out.retail);
 
     data.amount = record.getUInt(GroundEffectTextureDB::Amount);
     if (!data.amount)
@@ -273,6 +264,7 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
   {
     int index = -1;
     bool align = false;
+    Variation variation;
   };
   std::unordered_map<std::int32_t, DoodadModel> doodad_models;
 
@@ -292,22 +284,23 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
 
     DBCFile::Record record = gGroundEffectDoodadDB.getByID(id);
 
-    bool const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version()
-      == BlizzardArchive::ClientVersion::RETAIL;
-    auto const path = modelReference(record.getString(GroundEffectDoodadDB::Filename), retail);
-    auto const modelId = fileDataId(path, retail);
+    auto const filename = record.getString(GroundEffectDoodadDB::Filename);
+    if (!filename || !*filename) return dm;
+    auto const path = modelReference(filename, out.retail);
+    auto const modelId = fileDataId(path, out.retail);
     auto key = modelId ? BlizzardArchive::Listfile::FileKey(*modelId) : BlizzardArchive::Listfile::FileKey(path);
-    if (modelId) key.deduceOtherComponent(Noggit::Application::NoggitApplication::instance()->clientData()->listfile());
+    if (modelId) key.deduceOtherComponent(client->listfile());
 
     dm.align = record.getUInt(GroundEffectDoodadDB::Flags) & 1;
+    if (out.retail && gGroundEffectDoodadDB.getFieldCount() >= DoodadFields)
+      dm.variation = Variation::fromRow(record.getFloat(SizeMin), record.getFloat(SizeMax),
+                                        record.getFloat(RotationMin), record.getFloat(RotationMax));
     dm.index = static_cast<int>(out.models.size());
     out.models.emplace_back(key, context);
     return dm;
   };
 
-  bool const retail_holes = Noggit::Application::NoggitApplication::instance()->clientData()->version()
-    == BlizzardArchive::ClientVersion::RETAIL;
-  auto const fine_holes = retail_holes ? chunk->getHighResHoleMask() : 0;
+  auto const fine_holes = out.retail ? chunk->getHighResHoleMask() : 0;
 
   // pass 2: per pick, masks -> layer -> effect record -> spawn attempts
   for (int i = 0; i < D; ++i)
@@ -319,15 +312,15 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
     {
       continue;
     }
-    if (retail_holes ? (fine_holes & (std::uint64_t{1} << (row * 8 + col))) != 0
+    if (out.retail ? (fine_holes & (std::uint64_t{1} << (row * 8 + col))) != 0
                      : (chunk->holes & (1 << (4 * (row >> 1) + (col >> 1)))) != 0)
     {
       continue;
     }
 
-    unsigned int const layer = (mapping[row] >> (2 * col)) & 3;
-    // like the client, no bound check against the layer count: unused entries
-    // of the fixed layer array carry effect id 0 and get skipped below
+    ++out.stats.unmasked;
+    unsigned int const layer = texture_set->getDoodadActiveLayerIdAt(col, row);
+    if (layer >= texture_set->num()) continue;
     unsigned int const effect_id = texture_set->getEffectForLayer(layer);
 
     EffectData const& effect = resolve_effect(effect_id);
@@ -336,6 +329,7 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
       continue;
     }
 
+    out.stats.attempts += effect.amount;
     for (std::uint32_t j = 0; j < effect.amount; ++j)
     {
       // both randoms are always consumed, even for attempts rejected below
@@ -345,11 +339,16 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
       float const o_row = r2 * HALF_CELL + HALF_CELL; // [0, CELL] along noggit z
 
       // the doodad pick is deterministic, not random
-      std::int32_t const doodad_id = effect.tbl[(static_cast<std::uint8_t>(i) + static_cast<std::uint8_t>(j)) & 15];
+      unsigned const slot = effect.choices.slot(i, j, effect.amount);
+      std::int32_t const doodad_id = effect.choices.ids[slot];
+      if (trace)
+        trace->push_back({static_cast<unsigned>(i), static_cast<unsigned>(col + row * 8), layer, effect_id,
+                          slot, static_cast<unsigned>(doodad_id), effect.splat[slot], static_cast<std::size_t>(-1)});
       if (!doodad_id)
       {
         continue;
       }
+      ++out.stats.selected;
 
       int const t = (o_col > o_row ? 1 : 0) + ((o_col + o_row > CELL) ? 2 : 0);
       int const cell = col + 8 * row;
@@ -369,8 +368,8 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
       float const local_y = -(o_col + col * CELL);
       float const height = -((local_x * f.a + local_y * f.b + f.d) / f.c);
 
-      float const rot = (rand_signed(rnd) + 1.0f) * 3.1415927f; // [0, 2pi]
-      float const scale = rand_signed(rnd) * 0.33f + 1.0f;      // [0.67, 1.33]
+      float const rot_sample = rand_signed(rnd);
+      float const scale_sample = rand_signed(rnd);
 
       // all randoms of this attempt are consumed; unresolvable ids drop here
       DoodadModel const& dm = resolve_doodad(doodad_id);
@@ -402,23 +401,14 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
       glm::vec3 const& cA = chunk->mccv[base + VTX_A[t]];
       glm::vec3 const& cB = chunk->mccv[base + VTX_B[t]];
       glm::vec3 rgb = cC + bary_w * (cA - cC) + (bary_w * edge_t) * (cB - cA);
-      rgb = glm::min(rgb, glm::vec3(1.0f));
+      rgb = glm::clamp(rgb, glm::vec3(0.f), glm::vec3(1.f));
 
-      // MCSH: a shadowed doodad is darkened to 70% (lit is 65254/65536);
-      // 1.92 maps yards to shadow texels, 64 texels / (8 * CELL) yards
-      float shade = 0.99570f;
-      int sx = std::clamp(static_cast<int>(std::floor((o_col + col * CELL) * 1.92f)), 0, 63);
-      int sy = std::clamp(static_cast<int>(std::floor((o_row + row * CELL) * 1.92f)), 0, 63);
-      if (chunk->_shadow_map[sy * 64 + sx])
-      {
-        shade = 0.70f;
-      }
-      rgb *= shade;
-
+      // Changing draw_shadows does not invalidate cached placements or buffers.
+      auto const shadow = sampleShadow(chunk->_shadow_map, col + o_col / CELL, row + o_row / CELL);
       std::uint32_t const color = (static_cast<std::uint32_t>(rgb.r * 255.f))
                                 | (static_cast<std::uint32_t>(rgb.g * 255.f) << 8)
                                 | (static_cast<std::uint32_t>(rgb.b * 255.f) << 16)
-                                | 0xFF000000u;
+                                | (static_cast<std::uint32_t>(shadow) << 24);
 
       DetailDoodadPlacement placement;
       placement.model_index = static_cast<std::uint16_t>(dm.index);
@@ -426,14 +416,16 @@ void Noggit::DetailDoodads::generate(MapChunk* chunk, int density, NoggitRenderC
       placement.pos = { chunk->xbase + (o_col + col * CELL)
                       , height
                       , chunk->zbase + (o_row + row * CELL) };
-      placement.rot = rot;
-      placement.scale = scale;
+      placement.rot = dm.variation.angle(rot_sample);
+      placement.scale = dm.variation.scale(scale_sample);
       // facet normal converted from client axes to noggit axes
       placement.normal = { -f.b, f.c, -f.a };
       placement.color = color;
       placement.facet_idx = static_cast<std::uint16_t>(4 * cell + t);
 
+      if (trace) trace->back().placement = out.placements.size();
       out.placements.push_back(placement);
+      ++out.stats.resolved;
     }
   }
 }

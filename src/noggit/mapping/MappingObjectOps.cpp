@@ -30,8 +30,6 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <numbers>
-#include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -435,9 +433,27 @@ namespace
 
   QJsonObject scatterModels(MapView& view, QJsonObject const& args)
   {
+    namespace Scatter = Noggit::Mapping::Scatter;
     World& world = *view.getWorld();
     bool const preview = previewRequested(args);
-    auto const path = clientAsset(args, "asset", false);
+    bool const palette = args.contains("assets");
+    if (palette && args.contains("asset"))
+      throw std::runtime_error("Specify either asset or assets, not both.");
+    auto const entries = palette ? args.value("assets").toArray() : QJsonArray{args.value("asset")};
+    if (entries.isEmpty() || entries.size() > Scatter::maxAssets)
+      throw std::runtime_error("assets must contain 1 to 32 distinct .m2 paths.");
+    QJsonArray paths;
+    std::vector<FileKey> keys;
+    std::set<QString> unique;
+    for (auto const& entry : entries)
+    {
+      auto const path = clientAsset(QJsonObject{{"asset", entry}}, "asset", false);
+      auto key = resolveAsset(path);
+      if (!unique.insert(path.toCaseFolded()).second || std::find(keys.begin(), keys.end(), key) != keys.end())
+        throw std::runtime_error("The scatter palette contains a duplicate model.");
+      paths.append(path);
+      keys.push_back(std::move(key));
+    }
 
     auto const point = args.value("center").toArray();
     if (point.size() != 2)
@@ -462,14 +478,13 @@ namespace
     auto const sink_offset = float(args.contains("sink_offset")
       ? number(args.value("sink_offset"), "sink_offset", -1000, 1000) : -0.1);
 
-    auto const key = resolveAsset(path);
-
     struct Placement
     {
       glm::vec3 position{0.f};
       glm::vec3 rotation{0.f};
       float scale = 1.f;
       float slope_degrees = 0.f;
+      int variant = 0;
       std::shared_ptr<SceneObject> instance;
     };
     struct Skips
@@ -487,20 +502,23 @@ namespace
     std::vector<Placement> planned;
     Skips skips;
     int attempts = 0;
-    std::mt19937 generator(static_cast<std::mt19937::result_type>(seed));
-    auto uniform = [&generator]() {
-      return double(generator()) / (double(std::mt19937::max()) + 1.0);
-    };
-    auto tooClose = [&planned, min_spacing](glm::vec3 const& candidate) {
-      float const limit = min_spacing * min_spacing;
-      for (auto const& placement : planned)
+    Scatter::Sampler sampler(seed);
+    Scatter::Spacing spacing(min_spacing);
+    // The local brush paints adjacent stamps. Include only loaded models of
+    // this palette near the disk, leaving the old asset command stamp-local.
+    if (palette && min_spacing > 0.f)
+    {
+      float const reach = radius + min_spacing;
+      world.getModelInstanceStorage().for_each_m2_instance([&](ModelInstance const& instance)
       {
-        float const dx = placement.position.x - candidate.x;
-        float const dz = placement.position.z - candidate.z;
-        if (dx * dx + dz * dz < limit) return true;
-      }
-      return false;
-    };
+        auto const& pos = instance.pos;
+        if (std::abs(pos.x - center.x) > reach || std::abs(pos.z - center.z) > reach)
+          return;
+        auto const& key = instance.instance_model()->file_key();
+        if (std::find(keys.begin(), keys.end(), key) != keys.end())
+          spacing.add(pos.x, pos.z);
+      });
+    }
 
     // Rejection sampling on resident terrain: draw a disk point, reject the same
     // deterministically until a candidate passes spacing, hole/water, slope and
@@ -512,18 +530,14 @@ namespace
       for (int attempt = 0; attempt < maxScatterAttempts && !accepted; ++attempt)
       {
         ++attempts;
-        double const u = uniform();
-        double const v = uniform();
-        float const distance = radius * float(std::sqrt(u));
-        double const angle = 2.0 * std::numbers::pi * v;
-        glm::vec3 position{center.x + distance * float(std::cos(angle)), 0.f,
-                           center.z + distance * float(std::sin(angle))};
+        auto const [dx, dz] = sampler.offset(radius);
+        glm::vec3 position{center.x + dx, 0.f, center.z + dz};
         if (!insideMap(position))
         {
           ++skips.outside_map;
           continue;
         }
-        if (min_spacing > 0.f && tooClose(position))
+        if (spacing.blocked(position.x, position.z))
         {
           ++skips.spacing;
           continue;
@@ -545,9 +559,10 @@ namespace
         // get_ground_height is the editor's canonical snap; sink_offset plants
         // trunks/props slightly into the terrain so they do not float on slopes.
         position.y = world.get_ground_height(position).y + sink_offset;
-        auto const rotation = glm::vec3(0.f, random_yaw ? float(360.0 * uniform()) : 0.f, 0.f);
-        auto const scale = min_scale + (max_scale - min_scale) * float(uniform());
-        auto instance = makeInstance(key, false, view);
+        auto const rotation = glm::vec3(0.f, sampler.yaw(random_yaw), 0.f);
+        auto const scale = sampler.scale(min_scale, max_scale);
+        int const variant = sampler.variant(paths.size());
+        auto instance = makeInstance(keys[variant], false, view);
         std::string error;
         prepareInstance(world, *instance, position, rotation, scale, error);
         if (!error.empty())
@@ -555,7 +570,8 @@ namespace
           ++skips.footprint_not_loaded;
           continue;
         }
-        planned.push_back({position, rotation, scale, probe.slope_degrees, std::move(instance)});
+        spacing.add(position.x, position.z);
+        planned.push_back({position, rotation, scale, probe.slope_degrees, variant, std::move(instance)});
         accepted = true;
       }
       if (!accepted) break;
@@ -566,29 +582,54 @@ namespace
     QJsonArray positions;
     for (auto const& placement : planned)
     {
-      placements.append(QJsonObject{{"position", components(placement.position)},
-                                    {"rotation", components(placement.rotation)},
-                                    {"scale", double(placement.scale)},
-                                    {"slope_degrees", double(placement.slope_degrees)}});
+      QJsonObject item{{"position", components(placement.position)},
+                       {"rotation", components(placement.rotation)},
+                       {"scale", double(placement.scale)},
+                       {"slope_degrees", double(placement.slope_degrees)}};
+      if (palette)
+      {
+        item["palette_index"] = placement.variant;
+        item["asset"] = paths.at(placement.variant);
+      }
+      placements.append(item);
       positions.append(components(placement.position));
       addFootprint(world, tiles, *placement.instance);
     }
+
+    if (!preview && args.contains("expected_placements")
+        && args.value("expected_placements") != QJsonValue(placements))
+      throw std::runtime_error("The scatter preview has changed. Preview again before applying.");
 
     QJsonArray placed_uids;
     bool applied = false;
     if (!preview && !planned.empty())
     {
+      // Validate every new ID before starting the brush so a stale UID
+      // counter cannot leave half a stamp on the map.
+      if (NOGGIT_CUR_ACTION)
+        throw std::runtime_error("Finish the current edit first.");
+      for (auto& placement : planned)
       {
-        Edit action(view, Noggit::ActionFlags::eOBJECTS_ADDED);
-        for (auto& placement : planned)
-        {
-          auto& next = *placement.instance;
-          next.uid = world.mapIndex.newGUID();
-          placed_uids.append(double(world.add_model_instance(
-            std::move(static_cast<ModelInstance&>(next)), true, true)));
-        }
+        auto& next = *placement.instance;
+        next.uid = world.mapIndex.newGUID();
+        if (!next.uid || world.getObjectInstance(next.uid))
+          throw std::runtime_error("Duplicate placement ID. Check map UIDs before placing.");
       }
-      world.wait_for_all_tile_updates();
+      NOGGIT_ACTION_MGR->beginAction(&view, Noggit::ActionFlags::eOBJECTS_ADDED);
+      try
+      {
+        for (auto& placement : planned)
+          placed_uids.append(double(world.add_model_instance(
+            std::move(static_cast<ModelInstance&>(*placement.instance)), true, true)));
+        world.wait_for_all_tile_updates();
+      }
+      catch (...)
+      {
+        NOGGIT_ACTION_MGR->endAction();
+        NOGGIT_ACTION_MGR->undo();
+        throw;
+      }
+      NOGGIT_ACTION_MGR->endAction();
       view.update();
       applied = true;
     }
@@ -602,7 +643,6 @@ namespace
                               {"steep_slope", skips.steep_slope},
                               {"footprint_not_loaded", skips.footprint_not_loaded}};
     QJsonObject result{{"applied", applied},
-                       {"asset", path},
                        {"center", QJsonArray{double(center.x), double(center.z)}},
                        {"radius", double(radius)},
                        {"seed", double(seed)},
@@ -613,6 +653,8 @@ namespace
                        {"tiles", tilesJson(tiles)},
                        {"attempts", attempts},
                        {"skipped", skipped}};
+    if (palette) result["assets"] = paths;
+    else result["asset"] = paths.first();
     if (planned.size() < count) result["unplaced"] = int(count - static_cast<unsigned>(planned.size()));
     if (!preview) result["placed_uids"] = placed_uids;
     return result;

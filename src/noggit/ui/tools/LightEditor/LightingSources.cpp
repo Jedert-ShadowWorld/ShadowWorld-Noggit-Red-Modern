@@ -16,6 +16,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <map>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -115,6 +116,48 @@ void LightEditor::setupRetailLightingSources(QVBoxLayout* layout)
   previewLayout->addWidget(db2);
   previewLayout->addWidget(points);
   previewLayout->addWidget(fog);
+  auto* skybox = new QCheckBox(tr("Sky models and stars"), preview);
+  skybox->setChecked(_map_view->_draw_skybox.get());
+  skybox->setToolTip(tr("Disable to inspect the DB2 sky gradient alone."));
+  connect(skybox, &QCheckBox::toggled, &_map_view->_draw_skybox, &Noggit::BoolToggleProperty::set);
+  connect(&_map_view->_draw_skybox, &Noggit::BoolToggleProperty::changed, skybox, &QCheckBox::setChecked);
+  connect(&_map_view->_draw_skybox, &Noggit::BoolToggleProperty::changed, this, [this] { _map_view->update(); });
+  previewLayout->addWidget(skybox);
+  auto* scenes = new QCheckBox(tr("WDL sky scenes"), preview);
+  scenes->setObjectName("lightingSkyScenes");
+  scenes->setChecked(true);
+  scenes->setEnabled(skybox->isChecked());
+  connect(skybox, &QCheckBox::toggled, scenes, &QCheckBox::setEnabled);
+  connect(scenes, &QCheckBox::toggled, this, [this](bool checked) {
+    if (auto* skies = _world->renderer()->skies().get()) skies->setDrawSkyScenes(checked);
+    _map_view->update();
+  });
+  previewLayout->addWidget(scenes);
+  _zoneCondition = new QComboBox(preview);
+  _zoneCondition->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  _zoneCondition->setToolTip(tr("Preview ZoneLight and WDL sky scenes for one PlayerConditionID. Camera bookmarks remember this choice."));
+  _zoneCondition->hide();
+  connect(_zoneCondition, qOverload<int>(&QComboBox::activated), this, [this](int) {
+    if (auto* skies = _world->renderer()->skies().get())
+    {
+      skies->setPreviewCondition(_zoneCondition->currentData().toUInt());
+      _map_view->update();
+    }
+  });
+  previewLayout->addWidget(_zoneCondition);
+  auto* details = new QCheckBox(tr("Show active atmosphere"), preview);
+  details->setObjectName("lightingSkyDetails");
+  previewLayout->addWidget(details);
+  _skyDetails = new QLabel(preview);
+  _skyDetails->setWordWrap(true);
+  _skyDetails->setTextFormat(Qt::PlainText);
+  _skyDetails->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  _skyDetails->hide();
+  previewLayout->addWidget(_skyDetails);
+  connect(details, &QCheckBox::toggled, this, [this](bool checked) {
+    _skyDetails->setVisible(checked);
+    if (checked) refreshRetailLightingSource();
+  });
   layout->insertWidget(4, preview);
   connect(fog, &QCheckBox::toggled, &_map_view->_draw_fog, &Noggit::BoolToggleProperty::set);
   connect(&_map_view->_draw_fog, &Noggit::BoolToggleProperty::changed, fog, &QCheckBox::setChecked);
@@ -186,6 +229,7 @@ void LightEditor::setupRetailLightingSources(QVBoxLayout* layout)
   };
   addTerrainToggle(tr("Vertex colors (MCCV)"), &_map_view->_draw_vertex_color);
   addTerrainToggle(tr("Baked shadows (MCSH)"), &_map_view->_draw_baked_shadows);
+  addTerrainToggle(tr("Dynamic shadows (preview only)"), &_map_view->_draw_dynamic_shadows);
   auto* painter = new QPushButton(tr("Open Shader Painter"), _retail_adt_controls);
   terrainLayout->addWidget(painter);
   connect(painter, &QPushButton::clicked, this, [this]
@@ -248,6 +292,26 @@ void LightEditor::refreshRetailLightingSource()
   if (!_retail_source)
     return;
   auto const* project = Project::CurrentProject::get();
+  // The tool is constructed before WorldRender initializes its Skies.
+  if (auto* skies = _world->renderer()->skies().get(); skies && _zoneCondition && !_zoneCondition->count())
+  {
+    std::map<unsigned, std::string> conditions;
+    for (auto const& zone : skies->zoneLightsWotlk)
+      if (zone.playerConditionId) conditions.try_emplace(zone.playerConditionId, zone.name);
+    for (auto const& [scene, ids] : skies->sceneConditions())
+      for (auto const id : ids) conditions.try_emplace(id, "WDL SkyScene " + std::to_string(scene));
+    _zoneCondition->addItem(tr("Unconditional lighting only"), 0u);
+    for (auto const& [id, name] : conditions)
+      _zoneCondition->addItem(QString::number(id) + " - " + QString::fromStdString(name), id);
+    _zoneCondition->setCurrentIndex(_zoneCondition->findData(skies->previewCondition()));
+    _zoneCondition->setVisible(!conditions.empty());
+  }
+  if (auto* skies = _world->renderer()->skies().get(); skies && _skyDetails && !_skyDetails->isHidden())
+  {
+    auto text = skies->previewDescription();
+    if (!_map_view->_draw_skybox.get()) text.prepend(tr("Sky models disabled\n"));
+    if (text != _skyDetails->text()) _skyDetails->setText(text);
+  }
   auto const map = QString::fromStdString(_world->basename);
   auto const source = _retail_source->currentIndex();
   _retail_export->setVisible(source == Db2);
@@ -308,7 +372,7 @@ void LightEditor::refreshRetailLightingSource()
     case SkyScenes:
       relative = QString("world/maps/%1/%1.wdl").arg(map);
       fileId = _world->mapIndex.retailMapWdlFileDataId();
-      _retail_source_help->setText(tr("WDL contains the terrain horizon and can also carry sky-scene M2 placements, conditions and schedules.\n\nThe current editor preserves those scene sections when rebuilding the terrain horizon. Scene editing and conditional scene preview are still pending. Existing client-patch tools must retain the scene references and update WDL offsets when changing section sizes."));
+      _retail_source_help->setText(tr("Use Preview Layers to compare WDL sky scenes with the DB2 sky. Select a PlayerConditionID for a conditional scene and enable Show active atmosphere to inspect it.\n\nPreview supports LightParams, LightSkybox and ZoneLight conditions. Scheduled objects and scenes requiring player area data stay hidden. Rebuilding the horizon preserves scene records."));
       break;
     case FogVolumes:
       relative = QString("world/maps/%1/%1_fogs.wdt").arg(map);

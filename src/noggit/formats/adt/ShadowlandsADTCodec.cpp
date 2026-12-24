@@ -203,6 +203,9 @@ namespace Noggit::Formats::ADT
       unsigned collapsed_cells = 0;
       std::uint32_t chunk_x = 0;
       std::uint32_t chunk_y = 0;
+      std::optional<Noggit::Formats::ADT::PredominantFactors> liveFactors;
+      bool layersPreserved = false;
+      bool preserveNormals = false;
     };
 
     using CellTerrainWeights = std::array<std::array<unsigned, 16>, 64>;
@@ -388,6 +391,8 @@ namespace Noggit::Formats::ADT
         legacy, legacy_sub_begin, legacy_chunk.payload + legacy_chunk.size, "legacy MCNK", true);
       auto const preserved_layers = texture_remap
         ? preservedTextureLayers(modern, modern_subs, legacy, legacy_subs, *texture_remap) : std::nullopt;
+      if (texture_remap && slot_changes)
+        slot_changes->layersPreserved = preserved_layers.has_value();
 
       if (texture_remap && !preserved_layers && slot_changes)
       {
@@ -416,6 +421,13 @@ namespace Noggit::Formats::ADT
       if (!root_part) hadTexShadow = savedMask != nullptr;
       if (shadowEdit)
       {
+        constexpr auto mcnr = fourcc('M','C','N','R');
+        if (root_part && slot_changes && slot_changes->preserveNormals && find_chunk(modern_subs, mcnr))
+          replaceable.erase(mcnr);
+        constexpr auto mcse = fourcc('M','C','S','E');
+        auto const* editedSounds = find_chunk(legacy_subs, mcse);
+        if (root_part && !find_chunk(modern_subs, mcse) && editedSounds && !editedSounds->size)
+          replaceable.erase(mcse);
         replaceable.erase(mcsh);
         if ((savedMask && (savedMask->size != 512 || std::ranges::count(modern_subs, mcsh, &ChunkView::magic) != 1))
             || (editedMask && (editedMask->size != 512 || std::ranges::count(legacy_subs, mcsh, &ChunkView::magic) != 1)))
@@ -475,7 +487,21 @@ namespace Noggit::Formats::ADT
         });
         bool const needsPlane = slot_changes && slot_changes->supported
           && (factors || std::ranges::any_of(slot_changes->target, [](int slot) { return slot >= 4; }));
-        if (slot_changes && slot_changes->moved && (opaque || needsPlane))
+        if (slot_changes && slot_changes->liveFactors)
+        {
+          // The edit state already matches the serialized MCLY slot order,
+          // including a paint-only change or an undo after an earlier save.
+          using Noggit::Formats::ADT::PredominantMap;
+          if (!slot_changes->supported || !PredominantMap::validPlane(*slot_changes->liveFactors)
+              || (factors && (std::ranges::count(modern_subs, mptx, &ChunkView::magic) != 1
+                  || !PredominantMap::validPlane(std::span(modern).subspan(factors->payload, factors->size)))))
+            throw std::runtime_error("Cannot update unverified MPTX in ROOT chunk ("
+              + std::to_string(modern_header.ix) + "," + std::to_string(modern_header.iy) + ").");
+          remappedFactors = *slot_changes->liveFactors;
+          std::copy(std::begin(legacy_header.doodadMapping), std::end(legacy_header.doodadMapping),
+                    std::begin(modern_header.doodadMapping));
+        }
+        else if (slot_changes && slot_changes->moved && (opaque || needsPlane))
         {
           auto const describe = " in ROOT chunk (" + std::to_string(modern_header.ix) + ","
                               + std::to_string(modern_header.iy) + ").";
@@ -560,6 +586,15 @@ namespace Noggit::Formats::ADT
         if (replacement)
         {
           append_range(payload, legacy, replacement->offset, replacement->payload + replacement->size);
+          // The vertex painter only edits BGR. The legacy bridge emits zero
+          // for the fourth byte even when the native vertex has other data.
+          if (root_part && shadowEdit && current.magic == fourcc('M','C','C','V')
+              && current.size == 145 * 4 && replacement->size == current.size)
+          {
+            auto const start = payload.size() - current.size;
+            for (std::size_t i = 3; i < current.size; i += 4)
+              payload[start + i] = modern[current.payload + i];
+          }
           emitted.insert(current.magic);
         }
         else
@@ -2893,7 +2928,8 @@ namespace Noggit::Formats::ADT
     RetailObjectTransfer::WmoSources const* wmo_sources,
     derived_save_policy derived, RetailShadowEdits const& shadowEdits,
     TextureParameterEdits const& textureParameters, SplitAdtSave::TileParts* staged,
-    RetailObjectTransfer::ModelSources const* model_sources, RetailObjectTransfer::SaveResult* objectResult)
+    RetailObjectTransfer::ModelSources const* model_sources, RetailObjectTransfer::SaveResult* objectResult,
+    RetailPredominantEdits const& predominantEdits, RetailNormalEdits const* normalEdits)
   {
     auto const* edits = Noggit::Application::NoggitApplication::instance()->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL
       ? &shadowEdits : nullptr;
@@ -2917,6 +2953,15 @@ namespace Noggit::Formats::ADT
     std::array<bool, 256> texShadowMaps{};
     std::array<PredominantSlotChanges, 256> slot_changes{};
     auto tex0 = rewrite_mcnks(old_tex0, legacy_adt, false, edits, texShadowMaps, edits ? &texture_remap : nullptr, &slot_changes);
+    for (std::size_t i = 0; i < slot_changes.size(); ++i)
+    {
+      slot_changes[i].preserveNormals = edits && normalEdits && !(*normalEdits)[i];
+      if (!predominantEdits[i]) continue;
+      if (!verifiedPredominantLayout)
+        throw std::runtime_error("Cannot serialize MPTX for an unverified build.");
+      slot_changes[i].supported = true;
+      slot_changes[i].liveFactors = predominantEdits[i];
+    }
     auto root = rewrite_mcnks(backing.part(ShadowlandsADTPart::Root).bytes, legacy_adt, true, edits, texShadowMaps, nullptr, &slot_changes);
     auto obj0 = backing.part(ShadowlandsADTPart::Obj0).bytes;
 
@@ -2926,6 +2971,11 @@ namespace Noggit::Formats::ADT
       if (auto const* replacement = find_chunk(legacy_chunks, magic))
         root = replace_top_level_chunk(root, magic, chunk_bytes(legacy_adt, *replacement));
     }
+    // The legacy writer sorts the palette by filename. A ROOT-only edit (e.g. a
+    // grass stroke) must not reorder MDID, reindex MCLY or drop unused records.
+    bool keepNativeTextures = edits && newMaterialIds.empty()
+      && std::ranges::all_of(slot_changes, &PredominantSlotChanges::layersPreserved)
+      && std::ranges::all_of(shadowEdits, [](auto edit) { return edit == ShadowEdit::Preserve; });
     for (auto const magic : {fourcc('M','H','I','D'), fourcc('M','T','X','P')})
     {
       auto const* table = find_chunk(old_chunks, magic);
@@ -2942,12 +2992,19 @@ namespace Noggit::Formats::ADT
           table ? std::span<std::uint8_t const>(old_tex0.data() + table->payload, table->size)
                 : std::span<std::uint8_t const>{}, default_record);
         if (parameters && !textureParameters.empty())
+        {
+          auto const before = records;
           applyTextureParameterEdits(records, texture_ids, textureParameters);
+          keepNativeTextures = keepNativeTextures && table && records == before;
+        }
         tex0 = replace_top_level_chunk(tex0, magic, make_chunk(magic, records));
       }
     }
-    tex0 = replace_top_level_chunk(
-      tex0, fourcc('M','D','I','D'), make_chunk(fourcc('M','D','I','D'), uint32_payload(texture_ids)));
+    if (keepNativeTextures)
+      tex0 = old_tex0;
+    else
+      tex0 = replace_top_level_chunk(
+        tex0, fourcc('M','D','I','D'), make_chunk(fourcc('M','D','I','D'), uint32_payload(texture_ids)));
 
     auto const version = Noggit::Application::NoggitApplication::instance()->clientData()->version();
     bool const retail_objects = version == BlizzardArchive::ClientVersion::RETAIL

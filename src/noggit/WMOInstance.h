@@ -2,6 +2,8 @@
 #pragma once
 #include <noggit/SceneObject.hpp>
 #include <noggit/WMO.h>
+#include <noggit/ModelInstance.h>
+#include <noggit/formats/WmoDoodads.hpp>
 #include <noggit/ContextObject.hpp>
 #include <noggit/formats/adt/RetailObjectTransfer.hpp>
 
@@ -46,7 +48,8 @@ private:
 
   uint16_t _doodadset;
   std::map<int, std::pair<glm::vec3, glm::vec3>> group_extents;
-  std::map<uint32_t, std::vector<wmo_doodad_instance>> _doodads_per_group;
+  Noggit::Format::WmoDoodads<wmo_doodad_instance> _doodads;
+  bool prepare_doodads(bool draw_hidden_models);
   bool _need_doodadset_update = true;
   bool _update_group_extents = false;
   bool _need_recalc_extents = true;
@@ -106,5 +109,13 @@ public:
                                                        , display_mode display
                                                        );
 
-  std::map<uint32_t, std::vector<wmo_doodad_instance>>* get_doodads(bool draw_hidden_models);
+  template<class Visit>
+  void visit_doodads(bool draw_hidden_models, bool draw_exterior, Visit visit)
+  {
+    if (!prepare_doodads(draw_hidden_models)) return;
+    if (draw_exterior)
+      _doodads.forEach(visit);
+    else
+      _doodads.forEachVisible([&](std::size_t i) { return wmo->groups[i].is_indoor(); }, visit);
+  }
 };

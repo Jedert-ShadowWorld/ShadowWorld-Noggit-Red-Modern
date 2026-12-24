@@ -2,12 +2,13 @@
 
 #include "GetTile.hpp"
 
+#include <noggit/MapTile.h>
 #include <noggit/ui/tools/NodeEditor/Nodes/BaseNode.inl>
 #include <noggit/ui/tools/NodeEditor/Nodes/DataTypes/GenericData.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/Scene/NodesContext.hpp>
 #include <noggit/ActionManager.hpp>
 #include <noggit/Action.hpp>
-#include <noggit/World.h>
+#include <noggit/map_index.hpp>
 
 #include <external/NodeEditor/include/nodes/Node>
 
@@ -31,15 +32,15 @@ GetTileNode::GetTileNode()
 
 void GetTileNode::compute()
 {
-  World* world = gCurrentContext->getWorld();
+  auto& mapIndex = gCurrentContext->getMapIndex();
   gCurrentContext->getViewport()->makeCurrent();
   OpenGL::context::scoped_setter const _ (::gl, gCurrentContext->getViewport()->context());
 
   auto xy_data = defaultPortData<Vector3DData>(PortType::In, 1);
   glm::vec2 const& xy = xy_data->value();
 
-  world->mapIndex.loadTile(TileIndex(xy.x, xy.y));
-  MapTile* tile = world->mapIndex.getTile(TileIndex(xy.x, xy.y));
+  mapIndex.loadTile(TileIndex(xy.x, xy.y));
+  MapTile* tile = mapIndex.getTile(TileIndex(xy.x, xy.y));
 
   if (!tile)
   {
@@ -53,7 +54,7 @@ void GetTileNode::compute()
     tile->wait_until_loaded();
   }
 
-  world->mapIndex.setChanged(tile);
+  mapIndex.setChanged(tile);
 
   for (int i = 0; i < 16; ++i)
   {

@@ -4,8 +4,11 @@
 #define NOGGIT_WMOGROUPRENDER_HPP
 
 #include <noggit/rendering/BaseRender.hpp>
+#include <memory>
 #include <opengl/scoped.hpp>
 #include <array>
+#include <vector>
+#include <glm/glm.hpp>
 
 namespace OpenGL::Scoped
 {
@@ -21,6 +24,9 @@ class WMOGroup;
 
 namespace Noggit::Rendering
 {
+  class DynamicShadows;
+  class WMOGroupRender;
+
   struct WMORenderBatch
   {
     std::uint32_t flags;
@@ -48,7 +54,9 @@ namespace Noggit::Rendering
     eWMOBatch_Collision = 0x10,
     eWMOBatch_SIDN = 0x20,
     eWMOBatch_RetailMaterials = 0x40,
-    eWMOBatch_NoEnvironment = 0x80
+    eWMOBatch_NoEnvironment = 0x80,
+    eWMOBatch_OutdoorTransition = 0x20000,
+    eWMOBatch_TerrainTransition = 0x40000
   };
   // Retail flags bits 8..16 indicate absent on-disk texture slots 0..8.
 
@@ -59,24 +67,70 @@ namespace Noggit::Rendering
     std::uint32_t index_count = 0;
     std::uint32_t n_used_samplers = 0;
     bool backface_cull = false;
+    bool terrain_transition = false;
     int blend_mode = -1; // Legacy groups retain their existing caller-owned state.
+    glm::vec3 sort_center{};
+
+    bool canQueueOpaque() const { return !terrain_transition && (blend_mode == 0 || blend_mode == 1); }
+  };
+
+  // Only non-depth-writing Retail materials need the late pass. The terrain
+  // transition and alpha-key batches must still populate the opaque depth.
+  constexpr bool wmoTransparent(int mode)
+  {
+    return mode >= 2 && mode <= 13 && mode != 8 && mode != 9;
+  }
+
+  struct WmoTransparency
+  {
+    struct Item
+    {
+      WMOGroupRender const* group;
+      WMOCombinedDrawCall const* call;
+      glm::mat4 transform;
+      std::array<glm::vec3, 3> ambient;
+      float viewZ;
+    };
+
+    // Resources belong to the same visible instances as the liquid list.
+    // Consume this queue within WorldRender::draw, before any tile unload.
+    std::vector<Item> items;
+    std::vector<Item> terrain;
+    bool empty() const { return items.empty(); }
+    bool hasTerrain() const { return !terrain.empty(); }
+    void drawTerrain(OpenGL::Scoped::use_program& shader);
+    void draw(OpenGL::Scoped::use_program& shader);
+
+  private:
+    static void composite(OpenGL::Scoped::use_program& shader, std::vector<Item>& queue);
   };
 
   class WMOGroupRender : public BaseRender
   {
+    friend class DynamicShadows;
+    friend struct WmoTransparency;
+
   public:
     WMOGroupRender(WMOGroup* wmo_group);
 
     void upload() override;
 
+    // Only switch away from the primary mesh once all LOD texture bindings
+    // and buffers are usable. A pending texture permits a later retry.
+    bool prepare()
+    {
+      if (!_uploaded && !_upload_attempted) upload();
+      return _uploaded;
+    }
+    bool uploadFailed() const { return !_uploaded && _upload_attempted; }
+
     void unload() override;
 
     void draw( OpenGL::Scoped::use_program& wmo_shader
-        , math::frustum const& frustum
-        , const float& cull_distance
-        , const glm::vec3& camera
-        , bool draw_fog
-        , bool world_has_skies
+        , glm::mat4 const& model_view
+        , glm::mat4 const& transform
+        , std::array<glm::vec3, 3> const& ambient
+        , WmoTransparency* transparency
     );
 
     void initRenderBatches();
@@ -112,6 +166,7 @@ namespace Noggit::Rendering
 
     GLuint _render_batch_tex = 0;
 
+    std::shared_ptr<struct SharedMesh> _shared_mesh;
     bool _uploaded = false;
     bool _reload_before_upload = false;
     bool _upload_attempted = false;

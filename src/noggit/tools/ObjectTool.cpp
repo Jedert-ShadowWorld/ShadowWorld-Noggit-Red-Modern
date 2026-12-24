@@ -1,6 +1,17 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
+#include <QCheckBox>
+#include <QDialog>
+#include <noggit/ui/ObjectHints.hpp>
+#include <noggit/ui/VolumeSelect.hpp>
+#include <noggit/ui/ModuleSnap.hpp>
+#include <QSignalBlocker>
 #include "ObjectTool.hpp"
+#include "ScatterBrush.hpp"
+#include "ObjectPath.hpp"
+#include <QComboBox>
+#include <QTabBar>
+#include <QVBoxLayout>
 
 #include <noggit/ActionManager.hpp>
 #include <noggit/MapView.h>
@@ -20,6 +31,7 @@
 
 #include <QDateTime>
 #include <QMessageBox>
+#include <QMenu>
 #include <QSettings>
 
 #include <fstream>
@@ -34,7 +46,8 @@ namespace Noggit
 
     ObjectTool::~ObjectTool()
     {
-        delete _objectEditor;
+        delete _hints;
+        delete _panel;
     }
 
     unsigned int ObjectTool::actionModality() const
@@ -85,7 +98,56 @@ namespace Noggit
             , &_move_model_snap_to_objects
             , mv
         );
-        toolPanel->registerTool(this, _objectEditor);
+        _panel = new QWidget(mv);
+        auto* layout = new QVBoxLayout(_panel);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setAlignment(Qt::AlignTop);
+        _pages = new QTabBar(_panel);
+        _pages->setObjectName("objectPages");
+        _pages->setStyleSheet("QTabBar#objectPages::tab { min-width: 24px; padding: 4px 5px; }");
+        _pages->addTab(QObject::tr("Objects"));
+        _pages->addTab(QObject::tr("Scatter"));
+        _pages->addTab(QObject::tr("Path"));
+        _pages->addTab(QObject::tr("Select / Join"));
+        _pages->setTabToolTip(2, QObject::tr("Draw a row of walls, towers or other models."));
+        _pages->setTabToolTip(3, QObject::tr("Select objects on a floor or snap two existing objects together."));
+        _path = new ObjectPath(*mv, *_objectEditor, _panel);
+        _scatter = new ScatterBrush(*mv, *_objectEditor, _panel);
+        _arrange = new QWidget(_panel);
+        auto* arrange = new QVBoxLayout(_arrange);
+        arrange->setContentsMargins(4, 2, 4, 4);
+        _volume = new Ui::VolumeSelect(*mv, _arrange);
+        _snap = new Ui::ModuleSnap(*mv, _arrange);
+        _operation = new QComboBox(_arrange);
+        _operation->setObjectName("objectOperation");
+        _operation->addItems({QObject::tr("Select objects by floor"),QObject::tr("Join two objects")});
+        arrange->addWidget(_operation);
+        _snap->hide();
+        QObject::connect(_operation, qOverload<int>(&QComboBox::currentIndexChanged), _arrange, [this,mv](int index) {
+            _volume->setVisible(index == 0);
+            _snap->setVisible(index == 1);
+            mv->update();
+        });
+        arrange->addWidget(_volume);
+        arrange->addWidget(_snap);
+        arrange->addStretch();
+        _arrange->hide();
+        auto* hints = new QCheckBox(QObject::tr("Show viewport hints"), _panel);
+        hints->setObjectName("showObjectHints");
+        hints->setChecked(mv->settings()->value("map_view/object_hints", true).toBool());
+        _hints = new Ui::ObjectHints(*mv, *_pages, *_scatter, *_path, *_operation, *hints);
+        QObject::connect(hints, &QCheckBox::toggled, _panel, [mv](bool on) {
+            mv->settings()->setValue("map_view/object_hints", on);
+        });
+        layout->addWidget(_pages);
+        layout->addWidget(hints);
+        layout->addWidget(_objectEditor);
+        layout->addWidget(_path);
+        _path->hide();
+        layout->addWidget(_arrange);
+        layout->addWidget(_scatter);
+        _scatter->hide();
+        toolPanel->registerTool(this, _panel);
 
         /* Additional tools */
 
@@ -131,13 +193,43 @@ namespace Noggit
             _objectEditor->update_selection_ui();
             });
 
+        QObject::connect(_pages, &QTabBar::currentChanged, _panel, [this, mv](int)
+        {
+            onFocusLost();
+            _mh = _mv = _rh = _rv = 0.f;
+            _area_selection->hide();
+            _objectEditor->setVisible(_pages->currentIndex() == 0);
+            _arrange->setVisible(_pages->currentIndex() == 3);
+            _path->setVisible(pathActive());
+            _scatter->setVisible(scatterActive());
+            if (_pages->currentIndex() != 0)
+            {
+                QSignalBlocker blocker{ _object_palette_dock };
+                hidePopups();
+            }
+            _scatter->setActive(scatterActive() && mv->get_editing_mode() == editing_mode::object);
+            if (mv->get_editing_mode() == editing_mode::object)
+                onSelected();
+            mv->update();
+        });
+
         using AssetBrowser = Noggit::Ui::Tools::AssetBrowser::Ui::AssetBrowserWidget;
-        QObject::connect(mapView()->getAssetBrowserWidget(), &AssetBrowser::selectionChanged, [=](std::string const& path) {
-            if (_objectEditor->isVisible()) _objectEditor->copy(path);
+        QObject::connect(mapView()->getAssetBrowserWidget(), &AssetBrowser::selectionChanged, _panel, [this](std::string const& path) {
+            if (scatterActive())
+                _scatter->selectSource(path);
+            else if (pathActive())
+                _path->selectSource(path);
+            else if (_objectEditor->isVisible())
+                _objectEditor->copy(path);
             });
 
-        QObject::connect(_object_palette, &Ui::ObjectPalette::selected, [=](std::string str) {
-            _objectEditor->copy(str);
+        QObject::connect(_object_palette, &Ui::ObjectPalette::selected, _panel, [this](std::string str) {
+            if (scatterActive())
+                _scatter->selectSource(str);
+            else if (pathActive())
+                _path->selectSource(str);
+            else
+                _objectEditor->copy(str);
             });
     }
 
@@ -145,13 +237,54 @@ namespace Noggit
     {
         return
         {
-            .radius = _objectEditor->brushRadius(),
+            .radius = brushRadius(),
         };
     }
 
     float ObjectTool::brushRadius() const
     {
-        return _objectEditor->brushRadius();
+        return pathActive() ? 0.f : scatterActive() ? _scatter->cursorRadius() : _objectEditor->brushRadius();
+    }
+
+    bool ObjectTool::scatterActive() const
+    {
+        return _pages && _pages->currentIndex() == 1;
+    }
+
+    bool ObjectTool::pathActive() const
+    {
+        return _pages && _pages->currentIndex() == 2;
+    }
+
+    bool ObjectTool::placementActive() const
+    {
+        return scatterActive() || pathActive();
+    }
+
+    void ObjectTool::postRender()
+    {
+        if (scatterActive())
+            _scatter->render();
+        else if (pathActive())
+            _path->render();
+        else if (_pages && _pages->currentIndex() == 3)
+        {
+            if (_operation->currentIndex() == 0) _volume->render();
+            else _snap->render();
+        }
+    }
+
+    void ObjectTool::unload()
+    {
+        if (_scatter)
+            _scatter->unload();
+        if (_path)
+            _path->unload();
+        if (_volume)
+            _volume->unload();
+        if (_snap)
+            _snap->unload();
+        Tool::unload();
     }
 
     bool ObjectTool::useMultiselectionPivot() const
@@ -168,10 +301,11 @@ namespace Noggit
     {
         addMenuTitle(menu, name());
 
-        addMenuItem(menu, "Last M2 from WMV", QKeySequence{ "Shift+V" }, [this] { _objectEditor->import_last_model_from_wmv(eMODEL); });
-        addMenuItem(menu, "Last WMO from WMV", QKeySequence{ "Alt+V" }, [this] { _objectEditor->import_last_model_from_wmv(eWMO); });
-        addMenuItem(menu, "Helper models", [this] {_objectEditor->helper_models_widget->show(); });
+        addMenuItem(menu, "Last M2 from WMV", QKeySequence{ "Shift+V" }, [this] { if (!placementActive()) _objectEditor->import_last_model_from_wmv(eMODEL); });
+        addMenuItem(menu, "Last WMO from WMV", QKeySequence{ "Alt+V" }, [this] { if (!placementActive()) _objectEditor->import_last_model_from_wmv(eWMO); });
+        addMenuItem(menu, "Helper models", [this] { if (!placementActive()) _objectEditor->helper_models_widget->show(); });
         addMenuItem(menu, "Align and space between first and last selected objects", [this] {
+            if (placementActive()) return;
             auto& view = *mapView();
             try
             {
@@ -193,11 +327,33 @@ namespace Noggit
 
     void ObjectTool::registerContextMenuItems(QMenu* menu)
     {
+        if (placementActive())
+            return;
+
         auto world = mapView()->getWorld();
         addMenuTitle(menu, name());
 
         bool has_selected_objects = world->get_selected_model_count();
         bool has_copied_objects = _objectEditor->clipboardSize();
+
+        if (has_selected_objects)
+        {
+            if (world->get_selected_model_count() == 1)
+            {
+                using namespace Mapping::PathLayout;
+                auto* pathMenu = menu->addMenu(QObject::tr("Use selected in Path"));
+                QStringList roles{QObject::tr("Repeat"), QObject::tr("Start"), QObject::tr("Between"), QObject::tr("End")};
+                for (auto role : {Section,Start,Between,End})
+                    pathMenu->addAction(roles.at(role), _panel, [this,role] {
+                        if (_path->useSelection(role)) _pages->setCurrentIndex(2);
+                    });
+            }
+            auto selected = world->get_selected_objects();
+            if (std::any_of(selected.begin(),selected.end(),[](auto* obj){ return obj->which() == eMODEL; }))
+                menu->addAction(QObject::tr("Add selected M2 to Scatter"), _panel, [this] {
+                    if (_scatter->useSelection()) _pages->setCurrentIndex(1);
+                });
+        }
 
         addMenuItem(menu, "Copy Object(s)", QKeySequence::Copy, has_selected_objects, [=] { _objectEditor->copy_current_selection(world); });
         addMenuItem(menu, "Paste Object(s)", QKeySequence::Paste, has_copied_objects, [=] {
@@ -499,22 +655,44 @@ namespace Noggit
                 });
     }
 
+    bool ObjectTool::draftKey(int key, Qt::KeyboardModifiers mods)
+    {
+        if (pathActive()) return _path->draftKey(key, mods);
+        if (scatterActive()) return _scatter->draftKey(key, mods);
+        return false;
+    }
+
     void ObjectTool::onSelected()
     {
+        _scatter->setActive(scatterActive());
+        if (placementActive())
+        {
+            mapView()->disableGizmoBar();
+            if (scatterActive()) _scatter->selectSource(mapView()->getAssetBrowserWidget()->getFilename());
+            return;
+        }
+        if (!mapView()->isUiHidden())
+            mapView()->enableGizmoBar();
         _object_palette_dock->setVisible(!mapView()->isUiHidden() && mapView()->settings()->value("map_view/object_palette", false).toBool());
     }
 
     void ObjectTool::onDeselected()
     {
+      _scatter->setActive(false);
+      _path->stopDrag();
+      _volume->cancelPick();
+      _hints->hide();
       QSignalBlocker blocker{ _object_palette_dock };
-      _objectEditor->modelImport->hide();
-      _objectEditor->rotationEditor->hide();
-      _object_palette_dock->hide();
+      hidePopups();
       _moveObject = false;
     }
 
     void ObjectTool::onTick(float deltaTime, TickParameters const& params)
     {
+        _hints->refresh(useMultiselectionPivot());
+        if (placementActive())
+            return;
+
         unsigned action_modality = 0;
 
         float numpad_moveratio = 0.001f;
@@ -781,6 +959,18 @@ namespace Noggit
 
     void ObjectTool::onMousePress(MousePressParameters const& params)
     {
+        if (scatterActive())
+        {
+            if (params.button == Qt::LeftButton && !params.mod_space_down && !NOGGIT_CUR_ACTION)
+                _scatter->beginDrag(params.mouse_position, params.mod_ctrl_down);
+            return;
+        }
+        if (pathActive())
+        {
+            if (params.button == Qt::LeftButton && !params.mod_space_down && !NOGGIT_CUR_ACTION)
+                _path->press(params.mouse_position, params.mod_ctrl_down, params.mod_alt_down);
+            return;
+        }
         if (params.button == Qt::MouseButton::LeftButton && !params.mod_ctrl_down)
         {
             _area_selection->setGeometry(QRect(_drag_start_pos, QSize()));
@@ -797,6 +987,16 @@ namespace Noggit
 
     void ObjectTool::onMouseRelease(MouseReleaseParameters const& params)
     {
+        if (placementActive())
+        {
+            if (params.button == Qt::LeftButton)
+            {
+                if (pathActive()) _path->release(params.mouse_position);
+                else _scatter->endDrag(params.mouse_position);
+            }
+            return;
+        }
+
         if (params.button == Qt::MouseButton::MiddleButton)
         {
             _moveObject = false;
@@ -831,6 +1031,16 @@ namespace Noggit
 
     void ObjectTool::onMouseMove(MouseMoveParameters const& params)
     {
+        if (placementActive())
+        {
+            if (params.left_mouse)
+            {
+                if (pathActive()) _path->moveNode(params.mouse_position);
+                else _scatter->dragTo(params.mouse_position);
+            }
+            return;
+        }
+
         auto mapView = this->mapView();
         if (_moveObject)
         {
@@ -884,6 +1094,8 @@ namespace Noggit
 
     void ObjectTool::hidePopups()
     {
+        if (auto* library = mapView()->findChild<QDialog*>("prefabLibrary", Qt::FindDirectChildrenOnly))
+            library->hide();
         _objectEditor->modelImport->hide();
         _objectEditor->rotationEditor->hide();
         _objectEditor->helper_models_widget->hide();
@@ -892,6 +1104,8 @@ namespace Noggit
 
     void ObjectTool::onFocusLost()
     {
+        if (_scatter) _scatter->stopDrag();
+        if (_path) _path->stopDrag();
         _keyx = 0;
         _keyz = 0;
         _keyy = 0;
@@ -903,29 +1117,45 @@ namespace Noggit
     void ObjectTool::setupHotkeys()
     {
         auto mapView = this->mapView();
+        auto objectInput = [this, mapView] {
+            return !placementActive() && mapView->get_editing_mode() == editing_mode::object;
+        };
+        auto idleObjectInput = [objectInput] { return objectInput() && !NOGGIT_CUR_ACTION; };
 
+        addHotkey("deleteSelection"_hash, Hotkey{
+            .onPress = [this] { _path->removeNode(); },
+            .condition = [this, mapView] {
+                return mapView->get_editing_mode() == editing_mode::object && pathActive() && !NOGGIT_CUR_ACTION;
+            }
+        });
+
+        auto modelInput = [mapView] {
+            return mapView->get_editing_mode() == editing_mode::object && !NOGGIT_CUR_ACTION;
+        };
         addHotkey("copySelection"_hash, Hotkey{
             .onPress = [=] { _objectEditor->copy_current_selection(mapView->getWorld()); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object && !NOGGIT_CUR_ACTION; },
+            .condition = modelInput,
             });
 
         addHotkey("paste"_hash, Hotkey{
             .onPress = [=] {
+                if (pathActive()) return _path->pasteSource();
+                if (scatterActive()) return _scatter->pasteSource();
                 NOGGIT_ACTION_MGR->beginAction(mapView, Noggit::ActionFlags::eOBJECTS_ADDED);
                 _objectEditor->pasteObject(mapView->cursorPosition(), mapView->getCamera()->position, mapView->getWorld(), &_object_paste_params);
                 NOGGIT_ACTION_MGR->endAction();
             },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object && !NOGGIT_CUR_ACTION; },
+            .condition = modelInput,
             });
 
         addHotkey("importM2FromWmv"_hash, Hotkey{
             .onPress = [=] { _objectEditor->import_last_model_from_wmv(eMODEL); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object && !NOGGIT_CUR_ACTION; },
+            .condition = idleObjectInput,
             });
 
         addHotkey("importWmoFromWmv"_hash, Hotkey{
             .onPress = [=] { _objectEditor->import_last_model_from_wmv(eWMO); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object && !NOGGIT_CUR_ACTION; },
+            .condition = idleObjectInput,
             });
 
         addHotkey("duplacteSelection"_hash, Hotkey{
@@ -935,72 +1165,72 @@ namespace Noggit
                _objectEditor->pasteObject(mapView->cursorPosition(), mapView->getCamera()->position, mapView->getWorld(), &_object_paste_params);
                NOGGIT_ACTION_MGR->endAction();
             },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object && !NOGGIT_CUR_ACTION; },
+            .condition = idleObjectInput,
             });
 
         addHotkey("togglePasteMode"_hash, Hotkey{
             .onPress = [=] { _objectEditor->togglePasteMode(); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
 
         addHotkey("moveSelectedDown"_hash, Hotkey{
             .onPress = [=] { _keyx = 1; },
             .onRelease = [=] { _keyx = 0; },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
 
         addHotkey("moveSelectedUp"_hash, Hotkey{
             .onPress = [=] { _keyx = -1; },
             .onRelease = [=] { _keyx = 0; },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
 
         addHotkey("moveSelectedLeft"_hash, Hotkey{
             .onPress = [=] { _keyz = 1; },
             .onRelease = [=] { _keyz = 0; },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
 
         addHotkey("moveSelectedRight"_hash, Hotkey{
             .onPress = [=] { _keyz = -1; },
             .onRelease = [=] { _keyz = 0; },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
 
         addHotkey("rotateSelectedPitchCcw"_hash, Hotkey{
             .onPress = [=] { _keyy = 1; },
             .onRelease = [=] { _keyy = 0; },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
 
         addHotkey("rotateSelectedPitchCw"_hash, Hotkey{
             .onPress = [=] { _keyy = -1; },
             .onRelease = [=] { _keyy = 0; },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
 
         addHotkey("rotateSelectedYawCcw"_hash, Hotkey{
             .onPress = [=] { _keyr = 1; },
             .onRelease = [=] {_keyr = 0; },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
 
         addHotkey("rotateSelectedYawCw"_hash, Hotkey{
             .onPress = [=] {_keyr = -1; },
             .onRelease = [=] {_keyr = 0; },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
 
         addHotkey("increaseSelectedScale"_hash, Hotkey{
             .onPress = [=] { _keys = 1; },
             .onRelease = [=] { _keys = 0; },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
 
         addHotkey("decreaseSelectedScale"_hash, Hotkey{
             .onPress = [=] { _keys = -1; },
             .onRelease = [=] { _keys = 0; },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::object; },
+            .condition = objectInput,
             });
     }
 

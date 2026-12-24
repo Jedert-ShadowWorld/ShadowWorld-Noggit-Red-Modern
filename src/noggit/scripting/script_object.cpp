@@ -3,7 +3,6 @@
 #include <noggit/scripting/script_context.hpp>
 #include <noggit/scripting/scripting_tool.hpp>
 
-#include <noggit/World.h>
 
 namespace Noggit {
   namespace Scripting {

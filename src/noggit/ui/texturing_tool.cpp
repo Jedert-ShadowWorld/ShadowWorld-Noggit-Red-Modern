@@ -302,9 +302,17 @@ namespace Noggit
           tool_layout->addWidget(_heightmapping_group);
       }
       
-      auto geffect_tools_btn(new QPushButton("In development", this));
-      tool_layout->addWidget(geffect_tools_btn);
-      tool_layout->setAlignment(geffect_tools_btn, Qt::AlignTop);
+      if (!retail)
+      {
+        auto* button = new QPushButton(tr("Ground effects"), this);
+        button->setObjectName("openGroundEffectsTool");
+        tool_layout->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this]
+        {
+          _ground_effect_tool->show();
+          _ground_effect_tool->raise();
+        });
+      }
 
       auto anim_widget (new QWidget (this));
       auto anim_layout (new QFormLayout (anim_widget));
@@ -466,13 +474,6 @@ namespace Noggit
                   emit texturePaletteToggled();
                 }
               );
-
-      connect(geffect_tools_btn, &QPushButton::clicked
-          , [=]()
-          {
-              _ground_effect_tool->show();
-          }
-      );
 
       connect ( _radius_slider, &Noggit::Ui::Tools::UiCommon::ExtendedSlider::valueChanged
           , [&] (double v)
@@ -858,7 +859,8 @@ namespace Noggit
     {
       _radius_slider->setValue(radius);
       _texture_switcher->change_radius(radius - _texture_switcher->radius());
-      _ground_effect_tool->change_radius(radius);
+      if (!_ground_effect_tool->usesCellBrush())
+        _ground_effect_tool->change_radius(radius);
     }
 
     void texturing_tool::setHardness(float hardness)
@@ -868,17 +870,17 @@ namespace Noggit
 
     void texturing_tool::change_radius(float change)
     {
-      if (_texturing_mode == texturing_mode::paint)
+      if (getTexturingMode() == texturing_mode::ground_effect)
+      {
+        _ground_effect_tool->change_radius(change);
+      }
+      else if (_texturing_mode == texturing_mode::paint)
       {
         _radius_slider->setValue(static_cast<float>(_radius_slider->value()) + change);
       }
       else if (_texturing_mode == texturing_mode::swap)
       {
         _texture_switcher->change_radius(change);
-      }
-      else if (_texturing_mode == texturing_mode::ground_effect)
-      {
-        _ground_effect_tool->change_radius(change);
       }
     }
 
@@ -1131,7 +1133,7 @@ namespace Noggit
 
     texturing_mode texturing_tool::getTexturingMode() const
     {
-      if (_ground_effect_tool->isVisible())
+      if (_ground_effect_tool->usesCellBrush() ? !_ground_effect_tool->isHidden() : _ground_effect_tool->isVisible())
         return texturing_mode::ground_effect;
       else
         return _texturing_mode;

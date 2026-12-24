@@ -10,6 +10,7 @@ out vec2 f_uv;
 out vec4 f_color;
 out vec3 f_normal;
 out float camera_dist;
+out vec3 world_position;
 
 layout (std140) uniform matrices
 {
@@ -23,6 +24,7 @@ void main()
   f_uv = uv;
   f_color = color;
   f_normal = normal;
+  world_position = position;
   camera_dist = length(view_pos.xyz);
   gl_Position = projection * view_pos;
 }

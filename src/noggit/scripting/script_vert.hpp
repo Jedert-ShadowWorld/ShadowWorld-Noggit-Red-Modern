@@ -2,7 +2,8 @@
 #pragma once
 #include <noggit/scripting/script_tex.hpp>
 #include <noggit/scripting/script_object.hpp>
-#include <noggit/MapChunk.h>
+
+class MapChunk;
 
 namespace Noggit
 {

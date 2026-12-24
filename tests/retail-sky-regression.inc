@@ -1,5 +1,7 @@
 // Execute the complete compatibility bridge; DB2 IO and the DBC sink are test doubles.
 #include <noggit/client_data/RetailLightCoordinates.hpp>
+#include <noggit/client_data/RetailFog.hpp>
+#include <noggit/client_data/RetailSky.hpp>
 #include <blizzard-database-library/include/structures/FileStructures.h>
 #include <QStringList>
 #include <QFile>
@@ -116,10 +118,31 @@ int main(int argc, char** argv) {
                            {{"ID","12"}},{{"ID","13"},{"LightSkyboxID","82"}}};
     input["LightSkybox"]={{{"ID","81"},{"SkyboxFileDataID","123"}},
                            {{"ID","82"},{"CelestialSkyboxFileDataID","456"}}};
-    input["LightData"]={{{"ID","999"},{"LightParamID","981"},{"Time","1440"},{"AmbientColor","65280"}},
+    input["LightData"]={{{"ID","999"},{"LightParamID","981"},{"Time","1440"},{"AmbientColor","65280"},{"FogDensity","6"},{"FogHeight","90"},{"EndFogColor","16711680"},
+                          {"FogHeightCoefficients[1]","0.5"},{"FogHeightCoefficients[2]","0.25"},{"FogHeightCoefficients[3]","0.25"},
+                          {"SunFogColor","255"},{"SunFogStrength","0.5"},{"SunFogAngle","0.75"},
+                          {"FogZScalar","28"},{"FogStartOffset","250"},{"FogScaler","0.125"},
+                          {"MainFogEndDist","800"},{"MainFogCoefficients[1]","1"},{"HeightDensityFogCoeff[2]","1"}},
                          {{"ID","888"},{"LightParamID","981"},{"Time","0"},{"AmbientColor","255"}}};
     check(Noggit::ClientData::loadShadowlandsSkyDB2Bridge(std::make_shared<BlizzardArchive::ClientData>()),
           "Bridge failed");
+    auto fog = Noggit::ClientData::sampleFog(Noggit::ClientData::retailFogTracks, 981, 720);
+    auto const& overlay = Noggit::ClientData::retailSkiesByParam.at(13);
+    check(overlay.id == 82 && overlay.base == 0 && overlay.celestial == 456 &&
+          overlay.celestialPath == "sky/456.m2", "Independent celestial overlay lost");
+    check(fog.density.x == 3.f && fog.density.z == 45.f && fog.farColor.r == .5f,
+          "Retail fog did not follow LightParamID, time or packed color");
+    check(fog.heightCurve==glm::vec4(0.f,.25f,.125f,.625f) && fog.sun==glm::vec4(0.f,0.f,.5f,.25f)
+          && fog.params==glm::vec4(125.f,14.f,.375f,.0625f), "Height curve, offsets or sun lost");
+    check(fog.curveWeight==.5f && fog.range.y==800.f && fog.mainCurve.y==1.f && fog.densityCurve.z==1.f,
+          "Authored curve faded twice");
+    auto midnight = Noggit::ClientData::sampleFog(Noggit::ClientData::retailFogTracks,981,2880);
+    check(midnight.heightCurve==glm::vec4(0.f,0.f,0.f,1.f) && midnight.curveWeight==0.f,
+          "Missing height coefficients must fall back to cubic at midnight");
+    auto before = Noggit::ClientData::sampleFog(Noggit::ClientData::retailFogTracks,981,-720);
+    check(before.params==fog.params && before.heightCurve==fog.heightCurve, "Fog interpolation across midnight");
+    auto partial = Noggit::ClientData::RetailFog::blend({},fog,.5f);
+    check(partial.range.w==.5f && partial.density==fog.density, "Legacy transition applied density weight twice");
     check(nativeReads==std::vector<std::string>({"Light","LightParams","LightData","LightSkybox"}),
           "Not all Retail sky tables used the native reader");
     check(gLightDB.rows.at(1).numbers.at(LightDB::DataIDs)==12,"Normal global light lost its ID");

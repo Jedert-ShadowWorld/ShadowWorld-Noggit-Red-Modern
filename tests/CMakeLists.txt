@@ -18,13 +18,18 @@ target_link_libraries(frame_workers PRIVATE Threads::Threads)
 
 foreach(name IN ITEMS
     load_failures uid_repair retail_liquid_lod retail_asset_loading blp_bgra
-    retail_skin wmo_group_ids map_preview_quality retail_m2_animation
+    retail_skin wmo_group_ids map_preview_quality retail_m2_animation particle_uv
     retail_world_tables retail_map_texture retail_root_layout
     retail_object_tables retail_object_transfer terrain_holes modern_texture_metadata terrain_mask_weights
-    road_stroke_geometry retail_terrain_patch mapping_masks mapping_batch_edit
+    road_stroke_geometry group_transform row_fit path_layout volume_select module_snap
+    retail_terrain_patch mapping_masks mapping_batch_edit
     mapping_mask_painter mapping_height_audit)
   noggit_test(${name} ${name}.cpp)
 endforeach()
+noggit_test(horizon_coverage horizon_coverage.cpp)
+noggit_test(far_object_lod far_object_lod.cpp)
+noggit_test(retail_particulate retail_particulate.cpp)
+noggit_test(retail_ground_effects retail_ground_effects.cpp "${NOGGIT_SOURCE}/math/frustum.cpp")
 noggit_test(uid_geometry uid_geometry.cpp "${NOGGIT_SOURCE}/noggit/formats/adt/UidRepairGeometry.cpp")
 noggit_test(terrain_lod_updater terrain_lod_updater.cpp
   "${NOGGIT_SOURCE}/noggit/formats/adt/TerrainLodUpdater.cpp")
@@ -33,6 +38,10 @@ noggit_test(retail_map_lights retail_map_lights.cpp
 
 find_package(Qt5 QUIET COMPONENTS Core Widgets)
 if(Qt5_FOUND)
+  foreach(name IN ITEMS project_bookmark render_preview_settings scatter_brush prefab_data)
+    noggit_test(${name} ${name}.cpp)
+    target_link_libraries(${name} PRIVATE Qt5::Core)
+  endforeach()
   find_package(Lua 5.4 QUIET)
   if(LUA_FOUND)
     noggit_test(mapping_brush_script mapping_brush_script.cpp
@@ -72,6 +81,18 @@ if(Qt5_FOUND)
     endif()
     set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
   endfunction()
+  noggit_gl_test(shared_geometry ARGS "${NOGGIT_SOURCE}/noggit/rendering/glsl")
+  noggit_gl_test(indirect_draw)
+  noggit_gl_test(hiz)
+  noggit_gl_test(liquid_depth)
+  add_test(NAME liquid_depth_compat COMMAND liquid_depth compat)
+  set_tests_properties(liquid_depth_compat PROPERTIES SKIP_RETURN_CODE 77)
+  noggit_gl_test(liquid_shore ARGS "${NOGGIT_SOURCE}/noggit/rendering/glsl")
+  noggit_gl_test(liquid_optics ARGS "${NOGGIT_SOURCE}/noggit/rendering/glsl")
+  noggit_gl_test(shadow_receivers ARGS "${NOGGIT_SOURCE}/noggit/rendering/glsl")
+  noggit_gl_test(dynamic_shadows ARGS "${NOGGIT_SOURCE}/noggit/rendering/glsl")
+  noggit_gl_test(detail_doodad_shader ARGS "${NOGGIT_SOURCE}/noggit/rendering/glsl")
+  noggit_gl_test(gpu_visibility)
   noggit_gl_test(m2_alpha_key ARGS "${NOGGIT_SOURCE}/noggit/rendering/glsl")
   noggit_gl_test(wmo_retail_material
     "${NOGGIT_SOURCE}/opengl/context.cpp" "${NOGGIT_SOURCE}/noggit/Log.cpp"
@@ -81,7 +102,9 @@ if(Qt5_FOUND)
     "${NOGGIT_SOURCE}/opengl/texture.cpp" "${NOGGIT_SOURCE}/noggit/Log.cpp"
     "${NOGGIT_SOURCE}/noggit/Misc.cpp" "${NOGGIT_SOURCE}/math/bounding_box.cpp")
   noggit_gl_test(texture_upload_binding)
-  noggit_gl_test(modern_terrain_shader ARGS "${NOGGIT_SOURCE}/noggit/rendering/glsl")
+  noggit_gl_test(modern_terrain_shader
+    "${NOGGIT_SOURCE}/opengl/context.cpp" "${NOGGIT_SOURCE}/noggit/Log.cpp"
+    ARGS "${NOGGIT_SOURCE}/noggit/rendering/glsl")
   file(GLOB_RECURSE png_blp_sources CONFIGURE_DEPENDS "${NOGGIT_SOURCE}/external/PNG2BLP/*.c" "${NOGGIT_SOURCE}/external/PNG2BLP/*.cpp")
   noggit_test(map_texture_encoding map_texture_encoding.cpp ${png_blp_sources})
   target_include_directories(map_texture_encoding PRIVATE
@@ -122,6 +145,8 @@ if(WIN32)
       VERBATIM)
     noggit_test(${name} "${output}")
   endfunction()
+  noggit_method_test(m2_placement_move m2-placement
+    "${NOGGIT_SOURCE}/noggit/ModelInstance.cpp")
   noggit_method_test(m2_texture_lifecycle m2-lifecycle
     "${NOGGIT_SOURCE}/noggit/rendering/ModelRender.cpp" "${NOGGIT_SOURCE}/noggit/Model.cpp")
   noggit_method_test(line_render_lifecycle line-render

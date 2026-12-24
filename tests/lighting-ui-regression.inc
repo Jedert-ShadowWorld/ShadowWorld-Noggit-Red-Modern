@@ -138,21 +138,34 @@ namespace Noggit::ClientData
 }
 namespace ClientData = Noggit::ClientData;
 namespace Project = Noggit::Project;
-struct Skies { void force_update() {} };
+struct Skies
+{
+  struct Zone { unsigned playerConditionId; std::string name; };
+  std::vector<Zone> zoneLightsWotlk{{0, "Base"}, {123, "Shore"}, {123, "Forest"}};
+  unsigned condition = 0;
+  unsigned previewCondition() const { return condition; }
+  std::map<unsigned,std::vector<unsigned>> sceneConditions() const { return {{42,{123,456}}}; }
+  QString previewDescription() const { return QString("PlayerCondition %1").arg(condition); }
+  bool drawSkyScenes = true;
+  void setDrawSkyScenes(bool enabled) { drawSkyScenes = enabled; }
+  void setPreviewCondition(unsigned id) { condition = id; }
+  void force_update() {}
+};
 struct Renderer
 {
   Noggit::ClientData::RetailMapLightFile file;
   bool previewLocalDb2Lights = true;
   bool previewMapLights = true;
   bool previewSelectedMapLightOnly = false;
+  bool showAllMapLightRadii = false;
   bool mapEditing = false;
   bool showAtmosphereVolumes = true;
   std::optional<glm::vec3> inspectedShadowPosition;
   std::optional<unsigned> selectedZoneLightVertex;
   std::optional<std::uint32_t> selected;
-  Skies sky;
+  std::unique_ptr<Skies> sky;
   auto* mapLights() { return &file; }
-  auto* skies() { return &sky; }
+  auto& skies() { return sky; }
   void setMapLightEditorActive(bool value) { mapEditing = value; }
   void selectMapLight(std::optional<std::uint32_t> id) { selected = id; }
 };
@@ -236,7 +249,9 @@ struct MapView : QWidget
   Tool* activeTool() { return &tool; }
   Noggit::BoolToggleProperty _draw_vertex_color{true};
   Noggit::BoolToggleProperty _draw_fog{false};
+  Noggit::BoolToggleProperty _draw_skybox{true};
   Noggit::BoolToggleProperty _draw_baked_shadows{false};
+  Noggit::BoolToggleProperty _draw_dynamic_shadows{false};
   struct Camera { glm::vec3 position{100, 20, 100}; } camera;
   Camera* getCamera() { return &camera; }
   editing_mode mode = editing_mode::mccv;
@@ -281,6 +296,8 @@ public:
   std::vector<QWidget*> _placement_controls;
   bool useLightObjectReference(SceneObject&, glm::vec3 const&);
   QComboBox* _retail_source = nullptr;
+  QComboBox* _zoneCondition = nullptr;
+  QLabel* _skyDetails = nullptr;
   QStackedWidget* _retail_source_pages = nullptr;
   QLabel* _retail_source_path = nullptr;
   QLabel* _retail_source_help = nullptr;
@@ -399,6 +416,27 @@ int main(int argc, char** argv)
     editor.show();
     app.processEvents();
 
+    require(editor._zoneCondition->count() == 0, "Atmosphere queried before world initialization");
+    world.render.sky = std::make_unique<Skies>();
+    editor.refreshRetailLightingSource();
+    require(editor._zoneCondition->count() == 3 && editor._zoneCondition->itemData(2).toUInt() == 456,
+            "Duplicate or missing ZoneLight or sky scene condition");
+    editor._zoneCondition->setCurrentIndex(1);
+    editor._zoneCondition->activated(1);
+    require(world.render.sky->previewCondition() == 123, "Condition preview not applied");
+    auto* skyDetails = editor.findChild<QCheckBox*>("lightingSkyDetails");
+    require(skyDetails && !skyDetails->isChecked(), "Unexpected atmosphere diagnostics state");
+    skyDetails->click();
+    require(editor._skyDetails->text().contains("123"), "Atmosphere omitted current condition");
+    skyDetails->click();
+    auto* sceneToggle = editor.findChild<QCheckBox*>("lightingSkyScenes");
+    require(sceneToggle && sceneToggle->isChecked(), "Missing sky scenes preview");
+    sceneToggle->click();
+    require(!world.render.sky->drawSkyScenes, "Sky scenes toggle did not reach renderer");
+    sceneToggle->click();
+    editor._zoneCondition->setCurrentIndex(0);
+    editor._zoneCondition->activated(0);
+    require(world.render.sky->previewCondition() == 0, "Condition preview not cleared");
     require(editor._retail_source->count() == 6, "source switcher covers map and DB2 layers");
     require(editor._retail_source_pages->currentIndex() == 0 && !world.render.mapEditing, "DB2 initial source");
     editor._retail_export->click();
@@ -782,6 +820,13 @@ int main(int argc, char** argv)
     editor.selectMapPointLight(900);
     require(details->isVisible() && world.render.selected == 900 && fields.front()->value() == 10000 && list->count() == 64,
       "world pick reaches a far point independently of nearby scope");
+    auto* radii = editor.findChild<QCheckBox*>("showAllMapLightRadii");
+    require(radii && !radii->isChecked() && !world.render.showAllMapLightRadii, "Only focused radii by default");
+    radii->click();
+    require(world.render.showAllMapLightRadii && !world.render.previewSelectedMapLightOnly,
+            "Radius visibility must not change point illumination");
+    radii->click();
+    require(!world.render.showAllMapLightRadii, "Restore focused radii");
     auto* isolate = editor.findChild<QCheckBox*>("isolateMapLight");
     isolate->setChecked(true);
     require(world.render.previewSelectedMapLightOnly, "selected-only preview toggles without data edit");
@@ -811,6 +856,10 @@ int main(int argc, char** argv)
     editor._retail_source->setCurrentIndex(Terrain);
     require(editor._retail_source_help->text().contains("MCLV"), "terrain lighting boundary displayed");
     auto& shadowChunk = world.mapIndex.tile.chunk;
+    for (auto* toggle : editor.findChildren<QCheckBox*>())
+      if (toggle->text().contains("Dynamic shadows")) toggle->setChecked(true);
+    require(view._draw_dynamic_shadows.get() && !view._draw_baked_shadows.get() && !shadowChunk.dirty,
+      "preview shadows do not edit the baked mask or its visibility");
     shadowChunk.mt = &world.mapIndex.tile;
     shadowChunk.px = 3; shadowChunk.py = 7;
     editor.inspectTerrainLight(shadowChunk, {100.1f, 20.f, 100.1f});

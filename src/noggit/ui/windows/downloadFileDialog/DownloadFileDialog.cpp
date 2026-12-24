@@ -5,8 +5,6 @@
 
 #include <ui_DownloadFileDialog.h>
 
-#include "revision.h"
-
 #include <QFile>
 #include <QNetworkRequest>
 #include <QtNetwork/QNetworkReply>

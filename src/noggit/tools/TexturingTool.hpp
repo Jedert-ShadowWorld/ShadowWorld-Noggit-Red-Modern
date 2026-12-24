@@ -7,6 +7,7 @@
 #include <memory>
 
 class QDockWidget;
+class QTabBar;
 
 namespace Noggit
 {
@@ -59,8 +60,14 @@ namespace Noggit
         void postRender() override;
 
         void hidePopups() override;
+        bool roadActive() const;
+        bool draftKey(int key, Qt::KeyboardModifiers mods);
 
     private:
+        enum Page { Texture, Grass, RoadPage };
+        QTabBar* _pages = nullptr;
+        bool grassActive() const;
+        void setupPages(MapView* mv);
         std::unique_ptr<RoadEditor> _roadEditor;
         Ui::texturing_tool* _texturingTool = nullptr;
         QDockWidget* _textureBrowserDock = nullptr;
@@ -72,6 +79,7 @@ namespace Noggit
         bool _texturePickerNeedUpdate = false;
         // onTick runs every frame the button is held; warn once per stroke
         bool _ge_brush_warning_shown = false;
+        float _grassPreviewDelay = 0.f;
         Noggit::BoolToggleProperty _show_texture_browser_window = { false };
         Noggit::BoolToggleProperty _show_texture_palette_window = { false };
 

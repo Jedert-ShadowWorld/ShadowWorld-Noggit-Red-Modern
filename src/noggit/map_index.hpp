@@ -192,6 +192,7 @@ public:
   std::uint32_t retailMapLightFileDataId() const { return _retail_map_light_fdid; }
   std::uint32_t retailMapOcclusionFileDataId() const { return _retail_mphd ? mphd.unused[0] : 0; }
   std::uint32_t retailMapFogFileDataId() const { return _retail_mphd ? mphd.unused[1] : 0; }
+  std::uint32_t retailMapParticulateFileDataId() const { return _retail_mphd ? mphd.unused[2] : 0; }
   std::uint32_t retailMapWdlFileDataId() const { return _retail_mphd ? mphd.unused[4] : 0; }
   bool hasTile(const TileIndex& index) const;
   bool tileAwaitingLoading(const TileIndex& tile) const;

@@ -7,6 +7,10 @@
 
 class QMouseEvent;
 class QListView;
+class QComboBox;
+class QCheckBox;
+class QLabel;
+class QSortFilterProxyModel;
 
 namespace Noggit
 {
@@ -21,8 +25,23 @@ namespace Noggit
     public:
       tileset_chooser (QWidget* parent = nullptr);
 
+      void setRoadMode(bool enabled);
+
     signals:
       void selected (std::string);
+
+    private:
+      void updateSearch();
+      struct Filters { bool variant = true; bool regex = false; };
+      Filters _filters[2];
+      bool _roadMode = false;
+      QSortFilterProxyModel* _searchFilter = nullptr;
+      QCheckBox* _variant = nullptr;
+      QCheckBox* _regex = nullptr;
+      QLabel* _error = nullptr;
+      QComboBox* _search = nullptr;
+      QComboBox* _roadSearch = nullptr;
+      QListView* _textures = nullptr;
 
     };
 

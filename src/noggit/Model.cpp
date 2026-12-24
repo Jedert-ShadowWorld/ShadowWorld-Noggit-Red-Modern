@@ -32,7 +32,8 @@ namespace
                              std::vector<std::uint32_t>& texture_file_ids,
                              std::vector<std::uint32_t>& skin_file_ids,
                              std::map<std::pair<std::uint16_t, std::uint16_t>, std::uint32_t>& animation_file_ids,
-                             std::uint32_t& skeleton_file_id, bool retail)
+                             std::uint32_t& skeleton_file_id, bool retail,
+                             std::vector<Noggit::Format::ParticleExtension>& extensions)
   {
     auto const* buffer = file.getBuffer();
     auto const size = file.getSize();
@@ -70,6 +71,13 @@ namespace
       {
         if (chunk_size != 4) throw std::runtime_error("Invalid SKID chunk in " + name);
         std::memcpy(&skeleton_file_id, buffer + chunk_payload, 4);
+      }
+      else if (retail && (std::memcmp(buffer + chunk_offset, "EXP2", 4) == 0
+                          || std::memcmp(buffer + chunk_offset, "EXPT", 4) == 0))
+      {
+        bool const exp2 = buffer[chunk_offset + 3] == '2';
+        if (exp2 || extensions.empty())
+          extensions = Noggit::Format::particleExtensions({buffer + chunk_payload, chunk_size}, exp2);
       }
       else if (std::memcmp(buffer + chunk_offset, "TXID", 4) == 0)
       {
@@ -155,8 +163,9 @@ void Model::finishLoading()
   bool const retail = Noggit::Application::NoggitApplication::instance()->clientData()->version()
     == BlizzardArchive::ClientVersion::RETAIL;
   std::uint32_t skeleton_file_id = 0;
+  std::vector<Noggit::Format::ParticleExtension> extensions;
   if (!unwrap_md21_container(f, _file_key.stringRepr(), modern_texture_file_ids, modern_skin_file_ids,
-                             modern_animation_file_ids, skeleton_file_id, retail)
+                             modern_animation_file_ids, skeleton_file_id, retail, extensions)
       || f.getSize() < sizeof(ModelHeader))
   {
     throw std::runtime_error("Error loading file \"" + _file_key.stringRepr() + "\". Aborting to load model.");
@@ -316,6 +325,11 @@ void Model::finishLoading()
   {
     initAnimated(f, header, modern_animation_file_ids, skeleton_track_modes,
       retail && skeleton_file_id ? &model_animation_sources : nullptr);
+
+    // Never shift extension indices when an invalid emitter was skipped.
+    if (extensions.size() == header.nParticleEmitters && extensions.size() == _particles.size())
+      for (std::size_t i = 0; i < extensions.size(); ++i)
+        _particles[i].extension = extensions[i];
 
     mesh_bounds_ratio = calcMeshBoundsRatio();
   }
@@ -846,16 +860,14 @@ void Model::initAnimated(
   // particle systems
   if (header.nParticleEmitters)
   {
-    _particles.reserve(header.nParticleEmitters);
     std::uint32_t packed_version = 0;
     std::memcpy(&packed_version, header.version, sizeof(packed_version));
 
-    // Version 272+ stores a 16-byte extension after every base particle
-    // emitter. The 0x200 header flag enables the same record layout on older
-    // versions. The extension is not consumed yet, but it is part of the
-    // on-disk stride and must be skipped before reading the next emitter.
+    // Every emitter has the same stride, even for single-texture materials.
+    static_assert(sizeof(ModelParticleEmitterDef) == 476);
     std::size_t const particle_stride = sizeof(ModelParticleEmitterDef)
-      + ((packed_version > 271 || (header.Flags & m2_flag_use_extended_particle_record)) ? 16 : 0);
+      + ((packed_version > 271 || (header.Flags & m2_flag_use_extended_particle_record))
+         ? Noggit::Format::ParticleUV::extensionSize : 0);
     auto const particle_offset = static_cast<std::size_t>(header.ofsParticleEmitters);
     auto const particle_count = static_cast<std::size_t>(header.nParticleEmitters);
     if (particle_offset > f.getSize()
@@ -865,14 +877,17 @@ void Model::initAnimated(
                                _file_key.stringRepr() + "\".");
     }
 
+    _particles.reserve(particle_count);
     auto const* particle_data = f.getBuffer() + particle_offset;
     for (std::size_t i = 0; i < particle_count; ++i)
     {
       try
       {
-        auto const& particle = *reinterpret_cast<ModelParticleEmitterDef const*>(
-          particle_data + i * particle_stride);
-        _particles.emplace_back(this, f, particle, _global_sequences.data(), animation_files, _context);
+        std::span<char const> record(particle_data + i * particle_stride, particle_stride);
+        auto const& particle = *reinterpret_cast<ModelParticleEmitterDef const*>(record.data());
+        auto const detail = Noggit::Format::particleUV(particle.flags, particle.ParticleType,
+          particle.HeadorTail, record.subspan(sizeof(ModelParticleEmitterDef)));
+        _particles.emplace_back(this, f, particle, _global_sequences.data(), animation_files, _context, detail);
       }
       catch (std::logic_error error)
       {
@@ -996,7 +1011,7 @@ void Model::animate(glm::mat4x4 const& model_view, int anim_id, int anim_time)
 
   for (auto& tex_anim : _texture_animations)
   {
-    tex_anim.calc(_current_anim_seq, t, _anim_time);
+    tex_anim.calc(_current_anim_seq, t, _global_animtime);
   }
 }
 
@@ -1102,19 +1117,22 @@ float Model::calcMeshBoundsRatio() const
 
 void TextureAnim::calc(int anim, int time, int animtime)
 {
-    mat = glm::mat4x4(1);
-  if (trans.uses(anim)) 
+  static_assert(sizeof(glm::quat) == 16 && offsetof(glm::quat, w) == 12);
+  mat = glm::mat4(1.f);
+  // Rotate and scale around the texture center. Panning is in the stage's
+  // own axes, including when a second stage scrolls at right angles to it.
+  if (rot.uses(anim) || scale.uses(anim))
   {
-      mat = glm::translate(mat, trans.getValue(anim, time, animtime));
-  }
-  if (rot.uses(anim)) 
-  {
-      mat *= glm::toMat4(rot.getValue(anim, time, animtime));
-  }
-  if (scale.uses(anim)) 
-  {
+    glm::vec3 const center(.5f, .5f, 0.f);
+    mat = glm::translate(mat, center);
+    if (rot.uses(anim))
+      mat *= glm::toMat4(glm::normalize(rot.getValue(anim, time, animtime)));
+    if (scale.uses(anim))
       mat = glm::scale(mat, scale.getValue(anim, time, animtime));
+    mat = glm::translate(mat, -center);
   }
+  if (trans.uses(anim))
+    mat = glm::translate(mat, trans.getValue(anim, time, animtime));
 }
 
 ModelColor::ModelColor(const BlizzardArchive::ClientFile& f, const ModelColorDef &mcd, int *global)
@@ -1173,7 +1191,7 @@ TextureAnim::TextureAnim (const BlizzardArchive::ClientFile& f, const ModelTexAn
   : trans (mta.trans, f, global)
   , rot (mta.rot, f, global)
   , scale (mta.scale, f, global)
-  , mat (glm::mat4x4())
+  , mat (glm::mat4x4(1.f))
 {}
 
 Bone::Bone( const BlizzardArchive::ClientFile& f,

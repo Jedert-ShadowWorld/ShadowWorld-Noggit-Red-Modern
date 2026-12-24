@@ -6,6 +6,7 @@
 #include <noggit/MapView.h>
 #include <noggit/project/MapCopies.hpp>
 #include <noggit/mapping/MappingViewport.hpp>
+#include <noggit/rendering/RenderPreviewSettings.hpp>
 #include <noggit/Misc.h>
 #include <noggit/ModelManager.h> // ModelManager
 #include <noggit/TextureManager.h> // TextureManager, Texture
@@ -84,6 +85,8 @@
 #include <noggit/database/SqlDatabaseManager.h>
 
 #include <QtCore/QSettings>
+#include <QtCore/QScopedValueRollback>
+#include <QtWidgets/QActionGroup>
 
 #include <noggit/scripting/scripting_tool.hpp>
 #include <noggit/scripting/script_settings.hpp>
@@ -95,7 +98,7 @@
 
 #include <ui_MapViewOverlay.h>
 
-#include "revision.h"
+#include <noggit/application/BuildVersion.hpp>
 
 #include <QtCore/QTimer>
 #include <QtGui/QMouseEvent>
@@ -103,6 +106,8 @@
 #include <QtWidgets/QDockWidget>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QMenuBar>
+#include <QComboBox>
+#include <QHBoxLayout>
 #include <QtWidgets/QOpenGLWidget>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QStatusBar>
@@ -330,6 +335,7 @@ ACTION_CODE                                                                     
 
 using Noggit::XSENS;
 using Noggit::YSENS;
+using Noggit::Rendering::RenderPreviewSettings;
 
 void MapView::set_editing_mode(editing_mode mode)
 {
@@ -398,16 +404,24 @@ editing_mode MapView::get_editing_mode() const
   return terrainMode;
 }
 
+bool MapView::objectPlacementActive() const
+{
+  auto const index = static_cast<std::size_t>(editing_mode::object);
+  return index < _tools.size() && _tools[index]
+      && static_cast<Noggit::ObjectTool const*>(_tools[index].get())->placementActive();
+}
+
 void MapView::setToolPropertyWidgetVisibility(editing_mode mode)
 {
   _tool_panel_dock->setCurrentTool(mode);
+  _objectSteps->setVisible(mode == editing_mode::object);
 
   switch (mode)
   {
 
   case editing_mode::object:
     _asset_browser_dock->setVisible(!ui_hidden && _settings->value("map_view/asset_browser", false).toBool());
-    _viewport_overlay_ui->gizmoBar->setVisible(!ui_hidden);
+    _viewport_overlay_ui->gizmoBar->setVisible(!ui_hidden && !objectPlacementActive());
     break;
   default:
     break;
@@ -515,6 +529,47 @@ void MapView::setupViewportOverlay()
   _viewport_overlay_ui->gizmoRotateButton->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::Icons::GIZMO_ROTATE));
   _viewport_overlay_ui->gizmoScaleButton->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::Icons::GIZMO_SCALE));
   _viewport_overlay_ui->gizmoTranslateButton->setIcon(Noggit::Ui::FontNoggitIcon(Noggit::Ui::FontNoggit::Icons::GIZMO_TRANSLATE));
+
+  _objectSteps = new QWidget(_viewport_overlay_ui->gizmoBar);
+  _objectSteps->setObjectName("objectSteps");
+  auto* steps = new QHBoxLayout(_objectSteps);
+  steps->setContentsMargins(4, 0, 0, 0);
+  steps->setSpacing(3);
+  auto addStep = [this, steps](QString const& name, QString const& off, QString const& unit,
+                               std::initializer_list<float> values, auto setter)
+  {
+    auto* box = new QComboBox(_objectSteps);
+    box->setObjectName(name);
+    box->setFocusPolicy(Qt::ClickFocus);
+    box->addItem(off, 0.f);
+    for (float value : values)
+      box->addItem(QString::number(value) + unit, value);
+    connect(box, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, box, setter](int)
+    {
+      (_transform_gizmo.*setter)(box->currentData().toFloat());
+    });
+    steps->addWidget(box);
+    return box;
+  };
+  using Gizmo = Noggit::Ui::Tools::ViewportGizmo::ViewportGizmo;
+  addStep("objectMoveStep", tr("Move: free"), tr(" yd"), {0.05f, 0.1f, 0.25f, 0.5f, 1.f, 2.f, 5.f},
+          &Gizmo::setMoveStep)->setToolTip(tr("Move in steps from the start of the gizmo drag."));
+  addStep("objectTurnStep", tr("Turn: free"), tr("°"), {1.f, 5.f, 15.f, 30.f, 45.f, 90.f},
+          &Gizmo::setRotationStep)->setToolTip(tr("Snap gizmo rotation to an angle."));
+  auto* pivot = new QComboBox(_objectSteps);
+  pivot->setObjectName("groupPivot");
+  pivot->setFocusPolicy(Qt::ClickFocus);
+  pivot->addItems({tr("Pivot: center"), tr("Pivot: first"), tr("Pivot: last")});
+  pivot->setToolTip(tr("Use the group center or the first or last selected object. Enable Rotate around pivot point for group rotation."));
+  connect(pivot, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index)
+  {
+    _world->setPivotMode(static_cast<World::PivotMode>(index));
+    emit rotationChanged();
+    update();
+  });
+  steps->addWidget(pivot);
+  _viewport_overlay_ui->gizmoBar->layout()->addWidget(_objectSteps);
+  _objectSteps->hide();
 
   connect(this, &MapView::resized
     ,[this]()
@@ -1013,6 +1068,8 @@ void MapView::setupFileMenu()
           bookmark.position = _camera.position;
           bookmark.camera_pitch = _camera.pitch()._;
           bookmark.camera_yaw = _camera.yaw()._;
+          if (auto const& skies = _world->renderer()->skies())
+            bookmark.preview_condition = skies->previewCondition();
           bookmark.map_id = _world->getMapID();
           bookmark.name = gAreaDB.getAreaFullName(_world->getAreaID(_camera.position));
 
@@ -1040,6 +1097,33 @@ void MapView::setupFileMenu()
 
 }
 
+namespace
+{
+  // Both menu actions and viewport keys must consult the same local history
+  // before changing map data. Qt editors keep their native text shortcuts.
+  bool draftCommand(MapView& view, Noggit::Tool* tool, int key, Qt::KeyboardModifiers mods = {})
+  {
+    auto* painter = dynamic_cast<Noggit::TexturingTool*>(tool);
+    auto* objects = dynamic_cast<Noggit::ObjectTool*>(tool);
+    if (!(painter && (painter->roadActive() || key == Qt::Key_Escape)) && !(objects && objects->placementActive()))
+      return false;
+    view.makeCurrent();
+    OpenGL::context::scoped_setter const scope(::gl, view.context());
+    if (painter) return painter->draftKey(key, mods);
+    return objects->draftKey(key, mods);
+  }
+
+  void editHistory(MapView& view, Noggit::Tool* tool, bool redo)
+  {
+    if (NOGGIT_CUR_ACTION) return;
+    auto mods = Qt::KeyboardModifiers(Qt::ControlModifier);
+    if (redo) mods |= Qt::ShiftModifier;
+    if (draftCommand(view, tool, Qt::Key_Z, mods)) return;
+    if (redo) NOGGIT_ACTION_MGR->redo();
+    else NOGGIT_ACTION_MGR->undo();
+  }
+}
+
 void MapView::setupEditMenu()
 {
   auto edit_menu (_main_window->_menuBar->addMenu ("Edit"));
@@ -1050,7 +1134,8 @@ void MapView::setupEditMenu()
   edit_menu->addSeparator();
   ADD_ACTION(edit_menu, "Delete", Qt::Key_Delete, [this]
     {
-      if (get_editing_mode() == editing_mode::object)
+      if (draftCommand(*this, activeTool().get(), Qt::Key_Delete)) return;
+      if (get_editing_mode() == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION)
       {
         NOGGIT_ACTION_MGR->beginAction(this, Noggit::ActionFlags::eOBJECTS_REMOVED);
         DeleteSelectedObjects();
@@ -1076,12 +1161,14 @@ void MapView::setupEditMenu()
   ADD_ACTION (edit_menu, "Reset rotation", "Ctrl+R",
               [this]
               {
+                if (NOGGIT_CUR_ACTION || (terrainMode == editing_mode::object && objectPlacementActive())) return;
                 NOGGIT_ACTION_MGR->beginAction(this, Noggit::ActionFlags::eOBJECTS_TRANSFORMED);
                 ResetSelectedObjectRotation();
                 NOGGIT_ACTION_MGR->endAction();
               });
   ADD_ACTION (edit_menu, "Set to ground", Qt::Key_PageDown,
               [this] {
+                if (NOGGIT_CUR_ACTION || (terrainMode == editing_mode::object && objectPlacementActive())) return;
                 NOGGIT_ACTION_MGR->beginAction(this, Noggit::ActionFlags::eOBJECTS_TRANSFORMED);
                 snap_selected_models_to_the_ground();
                 NOGGIT_ACTION_MGR->endAction();
@@ -1096,8 +1183,8 @@ void MapView::setupEditMenu()
   edit_menu->addSeparator();
   edit_menu->addAction(createTextSeparator("State"));
   edit_menu->addSeparator();
-  ADD_ACTION (edit_menu, "Undo", "Ctrl+Z", [this] { NOGGIT_ACTION_MGR->undo(); });
-  ADD_ACTION (edit_menu, "Redo", "Ctrl+Shift+Z", [this] { NOGGIT_ACTION_MGR->redo(); });
+  ADD_ACTION (edit_menu, "Undo", "Ctrl+Z", [this] { editHistory(*this, activeTool().get(), false); });
+  ADD_ACTION (edit_menu, "Redo", "Ctrl+Shift+Z", [this] { editHistory(*this, activeTool().get(), true); });
 }
 
 void MapView::setupAssistMenu()
@@ -1985,6 +2072,23 @@ void MapView::setupViewMenu()
   ADD_TOGGLE (view_menu, "WMO doodads", Qt::Key_F2, _draw_wmo_doodads);
   ADD_TOGGLE (view_menu, "Terrain",     Qt::Key_F3, _draw_terrain);
   ADD_TOGGLE (view_menu, "Water",       Qt::Key_F4, _draw_water);
+  auto* opticsMenu = view_menu->addMenu(tr("Water optics"));
+  auto* opticsGroup = new QActionGroup(opticsMenu);
+  QStringList const opticsLabels{tr("Basic"), tr("Refraction"), tr("Reflection"), tr("Reflection and refraction")};
+  for (int mode = 0; mode < opticsLabels.size(); ++mode)
+  {
+    auto* action = opticsMenu->addAction(opticsLabels[mode]);
+    opticsGroup->addAction(action);
+    action->setCheckable(true);
+    action->setChecked(_water_optics == mode);
+    connect(action, &QAction::triggered, this, [this, mode]
+    {
+      _water_optics = mode;
+      if (_persist_preview_settings)
+        RenderPreviewSettings::saveWaterOptics(*_settings, mode);
+      update();
+    });
+  }
   ADD_TOGGLE (view_menu, "WMOs",        Qt::Key_F6, _draw_wmo);
 
   ADD_TOGGLE_POST (view_menu, "Lines", Qt::Key_F7, _draw_lines,
@@ -2077,12 +2181,22 @@ void MapView::setupViewMenu()
           _world->renderer()->markTerrainParamsUniformBlockDirty();
       });
 
-  ADD_TOGGLE_POST(view_menu, "Baked Shadows", Qt::SHIFT | Qt::Key_F4, _draw_baked_shadows,
-      [=]
-      {
-          _world->renderer()->getTerrainParamsUniformBlock()->draw_shadows = _draw_baked_shadows.get();
-          _world->renderer()->markTerrainParamsUniformBlockDirty();
-      });
+  ADD_TOGGLE(view_menu, tr("Baked Shadows (MCSH)"), Qt::SHIFT | Qt::Key_F4, _draw_baked_shadows);
+  ADD_TOGGLE_NS(view_menu, tr("Dynamic Shadows"), _draw_dynamic_shadows);
+  connect(&_draw_baked_shadows, &Noggit::BoolToggleProperty::changed, this, [this](bool enabled)
+  {
+    _world->renderer()->getTerrainParamsUniformBlock()->draw_shadows = enabled;
+    _world->renderer()->markTerrainParamsUniformBlockDirty();
+    if (_persist_preview_settings)
+      RenderPreviewSettings::saveBakedShadows(*_settings, enabled);
+    update();
+  });
+  connect(&_draw_dynamic_shadows, &Noggit::BoolToggleProperty::changed, this, [this](bool enabled)
+  {
+    if (_persist_preview_settings)
+      RenderPreviewSettings::saveDynamicShadows(*_settings, enabled);
+    update();
+  });
 
   ADD_TOGGLE (view_menu, "Hidden texture layers (>8)", Qt::SHIFT | Qt::Key_F5, _draw_layer_overflow);
 
@@ -2345,6 +2459,8 @@ void MapView::setupHotkeys()
     , MOD_shift
     , [this]
               {
+                // This diagnostic view temporarily hides shadows without changing user preferences.
+                QScopedValueRollback<bool> const temporaryView(_persist_preview_settings, false);
                 if (alloff)
                 {
                   alloff_models = _draw_models.get();
@@ -2353,6 +2469,7 @@ void MapView::setupHotkeys()
                   alloff_climb = _draw_climb.get();
                   alloff_vertex_color = _draw_vertex_color.get();
                   alloff_baked_shadows = _draw_baked_shadows.get();
+                  alloff_dynamic_shadows = _draw_dynamic_shadows.get();
                   alloff_wmo = _draw_wmo.get();
                   alloff_fog = _draw_fog.get();
                   alloff_terrain = _draw_terrain.get();
@@ -2363,6 +2480,7 @@ void MapView::setupHotkeys()
                   _draw_climb.set (false);
                   _draw_vertex_color.set(true);
                   _draw_baked_shadows.set(false);
+                  _draw_dynamic_shadows.set(false);
                   _draw_wmo.set (false);
                   _draw_terrain.set (true);
                   _draw_fog.set (false);
@@ -2375,6 +2493,7 @@ void MapView::setupHotkeys()
                   _draw_climb.set(alloff_climb);
                   _draw_vertex_color.set(alloff_vertex_color);
                   _draw_baked_shadows.set(alloff_baked_shadows);
+                  _draw_dynamic_shadows.set(alloff_dynamic_shadows);
                   _draw_wmo.set (alloff_wmo);
                   _draw_terrain.set (alloff_terrain);
                   _draw_fog.set (alloff_fog);
@@ -2434,7 +2553,7 @@ void MapView::setupHotkeys()
                   }
                 }
               }
-    , [&] { return terrainMode == editing_mode::object && !NOGGIT_CUR_ACTION; }
+    , [&] { return terrainMode == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION; }
   );
 
   addHotkey ( Qt::Key_H
@@ -2443,7 +2562,7 @@ void MapView::setupHotkeys()
               {
                 _draw_hidden_models.toggle();
               }
-    , [&] { return terrainMode == editing_mode::object && !NOGGIT_CUR_ACTION; }
+    , [&] { return terrainMode == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION; }
   );
 
   addHotkey(Qt::Key_R, MOD_space, "setBrushLevelMinMax"_hash);
@@ -2455,7 +2574,7 @@ void MapView::setupHotkeys()
                 ModelManager::clear_hidden_models();
                 WMOManager::clear_hidden_wmos();
               }
-    , [&] { return terrainMode == editing_mode::object && !NOGGIT_CUR_ACTION; }
+    , [&] { return terrainMode == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION; }
   );
 
   addHotkey(Qt::Key_F, MOD_space, "toggleLock"_hash);
@@ -2472,7 +2591,7 @@ void MapView::setupHotkeys()
                 emit rotationChanged();
                 NOGGIT_ACTION_MGR->endAction();
               }
-    , [&] { return terrainMode == editing_mode::object && !NOGGIT_CUR_ACTION; }
+    , [&] { return terrainMode == editing_mode::object && !objectPlacementActive() && !NOGGIT_CUR_ACTION; }
   );
 
   addHotkey(Qt::Key_Plus, MOD_alt, "increaseRadius"_hash);
@@ -2731,7 +2850,7 @@ MapView::MapView( math::degrees camera_yaw0
   , _tablet_manager(Noggit::TabletManager::instance()),
     _project(Project)
 {
-  setWindowTitle ("Noggit Studio Red - " STRPRODUCTVER);
+  setWindowTitle (QStringLiteral("Noggit Studio Red - ") + QString::fromUtf8(Noggit::buildVersion()));
   setFocusPolicy (Qt::StrongFocus);
   setMouseTracking (true);
   setMinimumHeight(200);
@@ -2838,6 +2957,10 @@ MapView::MapView( math::degrees camera_yaw0
   connect(QGuiApplication::instance(), SIGNAL(applicationStateChanged(Qt::ApplicationState)),
       this, SLOT(onApplicationStateChanged(Qt::ApplicationState)));
 
+  auto const preview = RenderPreviewSettings::load(*_settings);
+  _draw_baked_shadows.set(preview.bakedShadows);
+  _draw_dynamic_shadows.set(preview.dynamicShadows);
+  _water_optics = preview.waterOptics;
   createGUI();
 }
 
@@ -2970,6 +3093,8 @@ void MapView::initializeGL()
   bool uid_warning = false;
 
   OpenGL::context::scoped_setter const _ (::gl, context());
+
+  LogDebug << "GL: MapView: " << gl.getString(GL_VERSION) << std::endl;
 
   gl.viewport(0.0f, 0.0f, width(), height());
 
@@ -3111,7 +3236,8 @@ void MapView::paintGL()
   if (!assistantCapture) _last_update = now;
 
   bool const toolGizmo = _gizmo_on.get() && activeTool()->hasIndependentGizmo();
-  if (_gizmo_on.get() && (toolGizmo || _world->has_selection()))
+  bool const placement = terrainMode == editing_mode::object && objectPlacementActive();
+  if (!placement && _gizmo_on.get() && (toolGizmo || _world->has_selection()))
   {
     ImGui::SetCurrentContext(_imgui_context);
     QtImGui::newFrame();
@@ -3252,8 +3378,15 @@ MapView::~MapView()
       {
         _tools[static_cast<int>(editing_mode::paint)]->unload();
       }
+      if (_tools.size() > static_cast<std::size_t>(editing_mode::object) && _tools[static_cast<int>(editing_mode::object)])
+      {
+        _tools[static_cast<int>(editing_mode::object)]->unload();
+      }
     }
 
+    // Returning to the menu can bypass unloadAll while the GL share group lives on.
+    if (_world && _world->renderer())
+      _world->renderer()->unloadPreviewEffects();
     _world.reset();
 
     _buffers.unload();
@@ -3930,6 +4063,17 @@ void MapView::draw_map()
   renderParams.cursor_type = _cursorType;
   renderParams.brush_radius = radius;
   renderParams.show_unpaintable_chunks = show_unpaintable;
+  auto* renderer = _world->renderer();
+  renderer->mapLightCursor.reset();
+  if (terrainMode == editing_mode::light && renderer->mapLightEditorActive() && underMouse())
+  {
+    auto const mouse = mapFromGlobal(QCursor::pos());
+    if (rect().contains(mouse) && !childAt(mouse))
+    {
+      renderer->mapLightCursor = glm::vec2(mouse.x(), mouse.y());
+      renderer->mapLightViewport = glm::vec2(width(), height());
+    }
+  }
   renderParams.draw_only_inside_light_sphere = _left_sec_toolbar->drawOnlyInsideSphereLight();
   renderParams.draw_wireframe_light_sphere = _left_sec_toolbar->drawWireframeSphereLight();
   renderParams.alpha_light_sphere = _left_sec_toolbar->getAlphaSphereLight();
@@ -3946,6 +4090,8 @@ void MapView::draw_map()
   renderParams.draw_terrain = _draw_terrain.get();
   renderParams.draw_wmo = _draw_wmo.get();
   renderParams.draw_water = _draw_water.get();
+  renderParams.water_optics = RenderPreviewSettings::opticsForFrame(_water_optics, renderParams.draw_water);
+  renderParams.draw_dynamic_shadows = _draw_dynamic_shadows.get();
   renderParams.draw_wmo_doodads = _draw_wmo_doodads.get();
   renderParams.draw_models = _draw_models.get();
   renderParams.draw_model_animations = _draw_model_animations.get();
@@ -3989,6 +4135,19 @@ void MapView::draw_map()
 
 void MapView::keyPressEvent (QKeyEvent *event)
 {
+  int const key = event->key();
+  auto const mods = event->modifiers() & ~Qt::KeypadModifier;
+  bool const draftGesture = mods == Qt::NoModifier
+      && (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Escape || key == Qt::Key_Delete);
+  if (draftGesture && (hasFocus() || key == Qt::Key_Escape))
+  {
+    auto* tool = activeTool().get();
+    if (draftCommand(*this, tool, key == Qt::Key_Enter ? Qt::Key_Return : key, mods))
+      return;
+    if (key == Qt::Key_Escape && terrainMode == editing_mode::object && objectPlacementActive())
+      return;
+  }
+
   if (event->key() == Qt::Key_Space)
   {
     _mod_space_down = true;
@@ -4326,12 +4485,19 @@ void MapView::mousePressEvent(QMouseEvent* event)
   makeCurrent();
   OpenGL::context::scoped_setter const _(::gl, context());
 
-  activeTool()->onMousePress({
+  // A modifier can change between ticks. Use the actual click for branching,
+  // inserting a road node and sampling a placement model.
+  auto* tool = activeTool().get();
+  auto* painter = dynamic_cast<Noggit::TexturingTool*>(tool);
+  bool const road = painter && painter->roadActive();
+  tool->onMousePress({
       .button = event->button(),
       .mouse_position = event->pos(),
-      .mod_shift_down = _mod_shift_down,
-      .mod_ctrl_down = _mod_ctrl_down,
-      .mod_alt_down = _mod_alt_down,
+      .mod_shift_down = road ? event->modifiers().testFlag(Qt::ShiftModifier) : _mod_shift_down,
+      .mod_ctrl_down = road || (terrainMode == editing_mode::object && objectPlacementActive())
+                     ? event->modifiers().testFlag(Qt::ControlModifier) : _mod_ctrl_down,
+      .mod_alt_down = road || (terrainMode == editing_mode::object && objectPlacementActive())
+                    ? event->modifiers().testFlag(Qt::AltModifier) : _mod_alt_down,
       .mod_num_down = _mod_num_down,
       .mod_space_down = _mod_space_down,
       });
@@ -5129,6 +5295,7 @@ void MapView::onSettingsSave()
   _classic_ui = _settings->value("classicUI", false).toBool();
 
   OpenGL::TerrainParamsUniformBlock* params = _world->renderer()->getTerrainParamsUniformBlock();
+  params->draw_shadows = _draw_baked_shadows.get();
   params->wireframe_type = _settings->value("wireframe/type", false).toBool();
   params->wireframe_radius = _settings->value("wireframe/radius", 1.5f).toFloat();
   params->wireframe_width = _settings->value ("wireframe/width", 1.f).toFloat();
@@ -5211,7 +5378,7 @@ void MapView::ShowContextMenu(QPoint pos)
     action_undo.setShortcut(QKeySequence::Undo);
     QObject::connect(&action_undo, &QAction::triggered, [=]()
         {
-            NOGGIT_ACTION_MGR->undo();
+            editHistory(*this, activeTool().get(), false);
         });
     // Redo
     QAction action_redo("Redo", this);
@@ -5219,7 +5386,7 @@ void MapView::ShowContextMenu(QPoint pos)
     action_redo.setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z));
     QObject::connect(&action_redo, &QAction::triggered, [=]()
         {
-            NOGGIT_ACTION_MGR->redo();
+            editHistory(*this, activeTool().get(), true);
         });
 
     activeTool()->registerContextMenuItems(menu);

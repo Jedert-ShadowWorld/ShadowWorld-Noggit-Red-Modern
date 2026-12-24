@@ -52,6 +52,71 @@ ones to move or remove explicitly.
 
 ## Workflow
 
+### Retail mapping, rendering and OpenGL 4.6 update
+
+[PR #12](https://github.com/Jedert-ShadowWorld/ShadowWorld-Noggit-Red-Modern/pull/12)
+extends the Road Editor introduced in KKOE 1.4.8 and adds new ways to paint
+vegetation, place groups of objects and preview Retail maps.
+
+#### Texture, Grass and Road (3)
+
+- **Road** keeps your draft when you switch tabs. Choose separate **Surface**
+  and **Shoulder** textures, then use **Live preview** to see them on the
+  terrain. Hide **Guides** to inspect the edges. **Spray** adds wear to
+  cobbles or breaks up the edges of a dirt trail.
+- **Round corners** smooths bends along the road. Select a node to keep a
+  particular turn sharp, or use **Close loop** to connect the ends.
+- **Grass** shows an 8 × 8 grid per chunk with optional shading for blocked
+  and allowed cells. Sample an existing grass layer to add or replace grass
+  where that layer is present. Block growth under a road or building with
+  **Remove grass and block regrowth**. Painting another layer leaves the
+  block in place until you choose **Allow grass again**.
+
+#### Object placement (9)
+
+- **Scatter** accepts up to 32 M2 models in one brush. Drag to move the
+  preview, release to check slope and spacing, then apply the group.
+- **Path** builds walls and fences along a line. Pick a model on the map,
+  use the selection or paste from the clipboard. Put a wall in **Repeat**,
+  towers in **Start** and **End**, and a gate or post in **Between** at
+  selected nodes or every few sections. **Lock section size** keeps the
+  chosen scale and snaps joints to whole sections. Turn it off to resize
+  sections to reach the exact node positions.
+- **Select / Join** selects objects within a height range around a floor
+  or aligns two modules by their bounding box faces.
+- Choose the center, first or last selected object as the rotation pivot.
+  Save a group under **Objects > Prefabs** to reuse it in the same project.
+- The **Asset Browser** keeps favorites and recent models for each project.
+
+In **Road**, **Path** and **Scatter**, use **Ctrl+Z** and **Ctrl+Shift+Z**
+in the viewport to undo and redo draft positions. After applying the draft,
+**Ctrl+Z** undoes the entire placement or paint operation in one step.
+
+#### Retail viewport
+
+- Sky and fog blend across distant terrain and water. Interior lighting
+  accounts for baked vertex colors and transitions to daylight at doorways.
+- In **View**, toggle **Baked Shadows (MCSH)** and **Dynamic Shadows**
+  independently to inspect their effects on the same scene.
+- **View > Water optics** offers **Basic**, **Refraction**, **Reflection**
+  and **Reflection and refraction**. Shoreline blending and water
+  transparency remain active in all four modes.
+
+#### OpenGL 4.6 and performance
+
+Noggit now requests **OpenGL 4.6 Core** by default. If the driver cannot
+provide it, Noggit automatically retries with **OpenGL 4.1 Core**, which
+remains the minimum requirement. The `GL: MapView` entry in `log.txt`
+shows the version the map viewport actually uses.
+
+- With the camera still, the editor reuses visibility calculations for
+  distant objects while continuing to check for edits and filter changes.
+- On OpenGL 4.6, optional rendering paths can batch terrain texture
+  bindings, share geometry buffers and test object visibility on the GPU.
+  These features are experimental and off by default.
+- GPU timings can now show how much frame time the Retail viewport spends
+  on individual passes, including terrain, shadows, grass and buildings.
+
 ### Latest release: KKOE 1.4.8
 
 Use **Texture Painter > Road / Line** to lay out roads with nodes or freehand strokes.
@@ -261,6 +326,9 @@ dependencies:
 
 These repositories are included as Git submodules.
 
+Git fetches the [CMake modules](https://github.com/rp-s-tech/Noggit.build-dependencies)
+over HTTPS without authentication.
+
 Clone recursively:
 
 ``` bash
@@ -271,6 +339,7 @@ git clone --recursive --branch shadowworld-modern-retail-preview \
 For an existing clone:
 
 ``` bash
+git submodule sync -- cmake
 git submodule update --init --recursive
 ```
 

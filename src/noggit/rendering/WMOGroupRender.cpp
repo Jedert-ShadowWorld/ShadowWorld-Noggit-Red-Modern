@@ -1,6 +1,8 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include "WMOGroupRender.hpp"
+#include <noggit/rendering/WmoLodFrame.hpp>
+#include <noggit/rendering/MaterialBatch.hpp>
 #include <noggit/WMO.h>
 #include <noggit/formats/WmoMaterial.hpp>
 #include <noggit/wmo_liquid.hpp>
@@ -12,6 +14,8 @@
 
 #include <math/frustum.hpp>
 
+#include <noggit/rendering/IndirectFrame.hpp>
+#include <noggit/rendering/SharedGeometry.hpp>
 #include <opengl/shader.hpp>
 
 #include <QSettings>
@@ -22,6 +26,103 @@ WMOGroupRender::WMOGroupRender(WMOGroup* wmo_group)
 : _wmo_group(wmo_group)
 {
 
+}
+
+namespace
+{
+  // Compare the original material ranges with the existing packed EBO path.
+  // Never cross a blend, cull or sampler boundary.
+  template<class Batches>
+  bool indirectWmo(WMOCombinedDrawCall const& call, Batches const& batches, std::size_t& next)
+  {
+    if (MaterialBatch::get(GeometryPass::WMO)) return false;
+    auto* stream = IndirectFrame::get(IndirectFrame::WorldObjects);
+    if (!stream || call.blend_mode < 0) return false;
+    std::uint32_t count = 0;
+    while (next < batches.size() && count < call.index_count)
+    {
+      auto const& batch = batches[next++];
+      if (batch.index_start != call.index_start + count || batch.index_count > call.index_count - count
+          || batch.index_count % 3 != 0)
+      {
+        next = batches.size();
+        return false;
+      }
+      if (batch.index_count)
+        stream->commands.push_back({batch.index_count, 1, batch.index_start});
+      count += batch.index_count;
+    }
+    if (count != call.index_count || !stream->submit()) return false;
+    return true;
+  }
+}
+
+namespace
+{
+  struct SharedWmoVertex
+  {
+    glm::vec3 position, normal;
+    glm::vec2 uv1, uv2, uv3, uv4;
+    glm::vec4 color, weights;
+    float alpha;
+    std::uint32_t batch;
+  };
+  static_assert(sizeof(SharedWmoVertex) == sizeof(WMORenderBatch));
+
+  std::shared_ptr<SharedMesh> packWmoGeometry(
+      std::span<glm::vec3 const> positions, std::span<glm::vec3 const> normals,
+      std::span<glm::vec2 const> uv1, std::span<glm::vec2 const> uv2,
+      std::span<glm::vec2 const> uv3, std::span<glm::vec2 const> uv4,
+      std::span<glm::vec4 const> colors, std::span<glm::vec4 const> weights,
+      std::span<float const> alpha, std::span<unsigned const> mapping,
+      std::span<WMORenderBatch const> batches, std::span<std::uint16_t const> indices,
+      bool secondUV, bool vertexColor)
+  {
+    auto const n = positions.size();
+    if (normals.size() < n || uv1.size() < n || (secondUV && uv2.size() < n)
+        || uv3.size() < n || uv4.size() < n || (vertexColor && colors.size() < n)
+        || weights.size() < n || alpha.size() < n || mapping.size() < n) return {};
+    std::vector<SharedWmoVertex> vertices;
+    vertices.reserve(n);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+      // Preserve the discard sentinel. Material records follow all vertices.
+      auto const batch = mapping[i];
+      if (batch > batches.size()) return {};
+      vertices.push_back({positions[i], normals[i], uv1[i], secondUV ? uv2[i] : glm::vec2(0),
+          uv3[i], uv4[i], vertexColor ? colors[i] : glm::vec4(0,0,0,1), weights[i],
+          alpha[i], batch ? static_cast<unsigned>(n + batch) : 0u});
+    }
+    return SharedMesh::upload(std::as_bytes(std::span(vertices)), indices, std::as_bytes(batches));
+  }
+}
+
+static bool queueWmo(SharedMesh const* mesh, WMOCombinedDrawCall const& call)
+{
+  auto* batch = MaterialBatch::get(GeometryPass::WMO);
+  if (!batch) return false;
+  if (!mesh || !batch->fits() || !call.canQueueOpaque())
+  {
+    batch->flush();
+    return false;
+  }
+  batch->append(*mesh, call.backface_cull, {call.index_count, 1, call.index_start},
+                batch->object, {call.samplers.data(), call.n_used_samplers});
+  return true;
+}
+
+// Pure opaque groups need no direct VAO, per-group uniform or blend setup.
+// Mixed groups still take the normal path with explicit ordering barriers.
+static bool queueOpaqueGroup(SharedMesh const* mesh, std::span<WMOCombinedDrawCall const> calls)
+{
+  auto* batch = MaterialBatch::get(GeometryPass::WMO);
+  if (!batch || !batch->cachedState() || !mesh || calls.empty() || !batch->fits(calls.size())
+      || mesh->page->owner != QOpenGLContext::currentContext()
+      || std::any_of(calls.begin(), calls.end(), [](auto const& c)
+          { return !c.canQueueOpaque(); })) return false;
+  batch->beginOpaqueGroup();
+  for (auto const& call : calls) queueWmo(mesh, call);
+  return true;
 }
 
 void WMOGroupRender::upload()
@@ -46,7 +147,17 @@ void WMOGroupRender::upload()
   auto const& textures = _wmo_group->wmo->textures;
   if (materials.empty() || textures.empty())
   {
-    LogError << "Skipping WMO group upload with no usable materials or textures." << std::endl;
+    auto const& group = *_wmo_group;
+    auto const id = group._lodFile ? group._lodFile : group.wmo->primary_group_file_id(group.num);
+    auto describe = [&](auto&& log)
+    {
+      log << "WMO group without material bindings: root=" << group.wmo->file_key().stringRepr()
+          << " group=" << group.num << " file=" << id << " alternateLOD=" << bool(group._lodFile)
+          << " batches=" << group._batches.size() << " vertices=" << group._vertices.size()
+          << " materials=" << materials.size() << " textures=" << textures.size() << std::endl;
+    };
+    if (group._batches.empty()) describe(LogDebug);
+    else describe(LogError);
     return;
   }
 
@@ -120,6 +231,13 @@ void WMOGroupRender::upload()
     gl.bufferData<GL_ARRAY_BUFFER, glm::vec4>(_material_weights_buffer, _wmo_group->_material_weights, GL_STATIC_DRAW);
     gl.bufferData<GL_ARRAY_BUFFER, float>(_material_blend_alpha_buffer, _wmo_group->_material_blend_alpha, GL_STATIC_DRAW);
   }
+
+  if (retail && GeometryPass::enabled(GeometryPass::WMO))
+    _shared_mesh = packWmoGeometry(_wmo_group->_vertices, _wmo_group->_normals,
+        _wmo_group->_texcoords, _wmo_group->_texcoords_2, _wmo_group->_texcoords_3,
+        _wmo_group->_texcoords_4, _wmo_group->_vertex_colors, _wmo_group->_material_weights,
+        _wmo_group->_material_blend_alpha, _render_batch_mapping, _render_batches, _wmo_group->_indices,
+        _wmo_group->header.flags.has_two_motv, _wmo_group->header.flags.has_vertex_color);
 
   // free unused data
   _wmo_group->_normals.clear();
@@ -356,11 +474,23 @@ bool WMOGroupRender::packRetailBatches()
     }
     bool const backface_cull = !mat.flags.unculled;
     int const blend_mode = static_cast<int>(mat.blend_mode);
+    // Exterior MOMT 16 has opaque depth semantics but shades over the terrain
+    // using CVERTS2. Check after MOCV loading, once per upload. An absent
+    // material stream defaults to one and keeps the ordinary opaque path.
+    auto const& alpha = _wmo_group->_material_blend_alpha;
+    bool const transition = mat.shader == 16 && blend_mode == 0 && _wmo_group->header.flags.exterior
+        && _wmo_group->header.flags.use_mocv2_for_texture_blending
+        && batch.vertex_start <= batch.vertex_end && batch.vertex_end < alpha.size()
+        && std::any_of(alpha.begin() + batch.vertex_start, alpha.begin() + batch.vertex_end + 1,
+                       [](float a) { return a < 1.f; });
+    if (transition) render_batch.flags |= eWMOBatch_TerrainTransition;
     unsigned additional = 0;
     if (draw_call)
       for (unsigned i = 0; i < needed_count; ++i)
         if (std::find(draw_call->samplers.begin(), draw_call->samplers.end(), needed[i]) == draw_call->samplers.end()) ++additional;
-    if (!draw_call || draw_call->backface_cull != backface_cull || draw_call->blend_mode != blend_mode ||
+    if (!draw_call || transition || wmoTransparent(blend_mode) ||
+        draw_call->backface_cull != backface_cull || draw_call->blend_mode != blend_mode ||
+        draw_call->terrain_transition != transition ||
         batch.index_start != draw_call->index_start + draw_call->index_count ||
         draw_call->n_used_samplers + additional > 15)
     {
@@ -368,7 +498,23 @@ bool WMOGroupRender::packRetailBatches()
       draw_call->samplers.fill(-1);
       draw_call->index_start = batch.index_start;
       draw_call->backface_cull = backface_cull;
+      draw_call->terrain_transition = transition;
       draw_call->blend_mode = blend_mode;
+      if ((transition || wmoTransparent(blend_mode)) && batch.vertex_start <= batch.vertex_end &&
+          batch.vertex_end < _wmo_group->_vertices.size())
+      {
+        // A single group may contain glass panels on opposite sides of a
+        // hall. Keep their MOBA ranges separate and sort by the local bounds.
+        auto const& vertices = _wmo_group->_vertices;
+        auto lo = vertices[batch.vertex_start];
+        auto hi = lo;
+        for (std::size_t i = batch.vertex_start; i <= batch.vertex_end; ++i)
+        {
+          lo = glm::min(lo, vertices[i]);
+          hi = glm::max(hi, vertices[i]);
+        }
+        draw_call->sort_center = (lo + hi) * 0.5f;
+      }
     }
     for (unsigned slot = 0; slot < texture_count; ++slot)
     {
@@ -394,6 +540,7 @@ void WMOGroupRender::unload()
     return;
   }
 
+  _shared_mesh.reset();
   _vertex_array.unload();
   _buffers.unload();
 
@@ -445,13 +592,116 @@ void WMOGroupRender::setupVao(OpenGL::Scoped::use_program& wmo_shader)
   _vao_is_setup = true;
 }
 
-void WMOGroupRender::draw(OpenGL::Scoped::use_program& wmo_shader
-    , math::frustum const& // frustum
-    , const float& //cull_distance
-    , const glm::vec3& //camera
-    , bool // draw_fog
-    , bool // world_has_skies
-)
+static void bindWmoCall(WMOCombinedDrawCall const& draw_call, bool& backface_cull)
+{
+  if (backface_cull != draw_call.backface_cull)
+  {
+    if (draw_call.backface_cull)
+    {
+      gl.enable(GL_CULL_FACE);
+    }
+    else
+    {
+      gl.disable(GL_CULL_FACE);
+    }
+
+    backface_cull = draw_call.backface_cull;
+  }
+
+  if (draw_call.blend_mode >= 0)
+  {
+    auto const mode = draw_call.blend_mode;
+    if (draw_call.terrain_transition)
+    {
+      gl.enable(GL_BLEND);
+      gl.blendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    }
+    else if (mode == 0 || mode == 1 || mode > 13) gl.disable(GL_BLEND);
+    else gl.enable(GL_BLEND);
+    gl.depthMask(wmoTransparent(mode) ? GL_FALSE : GL_TRUE);
+    switch (mode)
+    {
+    case 2: gl.blendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); break;
+    case 3: gl.blendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE); break;
+    case 4: gl.blendFunc(GL_DST_COLOR, GL_ZERO); break;
+    case 5: gl.blendFunc(GL_DST_COLOR, GL_SRC_COLOR); break;
+    case 6: gl.blendFuncSeparate(GL_DST_COLOR, GL_ONE, GL_DST_ALPHA, GL_ONE); break;
+    case 7: gl.blendFunc(GL_ONE_MINUS_SRC_ALPHA, GL_ONE); break;
+    case 8: gl.blendFunc(GL_ONE_MINUS_SRC_ALPHA, GL_ZERO); break;
+    case 9: gl.blendFunc(GL_SRC_ALPHA, GL_ZERO); break;
+    case 10: gl.blendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE); break;
+    // No per-instance constant alpha is available: use the neutral full-opacity preview.
+    case 11: gl.blendColor(0.f, 0.f, 0.f, 1.f); gl.blendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA); break;
+    case 12: gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR); break;
+    case 13: gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); break;
+    }
+  }
+
+  for(std::size_t i = 0; i < draw_call.samplers.size(); ++i)
+  {
+    if (draw_call.samplers[i] < 0)
+      break;
+
+    gl.activeTexture(static_cast<GLenum>(GL_TEXTURE0 + 1 + i));
+    gl.bindTexture(GL_TEXTURE_2D_ARRAY, draw_call.samplers[i]);
+  }
+}
+
+void WmoTransparency::drawTerrain(OpenGL::Scoped::use_program& shader)
+{
+  if (!hasTerrain()) return;
+  // MOMT16 can lie over an ADT hole with the cave wall in a later MOBA.
+  // Composite over that wall, then retain depth for water and glass.
+  OpenGL::Scoped::depth_mask_setter<GL_TRUE> const depth;
+  composite(shader, terrain);
+}
+
+void WmoTransparency::draw(OpenGL::Scoped::use_program& shader)
+{
+  if (empty()) return;
+  OpenGL::Scoped::depth_mask_setter<GL_FALSE> const depth;
+  composite(shader, items);
+}
+
+void WmoTransparency::composite(OpenGL::Scoped::use_program& shader, std::vector<Item>& queue)
+{
+  // Negative eye-space Z is in front. Preserve authored order for coplanar
+  // layers. M2 cutouts behind these surfaces now contribute to the blend.
+  std::stable_sort(queue.begin(), queue.end(), [](Item const& a, Item const& b)
+                   { return a.viewZ < b.viewZ; });
+  // Every group retains its own VAO and batch texture even in SSBO mode.
+  // The earlier material and geometry passes may have switched mesh pages.
+  if (GeometryPass::enabled(GeometryPass::WMO)) shader.uniform("geometryBase", -1);
+  if (MaterialBatch::enabled(GeometryPass::WMO)) shader.uniform("recordBase", -1);
+  OpenGL::Scoped::bool_setter<GL_BLEND, GL_TRUE> const blend;
+  bool const previousCull = gl.isEnabled(GL_CULL_FACE) == GL_TRUE;
+  bool cull = previousCull;
+  for (auto const& item : queue)
+  {
+    auto const& call = *item.call;
+    OpenGL::Scoped::vao_binder const vao(item.group->_vao);
+    gl.activeTexture(GL_TEXTURE0);
+    gl.bindTexture(GL_TEXTURE_BUFFER, item.group->_render_batch_tex);
+    shader.uniform("transform", item.transform);
+    shader.uniform("ambient_color", item.ambient[0]);
+    shader.uniform("ambient_horizon_color", item.ambient[1]);
+    shader.uniform("ambient_ground_color", item.ambient[2]);
+    bindWmoCall(call, cull);
+    gl.drawElements(GL_TRIANGLES, call.index_count, GL_UNSIGNED_SHORT,
+                    reinterpret_cast<void*>(sizeof(std::uint16_t) * call.index_start));
+  }
+  if (previousCull != cull)
+  {
+    if (previousCull) gl.enable(GL_CULL_FACE);
+    else gl.disable(GL_CULL_FACE);
+  }
+  gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  queue.clear();
+}
+
+void WMOGroupRender::draw(OpenGL::Scoped::use_program& wmo_shader,
+                          glm::mat4 const& model_view, glm::mat4 const& transform,
+                          std::array<glm::vec3, 3> const& ambient, WmoTransparency* transparency)
 {
   if (!_uploaded)
   [[unlikely]]
@@ -474,64 +724,43 @@ void WMOGroupRender::draw(OpenGL::Scoped::use_program& wmo_shader
     setupVao(wmo_shader);
   }
 
-  OpenGL::Scoped::vao_binder const _ (_vao);
+  // Use the selected LOD's vertex bounds, which can extend beyond MOGP.
+  if (auto* batch = MaterialBatch::get(GeometryPass::WMO))
+    batch->groupBounds(_wmo_group->VertexBoxMin, _wmo_group->VertexBoxMax);
+  if (queueOpaqueGroup(_shared_mesh.get(), _draw_calls)) return;
+  bool const storage = GeometryPass::uses(GeometryPass::WMO);
+  bool const shared = storage && GeometryPass::bind(_shared_mesh.get());
+  if (storage) wmo_shader.uniform("geometryBase", shared ? int(_shared_mesh->start / 16) : -1);
+  auto const firstIndex = shared ? _shared_mesh->firstIndex : 0u;
+  OpenGL::Scoped::vao_binder const _ (shared ? _shared_mesh->page->vao.objectId() : _vao);
 
-  gl.activeTexture(GL_TEXTURE0);
-  gl.bindTexture(GL_TEXTURE_BUFFER, _render_batch_tex);
+  if (!shared)
+  {
+    gl.activeTexture(GL_TEXTURE0);
+    gl.bindTexture(GL_TEXTURE_BUFFER, _render_batch_tex);
+  }
 
   bool backface_cull = true;
   gl.enable(GL_CULL_FACE);
 
+  std::size_t nextBatch = 0;
   for (auto& draw_call : _draw_calls)
   {
-    if (backface_cull != draw_call.backface_cull)
+    if (transparency && (draw_call.terrain_transition || wmoTransparent(draw_call.blend_mode)))
     {
-      if (draw_call.backface_cull)
-      {
-        gl.enable(GL_CULL_FACE);
-      }
-      else
-      {
-        gl.disable(GL_CULL_FACE);
-      }
-
-      backface_cull = draw_call.backface_cull;
+      auto const eye = model_view * (transform * glm::vec4(draw_call.sort_center, 1.f));
+      auto& queue = draw_call.terrain_transition ? transparency->terrain : transparency->items;
+      if (std::isfinite(eye.z))
+        queue.push_back({this, &draw_call, transform, ambient, eye.z});
+      // Deferred calls have a one-to-one mapping to the original MOBA.
+      ++nextBatch;
+      continue;
     }
+    if (queueWmo(shared ? _shared_mesh.get() : nullptr, draw_call)) continue;
+    bindWmoCall(draw_call, backface_cull);
 
-    if (draw_call.blend_mode >= 0)
-    {
-      auto const mode = draw_call.blend_mode;
-      if (mode == 0 || mode == 1 || mode > 13) gl.disable(GL_BLEND);
-      else gl.enable(GL_BLEND);
-      gl.depthMask(mode == 0 || mode == 1 || mode == 8 || mode == 9 || mode > 13 ? GL_TRUE : GL_FALSE);
-      switch (mode)
-      {
-      case 2: gl.blendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); break;
-      case 3: gl.blendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE); break;
-      case 4: gl.blendFunc(GL_DST_COLOR, GL_ZERO); break;
-      case 5: gl.blendFunc(GL_DST_COLOR, GL_SRC_COLOR); break;
-      case 6: gl.blendFuncSeparate(GL_DST_COLOR, GL_ONE, GL_DST_ALPHA, GL_ONE); break;
-      case 7: gl.blendFunc(GL_ONE_MINUS_SRC_ALPHA, GL_ONE); break;
-      case 8: gl.blendFunc(GL_ONE_MINUS_SRC_ALPHA, GL_ZERO); break;
-      case 9: gl.blendFunc(GL_SRC_ALPHA, GL_ZERO); break;
-      case 10: gl.blendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE); break;
-      // No per-instance constant alpha is available: use the neutral full-opacity preview.
-      case 11: gl.blendColor(0.f, 0.f, 0.f, 1.f); gl.blendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA); break;
-      case 12: gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR); break;
-      case 13: gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); break;
-      }
-    }
-
-    for(std::size_t i = 0; i < draw_call.samplers.size(); ++i)
-    {
-      if (draw_call.samplers[i] < 0)
-        break;
-
-      gl.activeTexture(static_cast<GLenum>(GL_TEXTURE0 + 1 + i));
-      gl.bindTexture(GL_TEXTURE_2D_ARRAY, draw_call.samplers[i]);
-    }
-
-    gl.drawElements (GL_TRIANGLES, draw_call.index_count, GL_UNSIGNED_SHORT, reinterpret_cast<void*>(sizeof(std::uint16_t)*draw_call.index_start));
+    if (!shared && indirectWmo(draw_call, _wmo_group->_batches, nextBatch)) continue;
+    gl.drawElements (GL_TRIANGLES, draw_call.index_count, GL_UNSIGNED_SHORT, reinterpret_cast<void*>(sizeof(std::uint16_t) * (firstIndex + draw_call.index_start)));
 
   }
 
@@ -585,6 +814,13 @@ void WMOGroupRender::initRenderBatches()
     if (_wmo_group->header.flags.has_vertex_color || (!retail && _wmo_group->header.flags.use_mocv2_for_texture_blending))
     {
       flags |= WMORenderBatchFlags::eWMOBatch_HasMOCV;
+      // Only transition batches with preserved primary MOCV alpha carry
+      // outdoor visibility. Legacy color fixup sets every alpha to one.
+      if (retail && _wmo_group->wmo->flags.do_not_fix_vertex_color_alpha
+          && batch_counter < _wmo_group->header.transparency_batches_count
+          && _wmo_group->header.transparency_batches_count <= _wmo_group->_batches.size()
+          && _wmo_group->_vertex_colors.size() == _wmo_group->_vertices.size())
+        flags |= WMORenderBatchFlags::eWMOBatch_OutdoorTransition;
     }
 
     std::uint16_t const requested_material = modern_wmo && (batch.flags & 2) ? batch.unused[5] : batch.texture;

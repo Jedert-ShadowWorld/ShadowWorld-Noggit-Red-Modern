@@ -12,6 +12,23 @@
 #include <cstring>
 #include <algorithm>
 
+namespace
+{
+  auto layerInfoSnapshot(MapChunk* chunk)
+  {
+    std::array<layer_info, MAX_TEXTURE_LAYERS> result;
+    std::copy_n(chunk->getTextureSet()->getMCLYEntries(), result.size(), result.begin());
+    return result;
+  }
+
+  auto exclusionSnapshot(MapChunk* chunk)
+  {
+    std::array<std::uint8_t, 8> result;
+    std::copy_n(chunk->getTextureSet()->getDoodadStencilBase(), result.size(), result.begin());
+    return result;
+  }
+}
+
 bool Noggit::Action::referencesReloadedTerrain(std::unordered_set<MapChunk*> const& chunks,
                                               std::unordered_set<MapTile*> const& tiles) const
 {
@@ -28,6 +45,7 @@ bool Noggit::Action::referencesReloadedTerrain(std::unordered_set<MapChunk*> con
   return intersects(_chunk_terrain_pre) || intersects(_chunk_texture_pre)
       || intersects(_chunk_vertex_color_pre) || intersects(_chunk_holes_pre)
       || intersects(_chunk_area_id_pre) || intersects(_chunk_layerinfos_pre)
+      || intersects(_ground_effect_changes)
       || intersects(_chunk_detaildoodad_exclusion_pre) || intersects(_chunk_flags_pre)
       || intersects(_chunk_liquid_pre) || intersects(_chunk_shadow_map_pre)
       || vertexIntersects(_vertex_selection_pre) || vertexIntersects(_vertex_selection_post);
@@ -128,6 +146,7 @@ void Noggit::Action::undo(bool redo)
       }
 
       texture_set->markDirty();
+      texture_set->restoreDoodadMapping(pair.second.doodad_mapping);
       texture_set->apply_alpha_changes();
       pair.first->registerChunkUpdate(ChunkUpdateFlags::FLAGS); // for texture anim flags
     }
@@ -264,6 +283,11 @@ void Noggit::Action::undo(bool redo)
 
           pair.first->registerChunkUpdate(ChunkUpdateFlags::GROUND_EFFECT);
       }
+  }
+  if (_flags & ActionFlags::eCHUNK_GROUND_EFFECT)
+  {
+    for (auto const& [chunk, change] : _ground_effect_changes)
+      chunk->getTextureSet()->restoreGroundEffectState(redo ? change.after : change.before);
   }
   if (_flags & ActionFlags::eAREA_TRIGGER_TRANSFORMED)
   {
@@ -467,6 +491,7 @@ void Noggit::Action::finish()
 
       cache.n_textures = texture_set->num();
       cache.height_mapping = texture_set->heightMappingState();
+      cache.doodad_mapping = texture_set->doodadMappingState();
       cache.material_only = pre.second.material_only;
       if (cache.material_only)
       {
@@ -602,6 +627,23 @@ void Noggit::Action::finish()
       std::memcpy(post.second.data(), &post.first->_shadow_map, 64 * 64 * sizeof(std::uint8_t));
     }
   }
+  if (_flags & ActionFlags::eCHUNK_DOODADS_EXCLUSION)
+  {
+    _chunk_detaildoodad_exclusion_post.reserve(_chunk_detaildoodad_exclusion_pre.size());
+    for (auto const& entry : _chunk_detaildoodad_exclusion_pre)
+      _chunk_detaildoodad_exclusion_post.emplace_back(entry.first, exclusionSnapshot(entry.first));
+  }
+  if (_flags & ActionFlags::eCHUNKS_LAYERINFO)
+  {
+    _chunk_layerinfos_post.reserve(_chunk_layerinfos_pre.size());
+    for (auto const& entry : _chunk_layerinfos_pre)
+      _chunk_layerinfos_post.emplace_back(entry.first, layerInfoSnapshot(entry.first));
+  }
+  if (_flags & ActionFlags::eCHUNK_GROUND_EFFECT)
+  {
+    for (auto& [chunk, change] : _ground_effect_changes)
+      change.after = chunk->getTextureSet()->groundEffectState();
+  }
   if (_flags & ActionFlags::eAREA_TRIGGER_TRANSFORMED)
   {
     _transformed_area_trigger_post.resize(_transformed_area_trigger_pre.size());
@@ -722,6 +764,7 @@ void Noggit::Action::registerChunkTextureChange(MapChunk* chunk, bool material_o
 
   cache.n_textures = texture_set->num();
   cache.height_mapping = texture_set->heightMappingState();
+  cache.doodad_mapping = texture_set->doodadMappingState();
   cache.material_only = material_only;
   // cache.alphamaps = *texture_set->getAlphamaps();
   // cache.tmp_edit_values = *texture_set->getTempAlphamaps();
@@ -920,10 +963,7 @@ void Noggit::Action::registerChunkLayerInfoChange(MapChunk* chunk)
         if (pair.first == chunk)
             return;
     }
-    std::array<layer_info, MAX_TEXTURE_LAYERS> layer_infos{};
-    std::memcpy(&layer_infos, chunk->texture_set->getMCLYEntries(), sizeof(layer_info) * MAX_TEXTURE_LAYERS);
-
-    _chunk_layerinfos_pre.emplace_back(chunk, std::move(layer_infos));
+    _chunk_layerinfos_pre.emplace_back(chunk, layerInfoSnapshot(chunk));
 }
 
 void Noggit::Action::registerChunkDetailDoodadExclusionChange(MapChunk* chunk)
@@ -935,10 +975,17 @@ void Noggit::Action::registerChunkDetailDoodadExclusionChange(MapChunk* chunk)
         if (pair.first == chunk)
             return;
     }
-    std::array<std::uint8_t, 8> data{};
-    std::memcpy(&data, chunk->texture_set->getDoodadStencilBase(), sizeof(std::uint8_t) * 8);
+    _chunk_detaildoodad_exclusion_pre.emplace_back(chunk, exclusionSnapshot(chunk));
+}
 
-    _chunk_detaildoodad_exclusion_pre.emplace_back(std::make_pair(chunk, data));
+void Noggit::Action::registerChunkGroundEffectChange(MapChunk* chunk)
+{
+  _flags |= ActionFlags::eCHUNK_GROUND_EFFECT;
+  // A stroke often revisits the same chunk. Only its first sample owns
+  // the source slots (including Retail's high bits) and mask before the edit.
+  auto [it, inserted] = _ground_effect_changes.try_emplace(chunk);
+  if (inserted)
+    it->second.before = chunk->getTextureSet()->groundEffectState();
 }
 
 void Noggit::Action::registerAllChunkChanges(MapChunk* chunk)

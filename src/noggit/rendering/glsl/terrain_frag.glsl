@@ -11,6 +11,17 @@ layout (std140) uniform lighting
   vec4 OceanColorDark;
   vec4 RiverColorLight;
   vec4 RiverColorDark;
+  vec4 FogDensity_Height;
+  vec4 FogRange_Weight;
+  vec4 FogFar_CameraY;
+  vec4 FogGround;
+  vec4 FogGroundFar;
+  vec4 FogHeightCurve;
+  vec4 FogMainCurve;
+  vec4 FogDensityCurve;
+  vec4 FogSun;
+  vec4 FogParams;
+  vec4 FogSunDir_Weight;
   vec4 MapLightPosition_Outer[448];
   vec4 MapLightColor_Inner[448];
   ivec4 MapLightRanges[28];
@@ -107,6 +118,13 @@ uniform float inner_cursor_ratio;
 uniform vec4 cursor_color;
 uniform bool enable_mists_heightmapping;
 uniform bool retail_terrain;
+uniform float terrain_lod_bias;
+// 1..8 diffuse layer, 9..16 final weight, 17..24 nominal mip, 0 normal.
+#ifdef NOGGIT_TERRAIN_DEBUG
+uniform int terrain_debug;
+#else
+const int terrain_debug = 0;
+#endif
 uniform int animtime;
 
 in vec3 vary_position;
@@ -138,104 +156,47 @@ vec3 random_color(float areaID)
   return vec3(r, g, b);
 }
 
+// Keep the texture indices constant for GLSL 4.1. Retail supplies the UV
+// derivatives from before the per-chunk layer loop and sampler selection.
+vec4 sample_terrain(sampler2DArray page, vec3 uv, vec2 dx, vec2 dy)
+{
+#ifdef NOGGIT_TERRAIN_DEBUG
+  if (retail_terrain && terrain_debug > 16)
+  {
+    // Nominal isotropic mip before anisotropy, in steps of 1/16.
+    vec2 resolution = vec2(textureSize(page, 0).xy);
+    float footprint = max(length(dx * resolution), length(dy * resolution));
+    return vec4(vec3(clamp(log2(max(footprint, 1.0)) / 16.0, 0.0, 1.0)), 1.0);
+  }
+#endif
+  return textureGrad(page, uv, dx, dy);
+}
+
+vec4 get_tex_color(vec2 tex_coord, int tex_sampler, int array_index, vec2 dx, vec2 dy)
+{
+  vec3 uv = vec3(tex_coord, array_index);
+  switch (tex_sampler)
+  {
+    case 0: return sample_terrain(textures[0], uv, dx, dy);
+    case 1: return sample_terrain(textures[1], uv, dx, dy);
+    case 2: return sample_terrain(textures[2], uv, dx, dy);
+    case 3: return sample_terrain(textures[3], uv, dx, dy);
+    case 4: return sample_terrain(textures[4], uv, dx, dy);
+    case 5: return sample_terrain(textures[5], uv, dx, dy);
+    case 6: return sample_terrain(textures[6], uv, dx, dy);
+    case 7: return sample_terrain(textures[7], uv, dx, dy);
+    case 8: return sample_terrain(textures[8], uv, dx, dy);
+    case 9: return sample_terrain(textures[9], uv, dx, dy);
+    case 10: return sample_terrain(textures[10], uv, dx, dy);
+    case 11: return sample_terrain(textures[11], uv, dx, dy);
+    case 12: return sample_terrain(textures[12], uv, dx, dy);
+    default: return vec4(0.0);
+  }
+}
+
 vec4 get_tex_color(vec2 tex_coord, int tex_sampler, int array_index)
 {
-  if (tex_sampler == 0)
-  {
-    return texture(textures[0], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 1)
-  {
-    return texture(textures[1], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 2)
-  {
-    return texture(textures[2], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 3)
-  {
-    return texture(textures[3], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 4)
-  {
-    return texture(textures[4], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 5)
-  {
-    return texture(textures[5], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 6)
-  {
-    return texture(textures[6], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 7)
-  {
-    return texture(textures[7], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 8)
-  {
-    return texture(textures[8], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 9)
-  {
-    return texture(textures[9], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 10)
-  {
-    return texture(textures[10], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 11)
-  {
-    return texture(textures[11], vec3(tex_coord, array_index)).rgba;
-  }
-  else if (tex_sampler == 12)
-  {
-    return texture(textures[12], vec3(tex_coord, array_index)).rgba;
-  }
-
-  return vec4(0);
-
-
-  /*
-  // This should be more compliant to the GLSL standard, but seems to be slower :(
-  vec2 uvDx = dFdx(tex_coord);
-  vec2 uvDy = dFdy(tex_coord);
-  vec3 uv = vec3(tex_coord, array_index);
-  
-  switch(tex_sampler) 
-  {
-    case 0:
-      return textureGrad(textures[0], uv, uvDx, uvDy);
-    case 1:
-      return textureGrad(textures[1], uv, uvDx, uvDy);
-    case 2:
-      return textureGrad(textures[2], uv, uvDx, uvDy);
-    case 3:
-      return textureGrad(textures[3], uv, uvDx, uvDy);
-    case 4:
-      return textureGrad(textures[4], uv, uvDx, uvDy);
-    case 5:
-      return textureGrad(textures[5], uv, uvDx, uvDy);
-    case 6:
-      return textureGrad(textures[6], uv, uvDx, uvDy);
-    case 7:
-      return textureGrad(textures[7], uv, uvDx, uvDy);
-    case 8:
-      return textureGrad(textures[8], uv, uvDx, uvDy);
-    case 9:
-      return textureGrad(textures[9], uv, uvDx, uvDy);
-    case 10:
-      return textureGrad(textures[10], uv, uvDx, uvDy);
-    case 11:
-      return textureGrad(textures[11], uv, uvDx, uvDy);
-    case 12:
-      return textureGrad(textures[12], uv, uvDx, uvDy);
-    default:
-      return vec4(0.0);
-  }
-
-  */
-
+  return get_tex_color(tex_coord, tex_sampler, array_index, dFdx(tex_coord), dFdy(tex_coord));
 }
 
 int diffuse_array_index(int encoded_index)
@@ -250,10 +211,12 @@ const int numTiles = 64;
 vec2 getAdjustedUV(vec2 uv, int textureScale) {
     vec2 worldOffset = (numChunks * instances[instanceID].ChunkXZ_TileXZ.zw) + instances[instanceID].ChunkXZ_TileXZ.xy;
 
-    // Scale the UV coordinates. Wow Interprets texture scaling this way.
-    vec2 combinedUV = fract((uv + worldOffset) / ((1 << textureScale) / 8.0f));
-
-    return combinedUV;
+    float repeats = 8.0 / float(1 << textureScale);
+    // Let the repeating sampler wrap the varying coordinate. Applying fract
+    // to it here breaks implicit mip gradients across each texture repeat.
+    if (retail_terrain)
+      return uv * repeats + fract(worldOffset * repeats);
+    return fract((uv + worldOffset) * repeats);
 }
 
 // mirrors animUVOffset() in the vertex shader, which feeds layers 1-4
@@ -318,8 +281,6 @@ vec4 mists_texture_blend()
   vec3 alpha = texture(alphamap, vec3(vary_texcoord / 8.0, instanceID)).rgb;
 
   int layer_count = instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b;
-  if (retail_terrain) layer_count = min(layer_count, RETAIL_CLIENT_TEXTURE_LAYERS);
-
   alpha.r = mix(alpha.r, 0.0, float(layer_count < 2));
   alpha.g = mix(alpha.g, 0.0, float(layer_count < 3));
   alpha.b = mix(alpha.b, 0.0, float(layer_count < 4));
@@ -389,7 +350,14 @@ vec4 mists_texture_blend()
 // Retail materials compete across all supported terrain layers.
 vec4 retail_texture_blend()
 {
+  // Only translation (animation and tile phase) varies across layers. Use
+  // one continuous footprint for diffuse and height, including slots 4..7.
+  vec2 dx = dFdx(vary_texcoord) * exp2(terrain_lod_bias);
+  vec2 dy = dFdy(vary_texcoord) * exp2(terrain_lod_bias);
   int layer_count = clamp(instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b, 1, RETAIL_CLIENT_TEXTURE_LAYERS);
+  int debug_layer = (terrain_debug - 1) & 7;
+  if (terrain_debug != 0 && debug_layer >= layer_count) return vec4(0.0);
+  bool inspect_texture = terrain_debug != 0 && (terrain_debug <= 8 || terrain_debug > 16);
   float weights[RETAIL_CLIENT_TEXTURE_LAYERS];
   float scores[RETAIL_CLIENT_TEXTURE_LAYERS];
   vec4 colors[RETAIL_CLIENT_TEXTURE_LAYERS];
@@ -406,16 +374,27 @@ vec4 retail_texture_blend()
   weights[0] = 1.0 - clamp(alpha_sum, 0.0, 1.0);
 
   vec2 base_uv[4] = vec2[4](vary_t0_uv, vary_t1_uv, vary_t2_uv, vary_t3_uv);
+  vec4 color = vec4(0.0);
   bool neutral_heights = true;
   float max_score = 0.0;
   for (int layer = 0; layer < layer_count; ++layer)
   {
+    // MCAL is sparse inside a chunk. A zero-weight layer contributes no
+    // samples and must not enable height competition for neutral layers.
+    // Gradients were taken above the divergent branch for both BLPs.
+    if (weights[layer] == 0.0 && !(inspect_texture && layer == debug_layer))
+    {
+      colors[layer] = vec4(0.0);
+      scores[layer] = 0.0;
+      continue;
+    }
     vec2 uv;
-    int diffuse_sampler, diffuse_index, height_sampler, height_index;
+    int scale, diffuse_sampler, diffuse_index, height_sampler, height_index;
     float height_scale, height_offset;
     if (layer < 4)
     {
-      uv = getAdjustedUV(base_uv[layer] / 8.0, instances[instanceID].ChunkTextureUVScale[layer]);
+      scale = instances[instanceID].ChunkTextureUVScale[layer];
+      uv = getAdjustedUV(base_uv[layer] / 8.0, scale);
       diffuse_sampler = instances[instanceID].ChunkTextureSamplers[layer];
       diffuse_index = instances[instanceID].ChunkTextureArrayIDs[layer];
       height_sampler = instances[instanceID].ChunkHeightTextureSamplers[layer];
@@ -429,7 +408,8 @@ vec4 retail_texture_blend()
       uv = vary_texcoord + ext_anim_uv_offset((params.params_packed >> 4) & 1,
                                               (params.params_packed >> 5) & 7,
                                               (params.params_packed >> 8) & 7);
-      uv = getAdjustedUV(uv / 8.0, (params.params_packed >> 11) & 15);
+      scale = (params.params_packed >> 11) & 15;
+      uv = getAdjustedUV(uv / 8.0, scale);
       diffuse_sampler = params.params_packed & 15;
       diffuse_index = params.array_index;
       height_sampler = (params.params_packed >> 15) & 15;
@@ -437,13 +417,26 @@ vec4 retail_texture_blend()
       height_scale = params.height_scale;
       height_offset = params.height_offset;
     }
-    colors[layer] = get_tex_color(uv, diffuse_sampler, diffuse_array_index(diffuse_index));
+    float uv_scale = 1.0 / float(1 << scale);
+    colors[layer] = get_tex_color(uv, diffuse_sampler, diffuse_array_index(diffuse_index), dx * uv_scale, dy * uv_scale);
+    if (inspect_texture && layer == debug_layer)
+      return colors[layer];
     colors[layer].a = mix(colors[layer].a, 0.0, float(diffuse_index < 0));
-    float height = height_scale != 0.0 ? get_tex_color(uv, height_sampler, height_index).a : 0.0;
-    scores[layer] = weights[layer] * (height * height_scale + height_offset);
+    if (!enable_mists_heightmapping)
+    {
+      color += colors[layer] * weights[layer];
+      continue;
+    }
+    float height = height_scale != 0.0 ? get_tex_color(uv, height_sampler, height_index, dx * uv_scale, dy * uv_scale).a : 0.0;
+    // MTXP offsets can lower a surface below zero. Keep the resulting
+    // blend convex so a recessed texel cannot amplify its neighbours.
+    scores[layer] = weights[layer] * max(height * height_scale + height_offset, 0.0);
     max_score = max(max_score, scores[layer]);
     neutral_heights = neutral_heights && height_scale == 0.0 && height_offset == 1.0;
   }
+
+  if (!enable_mists_heightmapping)
+    return terrain_debug != 0 ? vec4(vec3(weights[debug_layer]), 1.0) : color;
 
   // Height competition and normalization must include every layer. Splitting
   // at slot four makes identical materials differ across adjacent chunks.
@@ -454,7 +447,8 @@ vec4 retail_texture_blend()
     total += scores[layer];
   }
   bool use_height = !neutral_heights && total > 0.00001 && !isinf(total);
-  vec4 color = vec4(0.0);
+  if (terrain_debug != 0)
+    return vec4(vec3(use_height ? scores[debug_layer] / total : weights[debug_layer]), 1.0);
   for (int layer = 0; layer < layer_count; ++layer)
     color += colors[layer] * (use_height ? scores[layer] / total : weights[layer]);
   return color;
@@ -465,8 +459,6 @@ vec4 texture_blend()
   vec3 alpha = texture(alphamap, vec3(vary_texcoord / 8.0, instanceID)).rgb;
 
   int layer_count = instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b;
-  if (retail_terrain) layer_count = min(layer_count, RETAIL_CLIENT_TEXTURE_LAYERS);
-
   alpha.r = mix(alpha.r, 0.0, float(layer_count < 2));
   alpha.g = mix(alpha.g, 0.0, float(layer_count < 3));
   alpha.b = mix(alpha.b, 0.0, float(layer_count < 4));
@@ -501,9 +493,9 @@ vec4 texture_blend()
 // Keep project format separate from the optional modern-features setting.
 vec4 terrain_texture_blend()
 {
-  if (!enable_mists_heightmapping)
-    return texture_blend();
-  return retail_terrain ? retail_texture_blend() : mists_texture_blend();
+  if (retail_terrain)
+    return retail_texture_blend();
+  return enable_mists_heightmapping ? mists_texture_blend() : texture_blend();
 }
 
 float contour_alpha(float unit_size, float pos, float line_width)
@@ -520,28 +512,76 @@ float contour_alpha(float unit_size, vec2 pos, vec2 line_width)
                   );
 }
 
-vec3 map_point_lighting(vec3 position, vec3 normal)
+#include "map_lighting.glsl"
+
+#ifdef NOGGIT_VERTEX_SHADOWS
+in float vary_sun_visibility;
+#else
+#include "dynamic_shadows.glsl"
+#endif
+
+#include "fog.glsl"
+
+// Until the first terrain hit the tool may have no usable brush. This
+// overlay runs after fog, so a non-finite ring distance can hide the tile.
+bool has_terrain_cursor()
 {
-  vec3 light = vec3(0.0);
-  vec2 uv = (gl_FragCoord.xy - MapLightViewport.xy) * MapLightViewport.zw;
-  ivec2 tile = clamp(ivec2(uv * vec2(7, 4)), ivec2(0), ivec2(6, 3));
-  int cell = tile.y * 7 + tile.x;
-  ivec2 range = MapLightRanges[cell].xy;
-  for (int slot = 0; slot < range.y; ++slot)
+  vec4 brush = vec4(cursor_position.xz, outer_cursor_radius,
+                    draw_cursor_circle == 1 ? inner_cursor_ratio : cursorRotation);
+  return outer_cursor_radius > 0.0 && !any(isnan(brush)) && !any(isinf(brush));
+}
+
+vec3 apply_circle_cursor(vec3 color, vec2 position, vec2 fw)
+{
+  if (!has_terrain_cursor()) return color;
+  float dist = length(position - cursor_position.xz);
+  float diff = min(abs(dist - outer_cursor_radius), abs(dist - outer_cursor_radius * inner_cursor_ratio));
+  float alpha = smoothstep(0.0, max(length(fw), 1e-6), diff);
+  return mix(cursor_color.rgb, color, alpha);
+}
+
+// Unanimated detail UVs span 0..8 in each MCNK. At a shared edge the
+// interpolated coordinate can reach 8. Stay on the emitting chunk's side.
+uint ground_effect_index()
+{
+  uvec2 cell = uvec2(clamp(floor(vary_texcoord), vec2(0.0), vec2(7.0)));
+  return cell.y * 8u + cell.x;
+}
+
+bool ground_effect_bit(ivec2 rows)
+{
+  uint bit = ground_effect_index();
+  return (uint(rows[bit / 32u]) & (1u << (bit % 32u))) != 0u;
+}
+
+bool skipped_grass_cell(vec4 rows)
+{
+  uint bit = ground_effect_index();
+  return (uint(rows[bit / 16u]) & (1u << (bit % 16u))) != 0u;
+}
+
+vec3 grass_overlay(vec3 base, int flags, ivec2 exclusions, vec4 skipped)
+{
+  if ((flags & 2) != 0)
   {
-    int i = range.x + slot;
-    vec4 emitter = MapLightPosition_Outer[i];
-    vec3 offset = emitter.xyz - position;
-    float distance_squared = dot(offset, offset);
-    if (distance_squared > 0.0 && distance_squared < emitter.w * emitter.w)
-    {
-      vec4 color_inner = MapLightColor_Inner[i];
-      float distance_to_light = sqrt(distance_squared);
-      float attenuation = clamp((emitter.w - distance_to_light) / max(emitter.w - color_inner.w, 0.0001), 0.0, 1.0);
-      light += color_inner.rgb * attenuation * max(dot(normal, offset) / distance_to_light, 0.0);
-    }
+    bool blocked = ground_effect_bit(exclusions);
+    if (blocked)
+      base = mix(base, vec3(1.0, 0.06, 0.10), 0.56);
+    else if (skipped_grass_cell(skipped))
+      base = mix(base, vec3(1.0, 0.53, 0.04), 0.65);
+    else
+      base = mix(base, vec3(0.06, 0.86, 0.36), 0.28);
   }
-  return light;
+  if ((flags & 4) != 0)
+  {
+    // Same chunk-local coordinates as the ADT mask. Fade subpixel cells.
+    vec2 width = max(fwidth(vary_texcoord), vec2(0.00001));
+    vec2 edge = abs(fract(vary_texcoord + 0.5) - 0.5) / width;
+    vec2 line = (1.0 - smoothstep(vec2(0.15), vec2(1.1), edge))
+              * (1.0 - smoothstep(vec2(0.08), vec2(0.25), width));
+    base = mix(base, vec3(0.95, 0.98, 1.0), 0.86 * max(line.x, line.y));
+  }
+  return base;
 }
 
 void main()
@@ -553,6 +593,7 @@ void main()
   // calc world lighting
   vec3 currColor;
   vec3 lDiffuse = vec3(0.0, 0.0, 0.0);
+  vec3 localLight = vec3(0.0);
   // vec3 accumlatedLight = vec3(1.0, 1.0, 1.0);
 
   vec3 normalized_normal = normalize(vary_normal);
@@ -566,9 +607,18 @@ void main()
   vec3 groundColor = (AmbientColor_FogEnd.xyz * 0.699999988);
 
   currColor = mix(groundColor, skyColor, 0.5 + (0.5 * nDotL));
-  lDiffuse = DiffuseColor_FogStart.xyz * nDotL;
+  // MCSH and the live depth map can describe the same obstruction. Keep
+  // the darker visibility once, before adding ambient and local light.
+#ifdef NOGGIT_VERTEX_SHADOWS
+  float sunVisibility = vary_sun_visibility;
+#else
+  float sunVisibility = dynamicShadow(vary_position, nDotL);
+#endif
+  if (draw_shadows != 0)
+    sunVisibility = min(sunVisibility, 1.0 - texture(shadowmap, vec3(vary_texcoord / 8.0, instanceID)).r);
+  lDiffuse = DiffuseColor_FogStart.xyz * nDotL * sunVisibility;
   // The point positions use world axes, while MCNR normals use (-z, y, -x).
-  lDiffuse += map_point_lighting(vary_position, vec3(-normalized_normal.z, normalized_normal.y, -normalized_normal.x));
+  localLight = map_point_lighting(vary_position, vec3(-normalized_normal.z, normalized_normal.y, -normalized_normal.x));
 
   vec3 reflection = normalize(normalized_normal - (-LightDir_FogRate.xyz));
   float specularFactor = max(dot(reflection, normalize(camera - vary_position)), 0.0);
@@ -576,8 +626,13 @@ void main()
   // blend textures
   out_color = mix(vec4(1.0, 1.0, 1.0, 0.0), terrain_texture_blend(),
                   int(instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.b > 0));
+  if (retail_terrain && terrain_debug != 0)
+  {
+    out_color.a = 1.0;
+    return;
+  }
 
-  vec3 spc = out_color.a * out_color.rgb * pow(specularFactor, 8);
+  vec3 spc = out_color.a * out_color.rgb * pow(specularFactor, 8) * sunVisibility;
   out_color.a = 1.0;
 
   // apply vertex color
@@ -587,7 +642,8 @@ void main()
   }
 
   // apply world lighting
-  out_color.rgb = clamp(out_color.rgb * (currColor + lDiffuse + spc), 0.0, 1.0);
+  out_color.rgb = apply_map_lighting(out_color.rgb, out_color.rgb * (currColor + lDiffuse),
+                                     localLight, out_color.rgb * spc);
 
   // apply overlays
   if(draw_paintability_overlay != 0 && instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.a != 0)
@@ -616,27 +672,7 @@ void main()
     }
     else
     {
-      uint is_active = 0;
-
-      uvec2 tile_index = uvec2(uint(floor(vary_position.x / TILESIZE)), uint(floor(vary_position.z / TILESIZE)));
-      vec2 tile_base_pos = vec2(float(tile_index.x * TILESIZE), float(tile_index.y * TILESIZE));
-      uvec2 chunk_index = uvec2(uint(floor(instanceID / 16)), uint(floor(instanceID % 16)));
-      vec2 chunk_base_pos = vec2(float(chunk_index.x * CHUNKSIZE), float(chunk_index.y * CHUNKSIZE));
-      uint unit_x = uint(floor((vary_position.x - (tile_base_pos.x + chunk_base_pos.x)) / UNITSIZE));
-      uint unit_z = uint(floor((vary_position.z - (tile_base_pos.y + chunk_base_pos.y)) / UNITSIZE));
-
-      // bit = unit_z * 8 + unit_x, same packing as the exclusion map below
-      // and the on-disk doodadMapping rows (row = z, 2-bit slot = x)
-      if (unit_z < 4)
-      {
-        is_active =  uint(instances[instanceID].ChunkDoodadsEnabled2_ChunksLayerEnabled2.b) & (1 << ((unit_z * 8) + unit_x) );
-      }
-      else
-      {
-        is_active =  uint(instances[instanceID].ChunkDoodadsEnabled2_ChunksLayerEnabled2.a) & (1 << ((unit_z * 8) + unit_x - 32) );
-      }
-
-      if (is_active != 0)
+      if (ground_effect_bit(instances[instanceID].ChunkDoodadsEnabled2_ChunksLayerEnabled2.ba))
       {
         // if set, draw chunk in green
         out_color.rgb = mix(vec3(0.0, 1.0, 0.0), out_color.rgb, 0.7);
@@ -649,41 +685,16 @@ void main()
     }
   }
 
-  // render mode for ge doodads enabled on chunk unit. no_render set = white
-  if(draw_noeffectdoodad_overlay != 0)
+  if (draw_noeffectdoodad_overlay == 1)
   {
-    uint no_doodad = 0;
-  
-    uvec2 tile_index = uvec2(uint(floor(vary_position.x / TILESIZE)), uint(floor(vary_position.z / TILESIZE)));
-    vec2 tile_base_pos = vec2(float(tile_index.x * TILESIZE), float(tile_index.y * TILESIZE));
-    uvec2 chunk_index = uvec2(uint(floor(instanceID / 16)), uint(floor(instanceID % 16)));
-    // uint chunk_x = uint(floor( (vary_position.x - tile_base_pos.x) / CHUNKSIZE));
-    // uint chunk_y = uint(floor( (vary_position.z - tile_base_pos.y) / CHUNKSIZE));
-    vec2 chunk_base_pos = vec2(float(chunk_index.x * CHUNKSIZE), float(chunk_index.y * CHUNKSIZE));
-    uint unit_x = uint(floor((vary_position.x - (tile_base_pos.x + chunk_base_pos.x)) / UNITSIZE));
-    uint unit_z = uint(floor((vary_position.z - (tile_base_pos.y + chunk_base_pos.y)) / UNITSIZE));
-  
-    // bit = unit_z * 8 + unit_x, matching the on-disk doodadStencil layout
-    // (byte row = z, bit = x)
-    if (unit_z < 4)
-    {
-      no_doodad =  uint(instances[instanceID].ChunkDoodadsEnabled2_ChunksLayerEnabled2.r) & (1 << ((unit_z * 8) + unit_x) );
-    }
-    else
-    {
-      no_doodad =  uint(instances[instanceID].ChunkDoodadsEnabled2_ChunksLayerEnabled2.g) & (1 << ((unit_z * 8) + unit_x - 32) );
-    }
-  
-    if (no_doodad != 0)
-    {
-      // if set, draw chunk in white
-      out_color.rgb = mix(vec3(1.0), out_color.rgb, 0.5);
-    }
-    else
-    {
-      // else, draw in black(default)
-      out_color.rgb = mix(vec3(0.0), out_color.rgb, 0.5);
-    }
+    bool blocked = ground_effect_bit(instances[instanceID].ChunkDoodadsEnabled2_ChunksLayerEnabled2.rg);
+    out_color.rgb = mix(out_color.rgb, vec3(float(blocked)), 0.5);
+  }
+  else if (draw_noeffectdoodad_overlay != 0)
+  {
+    out_color.rgb = grass_overlay(out_color.rgb, draw_noeffectdoodad_overlay,
+        instances[instanceID].ChunkDoodadsEnabled2_ChunksLayerEnabled2.rg,
+        instances[instanceID].ChunkGroundEffectColor);
   }
 
   if(draw_impass_overlay != 0 && instances[instanceID].ChunkHoles_DrawImpass_TexLayerCount_CantPaint.g != 0)
@@ -694,12 +705,6 @@ void main()
   if(draw_selection_overlay != 0 && instances[instanceID].AreaIDColor_Pad2_DrawSelection.a != 0)
   {
    out_color.rgb = mix(vec3(1.0), out_color.rgb, 0.5);
-  }
-
-  if (draw_shadows != 0)
-  {
-    float shadow_alpha = texture(shadowmap, vec3(vary_texcoord / 8.0, instanceID)).r;
-    out_color = vec4 (out_color.rgb * (1.0 - shadow_alpha), 1.0);
   }
 
   if (draw_terrain_height_contour != 0)
@@ -733,23 +738,10 @@ void main()
 
   if(FogColor_FogOn.w != 0)
   {
-    float start = AmbientColor_FogEnd.w * DiffuseColor_FogStart.w; // 0
+    // Both endpoints are world distances, including in the preview UBO.
+    vec4 haze = sampleFog(dist_from_camera, vary_position - fogEye());
 
-    vec3 fogParams;
-    fogParams.x = -(1.0 / (AmbientColor_FogEnd.w - start)); // - 1 / 338
-    fogParams.y = (1.0 / (AmbientColor_FogEnd.w - start)) * AmbientColor_FogEnd.w; // 1 / 338 * 338
-    fogParams.z = LightDir_FogRate.w; // 2.7
-
-    float f1 = (dist_from_camera * fogParams.x) + fogParams.y; // 1.0029
-    float f2 = max(f1, 0.0);
-    float f3 = pow(f2, fogParams.z);
-    float f4 = min(f3, 1.0);
-
-    float fogFactor = 1.0 - f4;
-
-    float alpha = clamp((dist_from_camera - start) / (AmbientColor_FogEnd.w - start), 0.0, 1.0);
-
-    out_color.rgb = mix(out_color.rgb, FogColor_FogOn.rgb, fogFactor);
+    out_color.rgb = mix(out_color.rgb, haze.rgb, haze.a);
   }
 
   // Chunks with more texture layers than the Retail client supports are saved
@@ -830,13 +822,9 @@ void main()
 
   if(draw_cursor_circle == 1)
   {
-    float diff = length(vary_position.xz - cursor_position.xz);
-    diff = min(abs(diff - outer_cursor_radius), abs(diff - outer_cursor_radius * inner_cursor_ratio));
-    float alpha = smoothstep(0.0, length(fw.xz), diff);
-
-    out_color.rgb = mix(cursor_color.rgb, out_color.rgb, alpha);
+    out_color.rgb = apply_circle_cursor(out_color.rgb, vary_position.xz, fw.xz);
   }
-  else if(draw_cursor_circle == 2)
+  else if(draw_cursor_circle == 2 && has_terrain_cursor())
   {
     float angle = cursorRotation * 2.0 * PI;
     vec2 topleft = cursor_position.xz;

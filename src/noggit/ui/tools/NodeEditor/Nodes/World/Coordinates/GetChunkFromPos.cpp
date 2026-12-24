@@ -2,12 +2,13 @@
 
 #include "GetChunkFromPos.hpp"
 
+#include <noggit/MapTile.h>
 #include <noggit/ui/tools/NodeEditor/Nodes/BaseNode.inl>
 #include <noggit/ui/tools/NodeEditor/Nodes/DataTypes/GenericData.hpp>
 #include <noggit/ui/tools/NodeEditor/Nodes/Scene/NodesContext.hpp>
 #include <noggit/ActionManager.hpp>
 #include <noggit/Action.hpp>
-#include <noggit/World.h>
+#include <noggit/map_index.hpp>
 
 #include <external/NodeEditor/include/nodes/Node>
 
@@ -32,7 +33,7 @@ GetChunkFromPosNode::GetChunkFromPosNode()
 
 void GetChunkFromPosNode::compute()
 {
-  World* world = gCurrentContext->getWorld();
+  auto& mapIndex = gCurrentContext->getMapIndex();
   gCurrentContext->getViewport()->makeCurrent();
   OpenGL::context::scoped_setter const _ (::gl, gCurrentContext->getViewport()->context());
 
@@ -41,7 +42,7 @@ void GetChunkFromPosNode::compute()
 
   glm::vec3 n_pos(pos.x, pos.y, pos.z);
 
-  MapTile* tile(world->mapIndex.getTile(n_pos));
+  MapTile* tile(mapIndex.getTile(n_pos));
 
   if (!tile)
   {
@@ -52,11 +53,11 @@ void GetChunkFromPosNode::compute()
 
   if (!tile->finishedLoading())
   {
-    world->mapIndex.loadTile(n_pos);
+    mapIndex.loadTile(n_pos);
     tile->wait_until_loaded();
   }
 
-  world->mapIndex.setChanged(tile);
+  mapIndex.setChanged(tile);
 
   _out_ports[0].out_value = std::make_shared<LogicData>(true);
   _node->onDataUpdated(0);

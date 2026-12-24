@@ -69,19 +69,7 @@ namespace Noggit::Project
 
         for (auto const& json_bookmark: project_bookmarks)
         {
-          auto bookmark = NoggitProjectBookmarkMap();
-          bookmark.map_id = json_bookmark.toObject().value("MapId").toInt();
-          bookmark.name = json_bookmark.toObject().value("BookmarkName").toString().toStdString();
-          bookmark.camera_pitch = json_bookmark.toObject().value("CameraPitch").toDouble();
-          bookmark.camera_yaw = json_bookmark.toObject().value("CameraYaw").toDouble();
-
-          auto bookmark_position = json_bookmark.toObject().value("Position");
-          auto bookmark_position_x = bookmark_position.toObject().value("X").toDouble();
-          auto bookmark_position_y = bookmark_position.toObject().value("Y").toDouble();
-          auto bookmark_position_z = bookmark_position.toObject().value("Z").toDouble();
-          bookmark.position = glm::vec3(bookmark_position_x, bookmark_position_y, bookmark_position_z);
-
-          project.Bookmarks.push_back(bookmark);
+          project.Bookmarks.push_back(NoggitProjectBookmarkMap::fromJson(json_bookmark.toObject()));
         }
       }
 

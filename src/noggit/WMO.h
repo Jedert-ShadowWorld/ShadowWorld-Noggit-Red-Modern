@@ -16,6 +16,8 @@
 #include <string>
 #include <utility>
 #include <noggit/formats/WmoAmbient.hpp>
+#include <noggit/formats/WmoLights.hpp>
+#include <noggit/formats/WmoGroupIds.hpp>
 #include <vector>
 
 struct scoped_blp_texture_reference;
@@ -25,6 +27,7 @@ class WMOGroup;
 class WMOInstance;
 class WMOManager;
 class Model;
+namespace Noggit::Rendering { struct WmoLodStats; class ScatterPreview; }
 
 namespace math
 {
@@ -163,22 +166,18 @@ struct wmo_group_header
 
 class WMOGroup 
 {
+  friend class Noggit::Rendering::DynamicShadows;
   friend class Noggit::Rendering::WMOGroupRender;
+  friend class Noggit::Rendering::ScatterPreview;
 
 public:
   WMOGroup(WMO *wmo, BlizzardArchive::ClientFile* f, int num, char const* names);
+  WMOGroup(WMO* wmo, int num, std::uint32_t lodFile);
   WMOGroup(WMOGroup const&);
 
   void load();
 
-  /*
-  void drawLiquid ( glm::mat4x4 const& transform
-                  , liquid_render& render
-                  , bool draw_fog
-                  , int animtime
-                  );
-
-  */
+  std::shared_ptr<wmo_liquid> const& liquid() const { return lq; }
 
   void setupFog (bool draw_fog, std::function<void (bool)> setup_fog);
 
@@ -194,7 +193,7 @@ public:
                  ) const;
 
   [[nodiscard]]
-  std::vector<uint16_t> doodad_ref() const;
+  std::vector<uint16_t> const& doodad_ref() const;
 
   glm::vec3 BoundingBoxMin;
   glm::vec3 BoundingBoxMax;
@@ -210,8 +209,11 @@ public:
   [[nodiscard]]
   bool is_indoor() const;
 
+  [[nodiscard]] std::uint32_t groupFlags() const { return header.flags.value; }
+
   [[nodiscard]]
-  Noggit::Rendering::WMOGroupRender* renderer();;
+  Noggit::Rendering::WMOGroupRender* renderer();
+  std::uint64_t drawTriangles() const { return _drawTriangles; }
   ::glm::vec3 center;
 
 private:
@@ -222,9 +224,11 @@ private:
   wmo_group_header header;
   float rad;
   int32_t num;
+  std::uint32_t _lodFile = 0;
+  std::uint64_t _drawTriangles = 0;
   int32_t fog;
   std::vector<uint16_t> _doodad_ref;
-  std::unique_ptr<wmo_liquid> lq;
+  std::shared_ptr<wmo_liquid> lq;
 
   std::vector <wmo_triangle_material_info> _material_infos;
   std::vector<wmo_batch> _batches;
@@ -320,16 +324,13 @@ public:
 
   void waitForChildrenLoaded() override;
 
-  [[nodiscard]]
-  std::map<uint32_t, std::vector<wmo_doodad_instance>> doodads_per_group(uint16_t doodadset) const;
-  std::map<uint32_t, std::vector<wmo_doodad_instance>> doodads_per_group(std::vector<uint16_t> const& selected_sets) const;
-
   std::vector<WMOGroup> groups;
   std::vector<WMOMaterial> materials;
   // Runtime texture indices, kept separate from the 64-byte MOMT disk layout.
   std::vector<std::array<std::uint32_t, 9>> material_textures;
   std::vector<std::uint16_t> material_missing_textures;
   std::vector<Noggit::Format::WmoAmbientVolume> ambient_volumes;
+  std::vector<Noggit::Format::WmoLight> retail_lights;
   glm::vec3 extents[2]; // local extents, not axis aligned
   std::vector<scoped_blp_texture_reference> textures;
   std::vector<std::string> models;
@@ -370,13 +371,17 @@ public:
 
   std::uint32_t primary_group_file_id(std::size_t index) const
   {
-    return _primary_group_ids.empty() ? 0 : _primary_group_ids.at(index);
+    return _groupIds.empty() ? 0 : _groupIds.at(index).files[0];
   }
 
 private:
   bool _hidden = false;
   bool _uses_file_data_ids = false;
-  std::vector<std::uint32_t> _primary_group_ids;
+  std::vector<Noggit::Format::WmoGroupIds> _groupIds;
+  class LodTask;
+  std::vector<std::unique_ptr<LodTask>> _lodTasks;
+  WMOGroup& renderGroup(std::size_t index, unsigned& level, Noggit::Rendering::WmoLodStats& stats);
+  void releaseLods(bool unload);
 
   Noggit::Rendering::WMORender _renderer;
 };

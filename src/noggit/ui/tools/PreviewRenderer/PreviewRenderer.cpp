@@ -197,7 +197,7 @@ void PreviewRenderer::draw()
   gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
   // draw WMOs
-  std::unordered_map<std::string, std::vector<ModelInstance*>> _wmo_doodads;
+  std::unordered_map<Model*, std::vector<ModelInstance*>> _wmo_doodads;
 
   if (_draw_wmo.get() && !_wmo_instances.empty())
   {
@@ -237,17 +237,10 @@ void PreviewRenderer::draw()
             , true, true, false, false, false
         );
 
-        auto doodads = wmo_instance.get_doodads(true);
-
-        if (doodads)
+        wmo_instance.visit_doodads(true, true, [&](wmo_doodad_instance& doodad, std::uint16_t)
         {
-          for (auto& pair : *doodads)
-          {
-            for (auto& doodad : pair.second)
-              _wmo_doodads[doodad.model->file_key().filepath()].push_back(&doodad);
-          }
-        }
-
+          _wmo_doodads[doodad.model.get()].push_back(&doodad);
+        });
      }
 
     }
@@ -330,7 +323,7 @@ void PreviewRenderer::draw()
         }
       }
 
-      it.second[0]->model->renderer()->draw(
+      it.first->renderer()->draw(
           mv
           , instance_mtx
           , m2_shader
@@ -589,6 +582,8 @@ void PreviewRenderer::upload()
     m2_shader.uniform("bone_matrices", 0);
     m2_shader.uniform("tex1", 1);
     m2_shader.uniform("tex2", 2);
+    m2_shader.uniform("tex3", 3);
+    m2_shader.uniform("tex4", 4);
 
     m2_shader.bind_uniform_block("matrices", 0);
     gl.bindBuffer(GL_UNIFORM_BUFFER, _mvp_ubo);
@@ -619,6 +614,8 @@ void PreviewRenderer::upload()
     m2_shader_instanced.uniform("bone_matrices", 0);
     m2_shader_instanced.uniform("tex1", 1);
     m2_shader_instanced.uniform("tex2", 2);
+    m2_shader_instanced.uniform("tex3", 3);
+    m2_shader_instanced.uniform("tex4", 4);
   }
  
   // m2 box
@@ -650,8 +647,17 @@ void PreviewRenderer::upload()
     }
   );
 
+  {
+    OpenGL::Scoped::use_program particles{*_m2_particles_program};
+    particles.bind_uniform_block("lighting", 1);
+  }
+  {
+    OpenGL::Scoped::use_program ribbons{*_m2_ribbons_program};
+    ribbons.bind_uniform_block("lighting", 1);
+  }
+
   // wmo
-  
+
   _wmo_program.reset
   (new OpenGL::program
     { { GL_VERTEX_SHADER,   OpenGL::shader::src_from_qrc("wmo_vs") }
@@ -684,17 +690,24 @@ void PreviewRenderer::upload()
     //setupLiquidChunkBuffers();
     //setupLiquidChunkVAO(liquid_render);
 
-    static std::vector<int> samplers{ 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+    static std::vector<int> samplers{ 2, 3, 4, 5, 6, 7 };
 
     liquid_render.bind_uniform_block("matrices", 0);
     liquid_render.bind_uniform_block("lighting", 1);
     liquid_render.bind_uniform_block("liquid_layers_params", 4);
     liquid_render.uniform("vertex_data", 0);
+    liquid_render.uniform("opaque_depth", 1);
+    liquid_render.uniform("has_opaque_depth", 0);
+    liquid_render.uniform("scene_color", 8);
+    liquid_render.uniform("water_optics", 0);
     liquid_render.uniform("texture_samplers", samplers);
 
   }
 
-  setModel("world/wmo/azeroth/buildings/human_farm/farm.wmo");
+  // renderToPixmap already keyed this frame by the requested asset. Never
+  // replace a loaded model while initializing its GL programs.
+  if (_model_instances.empty() && _wmo_instances.empty())
+    setModel(_filename.empty() ? "world/wmo/azeroth/buildings/human_farm/farm.wmo" : _filename);
 
   auto background_color = _settings->value("assetBrowser/background_color",
     QVariant::fromValue(QColor(127, 127, 127))).value<QColor>();

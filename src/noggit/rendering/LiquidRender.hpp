@@ -29,10 +29,10 @@ namespace Noggit::Rendering
 
   struct LiquidLayerDrawCallData
   {
-    unsigned n_used_chunks = 0;
-    std::array<OpenGL::LiquidChunkInstanceDataUniformBlock, 256> chunk_data;
+    struct Batch { unsigned id; bool ocean; int first; int count; };
+    std::vector<Batch> batches;
+    std::array<OpenGL::LiquidChunkInstanceDataUniformBlock, 256> chunk_data{};
     std::array<std::array<glm::vec4, 9 * 9>, 256> vertex_data ;
-    std::vector<int> texture_samplers;
     GLuint chunk_data_buf = 0;
     GLuint vertex_data_tex = 0;
   };
@@ -61,7 +61,7 @@ namespace Noggit::Rendering
     void tagUpdate() { _need_buffer_update = true; }
 
   private:
-    void updateLayerData(LiquidTextureManager* tex_manager);
+    void updateLayerData();
 
     MapTile* _map_tile;
 

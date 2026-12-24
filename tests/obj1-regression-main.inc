@@ -115,6 +115,15 @@ void checkExtendedTerrainLayers()
                         after,{mcnk,0,0,static_cast<unsigned>(after.size())},root,nullptr,shadow,table,&changes);
   };
   auto output = rewrite(input,live,false,&palette);
+  require(changes.layersPreserved, "Sorting the palette alone must preserve native texture records.");
+  auto touched = new_alpha;
+  touched.front() ^= 1;
+  rewrite(input,pack(edited,touched,true),false,&palette);
+  require(!changes.layersPreserved, "A painted alpha sample must invalidate native TEX0 reuse.");
+  ++edited[3].effectID;
+  rewrite(input,pack(edited,new_alpha,true),false,&palette);
+  require(!changes.layersPreserved, "An effect change must invalidate native TEX0 reuse.");
+  --edited[3].effectID;
   for (unsigned i = 0; i < original.size(); ++i) original[i].textureID = 15-i;
   require(output == make_chunk(mcnk,pack(original,old_alpha,false)) && !changes.moved,
           "16-layer save changed original compressed alpha or lost layer metadata.");
@@ -186,6 +195,33 @@ void checkMidnightPredominantRemap()
   try {rewrite(input);} catch(std::runtime_error const&) {refused=true;}
   require(refused,"Unknown client build entered the 70575 MPTX remapper.");
 
+  // Painting without reordering must update both planes, even if the old
+  // high plane was absent or the destination had to be cleared by undo.
+  change = {};
+  change.supported = true;
+  change.liveFactors.emplace().fill(0);
+  (*change.liveFactors)[1] = 0x10;
+  legacy[65] = 0x10;
+  auto withoutPlane = Bytes(input.begin(),input.end()-24);
+  for (auto const& source : {input, withoutPlane})
+  {
+    auto painted = rewrite(source);
+    require(painted[8+65] == 0x10 && std::equal(change.liveFactors->begin(), change.liveFactors->end(), painted.end()-16),
+            "Brush failed to write slot five to both ROOT planes");
+    require(rewrite(Bytes(painted.begin()+8,painted.end())) == painted, "Repeated paint save changed bytes");
+  }
+  change.liveFactors->fill(0);
+  legacy[65] = 0;
+  auto cleared = rewrite(input);
+  require(std::equal(change.liveFactors->begin(), change.liveFactors->end(), cleared.end()-16),
+          "Undo retained a stale MPTX high bit");
+  auto invalid = input;
+  invalid.back() = 0xAA;
+  refused = false;
+  try { rewrite(invalid); } catch (std::runtime_error const&) { refused = true; }
+  require(refused, "Paint overwrote an unknown factor plane");
+  change = {};
+
   // NobleWoW 31_31 (15,9) had 11 authored layers and one factor-2 cell.
   // Empty-layer compaction leaves the material of old slot 8 in slot 4.
   constexpr auto mcly=fourcc('M','C','L','Y'), mcal=fourcc('M','C','A','L');
@@ -224,6 +260,165 @@ void checkMidnightPredominantRemap()
   auto const* migratedPlane=find_chunk(migratedSubs,mptx);
   require(migratedPlane && migratedPlane->size==16 && migrated[migratedPlane->payload+11]==0x04 &&
           migrated[8+64+11]==0,"Valid source coverage did not disambiguate factor 2 during compaction.");
+}
+
+void checkRetailRootEdits()
+{
+  using Bytes = std::vector<std::uint8_t>;
+  constexpr auto mcnk = fourcc('M','C','N','K');
+  auto append = [](Bytes& bytes, Bytes const& chunk) { bytes.insert(bytes.end(), chunk.begin(), chunk.end()); };
+  auto makeRoot = [&](bool preview, bool changedColor) {
+    Bytes root(sizeof(MapChunkHeader)), colors(580);
+    for (unsigned i = 3; i < colors.size(); i += 4)
+      colors[i] = preview ? 0 : 187;
+    if (changedColor) colors[4] = 92;
+    append(root, make_chunk(fourcc('M','C','V','T'), Bytes(580)));
+    append(root, make_chunk(fourcc('M','C','C','V'), colors));
+    append(root, make_chunk(fourcc('M','C','N','R'), preview ? Bytes(435, 1) : Bytes(448, 7)));
+    if (preview) root.resize(root.size() + 13, 0); // legacy MCNR padding is outside its size
+    append(root, make_chunk(fourcc('M','C','S','E'), {}));
+    if (preview) return root;
+    auto const offset = static_cast<std::uint32_t>(root.size());
+    std::memcpy(root.data() + 88, &offset, 4);
+    auto result = finalizeRetailRootLayout(root);
+    require(std::memcmp(result.data() + 88, &offset, 4) == 0, "Empty native MCSE pointer changed");
+    return result;
+  };
+  auto const native = makeRoot(false, false);
+  auto rewrite = [&](bool editedNormals, bool editedColor) {
+    auto const live = makeRoot(true, editedColor);
+    PredominantSlotChanges changes{};
+    changes.preserveNormals = !editedNormals;
+    auto const edit = ShadowEdit::Preserve;
+    bool shadow = false;
+    return rewrite_mcnk(native, {mcnk,0,0,static_cast<unsigned>(native.size())},
+      live, {mcnk,0,0,static_cast<unsigned>(live.size())}, true, &edit, shadow, nullptr, &changes);
+  };
+  require(rewrite(false,false) == make_chunk(mcnk,native), "Preview changed native ROOT bytes");
+  auto expected = makeRoot(false,true);
+  require(rewrite(false,true) == make_chunk(mcnk,expected), "MCCV paint changed the native fourth channel");
+  auto const parts = parse_chunks(expected, sizeof(MapChunkHeader), expected.size(), "expected ROOT");
+  auto const* normals = find_chunk(parts, fourcc('M','C','N','R'));
+  require(normals && normals->size == 448, "Missing test normals");
+  std::fill_n(expected.begin() + normals->payload, 435, 1);
+  std::fill_n(expected.begin() + normals->payload + 435, 13, 0);
+  require(rewrite(true,true) == make_chunk(mcnk,expected), "Edited normals were lost");
+  std::fill_n(expected.begin() + 88, 4, 0x7f);
+  auto const rebuilt = finalizeRetailRootLayout(expected);
+  require(std::all_of(rebuilt.begin()+88, rebuilt.begin()+92, [](auto b) { return !b; }),
+          "Stale empty MCSE pointer retained");
+}
+
+void checkGrassCellSave(RetailObjectTransfer::Bytes const& mddf, RetailObjectTransfer::Bytes const& modf,
+                        RetailObjectTransfer::Bytes const& obj1)
+{
+  using Bytes = RetailObjectTransfer::Bytes;
+  using Noggit::Formats::ADT::PredominantMap;
+  constexpr auto mcnk = fourcc('M','C','N','K'), mptx = fourcc('M','P','T','X');
+  constexpr unsigned target = 6 * 16 + 9;
+  auto append = [](Bytes& bytes, Bytes const& chunk) { bytes.insert(bytes.end(), chunk.begin(), chunk.end()); };
+  auto const version = make_chunk(fourcc('M','V','E','R'), uint32_payload({18}));
+  Bytes root = version, tex0 = version, obj0 = version, legacy = version;
+  append(obj0, make_chunk(fourcc('M','D','D','F'), mddf));
+  append(obj0, make_chunk(fourcc('M','O','D','F'), modf));
+  append(obj0, make_chunk(fourcc('M','C','X','X'), {8,4,1}));
+  RetailObjectTransfer::ModelSources models;
+  auto const wmos = RetailObjectTransfer::readWmoSources(obj0, obj1, true, &models);
+
+  // The chosen slot must already exist. Preserve every authored effect and
+  // compressed MCAL byte even though the working copy uses decoded alpha.
+  std::vector<std::uint32_t> const ids{101,102,103,104,105,106,107,108};
+  append(tex0, make_chunk(fourcc('M','D','I','D'), uint32_payload(ids)));
+  TexturePaletteRemap palette{ids, ids, true};
+  auto texture = [&](bool compressed) {
+    std::vector<ENTRY_MCLY> layers(ids.size());
+    Bytes alpha;
+    for (unsigned i = 0; i < layers.size(); ++i)
+    {
+      layers[i].textureID = i;
+      layers[i].effectID = 196510 + i;
+      if (!i) continue;
+      layers[i].flags = FLAG_USE_ALPHA | (compressed ? FLAG_ALPHA_COMPRESSED : 0);
+      layers[i].ofsAlpha = static_cast<unsigned>(alpha.size());
+      if (compressed)
+        for (unsigned n = 0; n < 4096; n += 64)
+          alpha.insert(alpha.end(), {0xc0, static_cast<std::uint8_t>(i)});
+      else
+        alpha.insert(alpha.end(), 4096, static_cast<std::uint8_t>(i));
+    }
+    auto chunks = make_chunk(fourcc('M','C','L','Y'), record_bytes(layers));
+    append(chunks, make_chunk(fourcc('M','C','A','L'), alpha));
+    return chunks;
+  };
+  auto const native = make_chunk(mcnk, texture(true)), working = texture(false);
+  for (unsigned i = 0; i < 256; ++i)
+  {
+    MapChunkHeader h{};
+    h.ix = i % 16;
+    h.iy = i / 16;
+    h.doodadStencil[4] = 0x15;
+    h.doodadMapping[4] = 0x5e4b;
+    Bytes chunk(sizeof(h));
+    std::memcpy(chunk.data(), &h, sizeof(h));
+    auto live = chunk;
+    append(live, working);
+    append(legacy, make_chunk(mcnk, live));
+    append(tex0, native);
+    append(chunk, make_chunk(fourcc('M','C','V','T'), Bytes(580)));
+    append(chunk, make_chunk(fourcc('M','C','N','R'), Bytes(448)));
+    append(chunk, make_chunk(mptx, Bytes(16, 0x15)));
+    append(chunk, make_chunk(fourcc('M','C','X','X'), {static_cast<std::uint8_t>(i)}));
+    append(root, make_chunk(mcnk, finalizeRetailRootLayout(chunk)));
+  }
+  auto const liveAt = parse_chunks(legacy, "working tile").at(target + 1).payload;
+  auto const source = parse_chunks(root, "native ROOT").at(target + 1);
+  auto const subs = parse_chunks(root, source.payload + sizeof(MapChunkHeader), source.payload + source.size, "grass");
+  auto const* plane = find_chunk(subs, mptx);
+  require(plane && plane->size == 16, "Missing source MPTX in the grass fixture");
+  auto const highAt = plane->payload;
+  auto const original = root;
+  auto expected = root;
+  PredominantMap map;
+  std::memcpy(map.base.data(), root.data() + source.payload + 64, 16);
+  require(map.load(true, 1, std::span(root).subspan(highAt, 16)) && map.at(7,4) == 1,
+          "Unexpected native grass slot at the row boundary");
+  auto save = [&] {
+    std::array<PredominantSlotChanges, 256> changes{};
+    RetailShadowEdits shadows{};
+    std::array<bool, 256> texShadows{};
+    require(rewrite_mcnks(tex0, legacy, false, &shadows, texShadows, &palette, &changes) == tex0,
+            "Grass edit changed TEX0 material, effect ID or alpha bytes");
+    require(std::ranges::all_of(changes, &PredominantSlotChanges::layersPreserved),
+            "Grass stroke must preserve all 256 native layer tables.");
+    changes[target].supported = true;
+    changes[target].liveFactors = map.factors;
+    root = rewrite_mcnks(root, legacy, true, &shadows, texShadows, nullptr, &changes);
+    require(root == expected, "Grass edit changed a neighboring cell, chunk or unrelated ROOT byte");
+    bool changed = false;
+    require(primary_for_save(obj0, mddf, modf, wmos, true, &changed, &models) == obj0 && !changed,
+            "Grass edit changed the OBJ0 placement table");
+    require(obj1_for_save(obj0, obj1, mddf, modf, &wmos, changed, &models) == obj1,
+            "Grass edit changed OBJ1 LOD data");
+    std::memcpy(map.base.data(), root.data() + source.payload + 64, 16);
+    require(map.load(true, 1, std::span(root).subspan(highAt, 16)), "Cannot reload grass factors");
+  };
+  // The expected bytes are independent of PredominantMap's packing logic.
+  legacy[liveAt + 84] = expected[source.payload + 84] = 0x95; // row 4, bit 7
+  save();
+  map.set(7, 4, 6);
+  std::memcpy(legacy.data() + liveAt + 64, map.base.data(), 16);
+  expected[source.payload + 73] = 0x9e;
+  expected[highAt + 9] = 0x55;
+  save();
+  require(map.at(7,4) == 6 && (root[source.payload + 84] & 0x80), "Layer choice cleared the grass ban");
+  save();
+  legacy[liveAt + 84] = expected[source.payload + 84] = 0x15;
+  save();
+  require(map.at(7,4) == 6, "Explicit grass restore discarded the chosen slot");
+  map.set(7, 4, 1);
+  std::memcpy(legacy.data() + liveAt + 64, map.base.data(), 16);
+  expected = original;
+  save();
 }
 
 void checkLegacyModelSave(RetailObjectTransfer::Bytes const& obj1, ENTRY_MDDF native)
@@ -407,6 +602,7 @@ int main(int argc, char** argv)
 {
   try {
     checkSplitShadowWrites();
+    checkRetailRootEdits();
     checkExtendedTerrainLayers();
     checkMidnightPredominantRemap();
     // Normalizing angles next to +/-180 degrees must not cross the boundary twice.
@@ -456,6 +652,7 @@ int main(int argc, char** argv)
         objects[i].flags=0x0c; objects[i].scale=1024;
       }
       auto output=rewrite_obj1(original,record_bytes(std::vector<ENTRY_MDDF>{a,b}),record_bytes(objects));
+      checkGrassCellSave(record_bytes(std::vector<ENTRY_MDDF>{a,b}), record_bytes(objects), output);
       auto c=parse_chunks(output,"regression");
       auto values=[&](std::uint32_t tag) {
         auto p=find_chunk(c,tag);

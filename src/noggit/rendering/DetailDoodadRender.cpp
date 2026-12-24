@@ -1,8 +1,10 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include <noggit/rendering/DetailDoodadRender.hpp>
+#include <noggit/rendering/DetailDoodadBlend.hpp>
 
 #include <noggit/MapChunk.h>
+#include <noggit/RetailGroundEffects.hpp>
 #include <noggit/Model.h>
 #include <noggit/rendering/ModelRender.hpp>
 #include <noggit/TextureManager.h>
@@ -13,6 +15,10 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <optional>
+#include <QOpenGLContext>
+#include <QScopeGuard>
 
 namespace Noggit::Rendering
 {
@@ -22,7 +28,7 @@ namespace Noggit::Rendering
     {
       glm::vec3 pos;
       glm::vec3 normal;
-      std::uint32_t color;
+      std::uint32_t color; // Normalized MCCV.rgb and MCSH.a, independent of texture opacity.
       glm::vec2 uv;
     };
 
@@ -34,6 +40,36 @@ namespace Noggit::Rendering
     // noggit model space -> client model space, undoes Model.cpp's
     // fixCoordSystem (x, y, z) -> (x, z, -y) applied to the loaded vertices
     glm::mat3 const noggit_model_to_client{ { 1.f, 0.f, 0.f }, { 0.f, 0.f, 1.f }, { 0.f, -1.f, 0.f } };
+
+    // A terrain AABB alone would clip large plants at the edge of the view.
+    // Only scan mesh data on cold, off-screen chunks. Both rotation paths
+    // preserve length, so an origin-centred radius covers every orientation.
+    std::optional<DetailDoodadBounds> deferredBounds(ChunkDetailDoodads const& cache, math::frustum const& view)
+    {
+      DetailDoodadBounds bounds;
+      float scale = 0.f;
+      for (auto const& placement : cache.placements)
+      {
+        bounds.include(placement.pos);
+        scale = std::max(scale, std::abs(placement.scale));
+      }
+      if (bounds.visible(view)) return std::nullopt;
+
+      float radius2 = 0.f;
+      for (auto const& ref : cache.models)
+      {
+        auto const* model = ref.get();
+        // A later arrival can extend the bounds. Keep partial builds working.
+        if (!model->finishedLoading() || model->loading_failed()) return std::nullopt;
+        for (auto const& v : model->vertexData())
+          radius2 = std::max(radius2, glm::dot(v.position, v.position));
+      }
+      float const padding = std::sqrt(radius2) * scale * 1.001f;
+      bounds.low -= padding;
+      bounds.high += padding;
+      if (bounds.visible(view)) return std::nullopt;
+      return bounds;
+    }
   }
 
   void DetailDoodadRender::deleteBuffers(ChunkGL& gl_data)
@@ -46,35 +82,37 @@ namespace Noggit::Rendering
       gl_data.vao = gl_data.vbo = gl_data.ibo = 0;
     }
     gl_data.batches.clear();
+    gl_data.pending_models.clear();
     gl_data.ready = false;
   }
 
-  bool DetailDoodadRender::build(ChunkGL& gl_data, ChunkDetailDoodads* cache)
+  void DetailDoodadRender::build(ChunkGL& gl_data, ChunkDetailDoodads* cache)
   {
-    // wait until every referenced model settled; failed ones drop out
-    for (auto const& model : cache->models)
-    {
-      if (!model->finishedLoading() && !model->loading_failed())
-      {
-        return false;
-      }
-    }
-
+    gl_data.pending_models.clear();
+    auto& stats = cache->stats;
+    stats.pending = stats.rejected = stats.batched = 0;
     struct ModelGeo
     {
-      bool ok = false;
+      bool pending = false;
       Model* model = nullptr;
       unsigned int texture_id = 0;
-      std::uint16_t vertex_start = 0;
-      std::uint16_t vertex_count = 0;
-      std::uint16_t index_start = 0;
-      std::uint16_t index_count = 0;
+      std::uint32_t vertex_start = 0;
+      std::uint32_t vertex_count = 0;
+      std::uint32_t index_start = 0;
+      std::uint32_t index_count = 0;
+      std::uint16_t blend = 1;
     };
 
     std::vector<ModelGeo> geo(cache->models.size());
     for (std::size_t i = 0; i < cache->models.size(); ++i)
     {
       Model* model = cache->models[i].get();
+      if (!model->finishedLoading() && !model->loading_failed())
+      {
+        geo[i].pending = true;
+        gl_data.pending_models.push_back(i);
+        continue;
+      }
 
       if (model->loading_failed()
         || model->skin_load_failed()
@@ -109,87 +147,45 @@ namespace Noggit::Rendering
         continue;
       }
 
+      // SKIN index_start can exceed 65535. Resolve the real vertex range
+      // after the model's index lookup, before allocating merged buffers.
+      auto const span = DetailDoodads::vertexSpan(model->indexData(), model->vertexData().size(),
+                                                   pass->index_start, pass->index_count);
+      if (!span.count) continue;
       ModelGeo& g = geo[i];
       g.model = model;
       g.texture_id = tex;
-      g.vertex_start = pass->vertex_start;
-      g.vertex_count = pass->vertex_end - pass->vertex_start;
+      g.blend = pass->blend_mode;
+      g.vertex_start = span.start;
+      g.vertex_count = span.count;
       g.index_start = pass->index_start;
       g.index_count = pass->index_count;
-      g.ok = g.vertex_count && g.index_count;
     }
 
-    // CDetailDoodadInst::AddDoodad (0x7B31E0): 4 texture-keyed batches per
-    // chunk, each budgeted min(density * 64, 4096) verts/indices (strict <);
-    // a doodad no batch can take is silently dropped, so a 5th distinct
-    // texture on a chunk never renders
-    struct SimBatch
-    {
-      void const* tex = nullptr;
-      std::uint32_t vtx = 0;
-      std::uint32_t idx = 0;
-      std::size_t geo_index = 0;
-      std::vector<std::uint32_t> members;
-    };
-    SimBatch sim[4];
-    std::uint32_t const budget = static_cast<std::uint32_t>(
-        std::min(std::clamp(cache->density, 16, 256) * 64, 4096));
-
+    auto const budget = static_cast<unsigned>(std::min(std::clamp(cache->density, 16, 256) * 64, 4096));
+    DetailDoodads::DrawGroups plan{cache->retail, budget};
     for (std::size_t pi = 0; pi < cache->placements.size(); ++pi)
     {
       ModelGeo const& g = geo[cache->placements[pi].model_index];
-      if (!g.ok)
-      {
-        continue;
-      }
-
-      void const* key = g.model->textureRefs()[g.texture_id].get();
-
-      int use = -1;
-      for (int b = 0; b < 4; ++b)
-      {
-        if (sim[b].tex == key
-          && sim[b].vtx + g.vertex_count < budget
-          && sim[b].idx + g.index_count < budget)
-        {
-          use = b;
-          break;
-        }
-      }
-      if (use < 0)
-      {
-        for (int b = 0; b < 4; ++b)
-        {
-          if (!sim[b].tex)
-          {
-            sim[b].tex = key;
-            sim[b].geo_index = cache->placements[pi].model_index;
-            use = b;
-            break;
-          }
-        }
-      }
-      if (use < 0)
-      {
-        continue;
-      }
-
-      sim[use].vtx += g.vertex_count;
-      sim[use].idx += g.index_count;
-      sim[use].members.push_back(static_cast<std::uint32_t>(pi));
+      if (g.pending) ++stats.pending;
+      else if (!g.model || !plan.add(g.model->textureRefs()[g.texture_id].get(), static_cast<std::uint32_t>(pi),
+                                    g.vertex_count, g.index_count, g.blend))
+        ++stats.rejected;
+      else ++stats.batched;
     }
 
+    plan.orderMaterials();
     std::vector<DDVertex> vertices;
     std::vector<std::uint32_t> indices;
+    vertices.reserve(plan.vertexCount);
+    indices.reserve(plan.indexCount);
     gl_data.batches.clear();
+    gl_data.batches.reserve(plan.groups.size());
 
-    for (SimBatch const& sb : sim)
+    for (auto const& sb : plan.groups)
     {
-      if (sb.members.empty())
-      {
-        continue;
-      }
 
+      DetailDoodadBounds bounds;
       std::size_t const batch_index_offset = indices.size();
 
       // CDetailDoodad::BuildVertexBuffer (0x7B1B50) keeps 4 rotation
@@ -220,7 +216,9 @@ namespace Noggit::Rendering
             cached_cell = cell;
             cached_mask = 0;
           }
-          if (!(cached_mask & (1 << slot)))
+          // A Retail model may restrict its rotation to part of the circle.
+          // Reusing a different placement's angle can violate that interval.
+          if (cache->retail || !(cached_mask & (1 << slot)))
           {
             // the client's deterministic terrain-aligned basis
             // (BuildRotationMatrix @0x7B1000) from the facet normal
@@ -257,7 +255,7 @@ namespace Noggit::Rendering
 
         std::uint32_t const base_vertex = static_cast<std::uint32_t>(vertices.size());
 
-        for (std::uint16_t v = 0; v < g.vertex_count; ++v)
+        for (std::uint32_t v = 0; v < g.vertex_count; ++v)
         {
           auto const& mv = model_vertices[g.vertex_start + v];
           DDVertex out;
@@ -265,10 +263,11 @@ namespace Noggit::Rendering
           out.normal = p.normal;
           out.color = p.color;
           out.uv = mv.texcoords[0];
+          bounds.include(out.pos);
           vertices.push_back(out);
         }
 
-        for (std::uint16_t idx = 0; idx < g.index_count; ++idx)
+        for (std::uint32_t idx = 0; idx < g.index_count; ++idx)
         {
           indices.push_back(base_vertex + (model_indices[g.index_start + idx] - g.vertex_start));
         }
@@ -277,10 +276,11 @@ namespace Noggit::Rendering
       std::size_t const count = indices.size() - batch_index_offset;
       if (count)
       {
-        ModelGeo const& bg = geo[sb.geo_index];
+        ModelGeo const& bg = geo[cache->placements[sb.members.front()].model_index];
         gl_data.batches.push_back({ bg.model, bg.texture_id
+                                  , static_cast<std::uint32_t>(sb.members.size())
                                   , static_cast<int>(count)
-                                  , batch_index_offset * sizeof(std::uint32_t) });
+                                  , batch_index_offset * sizeof(std::uint32_t), bounds, sb.blend });
       }
     }
 
@@ -299,20 +299,41 @@ namespace Noggit::Rendering
 
     gl_data.revision = cache->revision;
     gl_data.ready = true;
-    return true;
   }
 
-  void DetailDoodadRender::drawChunk(OpenGL::Scoped::use_program& shader, MapChunk* chunk, ChunkDetailDoodads* cache, int frame)
+  void DetailDoodadRender::drawChunk(OpenGL::Scoped::use_program& shader, MapChunk* chunk, ChunkDetailDoodads* cache, int frame,
+                                     math::frustum const& view)
   {
     ChunkGL& gl_data = _chunks[chunk];
     gl_data.last_frame = frame;
 
-    if (gl_data.revision != cache->revision || !gl_data.ready)
+    cache->stats.drawn = 0;
+    // Never inspect indices from a previous revision. Rebuild only when
+    // another model settles, not every frame during an asynchronous load.
+    bool const rebuild = gl_data.revision != cache->revision || !gl_data.ready
+        || std::any_of(gl_data.pending_models.begin(), gl_data.pending_models.end(), [&](std::size_t i) {
+          auto const& model = cache->models[i];
+          return model->finishedLoading() || model->loading_failed();
+        });
+    if (rebuild)
     {
-      if (!build(gl_data, cache))
+      if (gl_data.deferred_bounds && gl_data.revision == cache->revision)
       {
-        return; // models still loading, retry next frame
+        if (!gl_data.deferred_bounds->visible(view)) return;
       }
+      else if (!view.intersects(chunk->vmax, chunk->vmin))
+      {
+        gl_data.deferred_bounds = deferredBounds(*cache, view);
+        if (gl_data.deferred_bounds)
+        {
+          deleteBuffers(gl_data);
+          gl_data.revision = cache->revision;
+          cache->stats.pending = cache->stats.rejected = cache->stats.batched = 0;
+          return;
+        }
+      }
+      gl_data.deferred_bounds.reset();
+      build(gl_data, cache);
     }
 
     if (gl_data.batches.empty())
@@ -320,9 +341,17 @@ namespace Noggit::Rendering
       return;
     }
 
+    auto const first = std::find_if(gl_data.batches.begin(), gl_data.batches.end(),
+                                    [&](Batch const& b) { return b.bounds.visible(view); });
+    // A new VAO needs its attributes configured even if no batch is visible yet.
+    if (!rebuild && first == gl_data.batches.end()) return;
     OpenGL::Scoped::vao_binder const _ (gl_data.vao);
 
+    // All chunks use one program. Attribute pointers and the element buffer
+    // belong to this VAO and stay valid until its buffers are rebuilt.
+    if (rebuild)
     {
+      gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_data.ibo);
       OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> const binder (gl_data.vbo);
       shader.attrib("position", 3, GL_FLOAT, GL_FALSE, sizeof(DDVertex), reinterpret_cast<void*>(offsetof(DDVertex, pos)));
       shader.attrib("normal", 3, GL_FLOAT, GL_FALSE, sizeof(DDVertex), reinterpret_cast<void*>(offsetof(DDVertex, normal)));
@@ -330,18 +359,35 @@ namespace Noggit::Rendering
       shader.attrib("uv", 2, GL_FLOAT, GL_FALSE, sizeof(DDVertex), reinterpret_cast<void*>(offsetof(DDVertex, uv)));
     }
 
-    OpenGL::Scoped::buffer_binder<GL_ELEMENT_ARRAY_BUFFER> const indices_binder (gl_data.ibo);
-
-    for (auto const& batch : gl_data.batches)
+    // The program defaults to cutout mode and is shared by all chunks.
+    // Only chunks with a visible blended card require GL state queries.
+    std::optional<DetailDoodadBlend> blended;
+    auto const restoreMaterial = qScopeGuard([&] {
+      if (blended) shader.uniform("detail_blend", 0);
+    });
+    for (auto it = first; it != gl_data.batches.end(); ++it)
     {
+      auto const& batch = *it;
+      if (it != first && !batch.bounds.visible(view)) continue;
       auto const& texture = batch.model->textureRefs()[batch.texture_id];
-      texture->upload();
+      if (!texture->is_uploaded())
+      {
+        texture->upload();
+        if (!texture->is_uploaded()) continue;
+      }
       gl.activeTexture(GL_TEXTURE0);
       gl.bindTexture(GL_TEXTURE_2D_ARRAY, texture->texture_array());
       shader.uniform("tex_index", texture->array_index());
+      if (batch.blend > 1)
+      {
+        if (!blended) blended.emplace(*gl.getCurrentContext()->functions());
+        blended->apply(batch.blend);
+        shader.uniform("detail_blend", static_cast<int>(batch.blend));
+      }
 
       gl.drawElements(GL_TRIANGLES, batch.index_count, GL_UNSIGNED_INT
         , reinterpret_cast<void*>(batch.index_offset_bytes));
+      cache->stats.drawn += batch.placements;
     }
   }
 

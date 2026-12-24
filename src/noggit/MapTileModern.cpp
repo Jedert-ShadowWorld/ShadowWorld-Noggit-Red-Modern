@@ -12,6 +12,7 @@
 
 #include <ClientFile.hpp>
 #include <Listfile.hpp>
+#include <QtCore/QByteArray>
 
 #include <algorithm>
 #include <array>
@@ -448,9 +449,14 @@ namespace
              << " heightIDs=" << result.height_ids.size()
              << " MCNK=" << result.chunks.size() << std::endl;
 
-    if (tile_x == 34 && tile_z == 49)
+    // Match a diagnostic layer to the source TEX0 palette without dumping
+    // every loaded tile. NOGGIT_TERRAIN_TRACE takes tile X,Z (e.g. 39,23).
+    static auto const trace = qgetenv("NOGGIT_TERRAIN_TRACE").toStdString();
+    bool const selected = !trace.empty() && trace == std::to_string(tile_x) + ',' + std::to_string(tile_z);
+    if (selected || (tile_x == 34 && tile_z == 49))
     {
-      for (std::size_t chunk_index = 0; chunk_index < std::min<std::size_t>(4, result.chunks.size()); ++chunk_index)
+      auto const count = selected ? result.chunks.size() : std::min<std::size_t>(4, result.chunks.size());
+      for (std::size_t chunk_index = 0; chunk_index < count; ++chunk_index)
       {
         auto const& tex_chunk = result.chunks[chunk_index];
         std::ostringstream layers;
@@ -460,6 +466,11 @@ namespace
           if (i) layers << ' ';
           layers << '[' << i << ":tex=" << layer.texture_id
                  << ",fdid=" << layer.file_data_id
+                 << ",mhid=" << layer.height_file_data_id
+                 << ",heightDisabled=" << layer.disable_height_texture
+                 << ",uvExponent=" << layer.height_mapping.uvScale
+                 << ",heightScale=" << layer.height_mapping.heightScale
+                 << ",heightOffset=" << layer.height_mapping.heightOffset
                  << ",flags=0x" << std::hex << layer.flags << std::dec
                  << ",alpha=" << layer.alpha_offset
                  << ",effect=" << layer.effect_id << ']';
@@ -694,7 +705,9 @@ void MapTile::finishLoadingShadowlandsTerrainOnly(Noggit::Formats::ADT::Shadowla
 
   mTextureFilenames.clear();
   _mtxf_entries.clear();
-  _textures_finished_loading = true;
+  // The chunk table is complete, but the BLP references queued above can
+  // still be loading. Let texturesFinishedLoading publish residency.
+  _textures_finished_loading = false;
   _objects_finished_loading = true;
 
   root_file.close();

@@ -112,9 +112,12 @@ void MapTile::waitForChildrenLoaded()
   {
     for (int j = 0; j < 16; ++j)
     {
-      for (int k = 0; k < mChunks[i][j].get()->texture_set->num(); ++k)
+      auto& layers = *mChunks[i][j]->texture_set;
+      for (int k = 0; k < layers.num(); ++k)
       {
-        (*mChunks[i][j].get()->texture_set->getTextures())[k].get()->wait_until_loaded();
+        (*layers.getTextures())[k]->wait_until_loaded();
+        if (auto* height = layers.heightTexture(k))
+          height->wait_until_loaded();
       }
     }
   }
@@ -677,6 +680,7 @@ void MapTile::finishRetailSave(World* world, bool lod_updated)
     {
       chunk->commitSavedHoleMask();
       chunk->commitSavedShadows();
+      chunk->commitSavedNormals();
     }
   try
   {
@@ -1181,15 +1185,21 @@ bool MapTile::save(World* world, bool save_using_mclq_liquids, derived_save_poli
       }
       using Noggit::Formats::ADT::ShadowEdit;
       Noggit::Formats::ADT::RetailShadowEdits shadowEdits{};
+      Noggit::Formats::ADT::RetailNormalEdits normalEdits{};
+      Noggit::Formats::ADT::RetailPredominantEdits predominantEdits{};
       Noggit::Formats::ADT::TextureParameterEdits textureParameters;
       for (std::size_t i = 0; i < shadowEdits.size(); ++i)
       {
         auto const& chunk = mChunks[i / 16][i % 16];
+        normalEdits[i] = chunk->normalsChanged();
         if (chunk->shadowsChanged())
           shadowEdits[i] = chunk->shadowsInRoot() ? ShadowEdit::Root : ShadowEdit::Tex0;
         if (client_data->version() != BlizzardArchive::ClientVersion::RETAIL || !chunk->texture_set)
           continue;
         auto& set = *chunk->texture_set;
+        auto const& mapping = set.doodadMappingState();
+        if (mapping.layout == TextureSet::DoodadMapping::Layout::Retail)
+          predominantEdits[i] = mapping.factors;
         for (std::size_t layer = 0; layer < set.num(); ++layer)
         {
           auto const& key = (*set.getTextures())[layer]->file_key();
@@ -1205,7 +1215,8 @@ bool MapTile::save(World* world, bool save_using_mclq_liquids, derived_save_poli
         ? std::make_unique<Noggit::Formats::ADT::RetailObjectTransfer::SaveResult>() : nullptr;
       bool const lod_updated = Noggit::Formats::ADT::ShadowlandsADTCodec::saveFromLegacy(*modern_backing, serialized,
         client_data->version() == BlizzardArchive::ClientVersion::RETAIL ? &wmo_sources : nullptr, derived, shadowEdits,
-        textureParameters, staged, &model_sources, object_result.get());
+        textureParameters, staged, &model_sources, object_result.get(), predominantEdits,
+        _new_split_tile ? nullptr : &normalEdits);
       _staged_object_sources = std::move(object_result);
       if (!staged && client_data->version() == BlizzardArchive::ClientVersion::RETAIL)
       {
@@ -2303,6 +2314,10 @@ bool MapTile::texturesFinishedLoading()
       for (int k = 0; k < chunk.texture_set->num(); ++k)
       {
         if (!chunk_textures[k]->finishedLoading())
+          return false;
+        // Inspect the optional auto-detected _h only after its owning
+        // diffuse BLP has published it. MHID references load independently.
+        if (auto* height = chunk.texture_set->heightTexture(k); height && !height->finishedLoading())
           return false;
       }
     }

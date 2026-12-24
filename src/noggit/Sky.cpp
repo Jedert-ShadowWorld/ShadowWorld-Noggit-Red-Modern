@@ -1,16 +1,20 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 
 #include <noggit/client_data/ModernMapDB2Writer.hpp>
+#include <noggit/client_data/RetailSky.hpp>
 #include <noggit/project/CurrentProject.hpp>
 #include <noggit/DBC.h>
 #include <noggit/Log.h>
 #include <noggit/MapHeaders.h>
 #include <noggit/Model.h> // Model
+#include <noggit/TextureManager.h>
+#include <ClientData.hpp>
 #include <noggit/ModelManager.h> // ModelManager
 #include <noggit/Sky.h>
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
 #include <opengl/shader.hpp>
+#include <opengl/scoped.hpp>
 #include <glm/glm.hpp>
 #include <noggit/project/CurrentProject.hpp>
 #include <math/trig.hpp>
@@ -22,7 +26,6 @@
 #include <string>
 #include <array>
 #include <unordered_map>
-#include <unordered_set>
 #include <QFile>
 #include <QTextStream>
 #include <QStringList>
@@ -90,7 +93,7 @@ SkyParam::SkyParam(int paramId, Noggit::NoggitRenderContext context)
   try
   {
     DBCFile::Record light_param = gLightParamsDB.getByID(paramId);
-    int skybox_id = light_param.getInt(LightParamsDB::skybox);
+    skyboxId = light_param.getUInt(LightParamsDB::skybox);
 
     _highlight_sky = light_param.getInt(LightParamsDB::highlightSky);
     _river_shallow_alpha = light_param.getFloat(LightParamsDB::water_shallow_alpha);
@@ -99,19 +102,30 @@ SkyParam::SkyParam(int paramId, Noggit::NoggitRenderContext context)
     _ocean_deep_alpha = light_param.getFloat(LightParamsDB::ocean_deep_alpha);
     _glow = light_param.getFloat(LightParamsDB::glow);
 
-    if (skybox_id)
+    if (skyboxId)
     {
       try
       {
-        auto skyboxRec = gLightSkyboxDB.getByID(skybox_id);
+        auto skyboxRec = gLightSkyboxDB.getByID(skyboxId);
         skybox.emplace(skyboxRec.getString(LightSkyboxDB::filename), _context);
         skyboxFlags = skyboxRec.getInt(LightSkyboxDB::flags);
       }
       catch (...)
       {
-        LogError << "When trying to get the skybox id " << skybox_id << "for the param " << paramId << " in LightSkybox.dbc." << std::endl;
+        LogError << "When trying to get the skybox id " << skyboxId << " for the param " << paramId << " in LightSkybox.dbc." << std::endl;
       }
 
+    }
+    auto const& models = Noggit::ClientData::retailSkiesByParam;
+    if (auto const it = models.find(paramId); it != models.end())
+    {
+      skyboxId = it->second.id;
+      skyboxFlags = it->second.flags;
+      if (!it->second.celestialPath.empty())
+      {
+        try { celestialSkybox.emplace(it->second.celestialPath, _context); }
+        catch (std::exception const& error) { LogError << "[CelestialSkybox] " << error.what() << std::endl; }
+      }
     }
   }
   catch (...)
@@ -342,6 +356,7 @@ std::optional<SkyParam*> Sky::getCurrentParam() const
 
 float Sky::floatParamFor(int r, int t) const
 {
+  t = skyTime(t);
   auto param_opt = getCurrentParam();
   if (!param_opt.has_value())
     return 0.0f;
@@ -395,6 +410,7 @@ float Sky::floatParamFor(int r, int t) const
 
 glm::vec3 Sky::colorFor(int r, int t) const
 {
+  t = skyTime(t);
   auto param_opt = getCurrentParam();
   if (!param_opt.has_value())
     return glm::vec3(0.0f, 0.0f, 0.0f);
@@ -522,7 +538,7 @@ void Skies::loadZoneLights(int map_id)
         if (!light_ptr)
           continue;
         // zoneLightsWotlk[zone_light_entry.id].light = findSkyById(zone_light_entry.lightId);
-        light_ptr->zone_light = true;
+        if (!retail) light_ptr->zone_light = true;
       }
     }
     catch (std::exception const& error)
@@ -616,6 +632,8 @@ void Skies::loadZoneLights(int map_id)
         [&](auto const& light) { return zoneLightPoints[light.id].size() < 3; }), zoneLightsWotlk.end());
   for (auto& zone_light : zoneLightsWotlk)
   {
+    if (retail)
+      if (auto* sky = findSkyById(zone_light.lightId)) sky->zone_light = true;
     auto& list = zoneLightPoints[zone_light.id];
     // insert reordered points
     for (auto& point : list)
@@ -696,6 +714,31 @@ Skies::Skies(unsigned int mapid, Noggit::NoggitRenderContext context)
       || project_version == Noggit::Project::ProjectVersion::RETAIL)
   {
     loadZoneLights(mapid);
+  }
+}
+
+void Skies::setSkyScenes(std::vector<Noggit::Formats::RetailSkyScene> const& scenes)
+{
+  _skyScenes = scenes;
+  _sceneConditions.clear();
+  _sceneModels.clear();
+  _visibleScenes.clear();
+  if (!_retailLighting || scenes.empty()) return;
+
+  try
+  {
+    auto const rows = Noggit::ClientData::supplementalRows("SkySceneXPlayerCondition", {},
+                                                         {"SkySceneID", "PlayerConditionID"});
+    for (auto const& row : rows)
+    {
+      unsigned const scene = row[0].toUInt(), condition = row[1].toUInt();
+      if (condition && std::any_of(scenes.begin(), scenes.end(), [scene](auto const& s) { return s.id == scene; }))
+        _sceneConditions[scene].push_back(condition);
+    }
+  }
+  catch (std::exception const& error)
+  {
+    LogError << "[WDL sky] Player conditions unavailable: " << error.what() << std::endl;
   }
 }
 
@@ -904,22 +947,69 @@ void Skies::saveRetailLighting(Sky& light)
 // without moving the camera or changing any Sky weights used by the current frame.
 namespace
 {
-  std::unordered_set<unsigned> enclosingZones(auto const& zones, glm::vec3 position)
+  bool containsPosition(ZoneLight const& zone, glm::vec3 position)
   {
-    std::unordered_set<unsigned> lights;
     glm::vec2 const horizontal(position.x, position.z);
+    return position.y >= zone.zMin && position.y <= zone.zMax
+        && math::is_inside_of_aabb_2d(horizontal, zone._extents[0], zone._extents[1])
+        && math::is_inside_of_polygon(horizontal, zone.points);
+  }
+
+  // Polygon lights are often stored at a common authoring location far
+  // outside their regions. Compare footprints before using light distance.
+  std::unordered_map<unsigned, float> enclosingZones(auto const& zones, glm::vec3 position,
+                                                      unsigned previewCondition, bool retail)
+  {
+    std::vector<ZoneLight const*> hits;
     for (auto const& zone : zones)
-      if (!zone.playerConditionId && position.y >= zone.zMin && position.y <= zone.zMax
-          && math::is_inside_of_aabb_2d(horizontal, zone._extents[0], zone._extents[1])
-          && math::is_inside_of_polygon(horizontal, zone.points))
-        lights.insert(zone.lightId);
+      if ((!zone.playerConditionId || zone.playerConditionId == previewCondition)
+          && containsPosition(zone, position))
+        hits.push_back(&zone);
+
+    std::unordered_map<unsigned, float> lights;
+    for (auto const* zone : hits)
+    {
+      float weight = 1.f;
+      if (retail) for (auto const* other : hits)
+      {
+        if (other->lightId == zone->lightId) continue;
+        auto const& outer = zone->_extents;
+        auto const& inner = other->_extents;
+        if (outer == inner && !zone->playerConditionId && other->playerConditionId &&
+            zone->points == other->points && zone->zMin == other->zMin && zone->zMax == other->zMax)
+        {
+          weight = 0.f;
+          break;
+        }
+        if (outer != inner && glm::all(glm::lessThanEqual(outer[0], inner[0]))
+            && glm::all(glm::greaterThanEqual(outer[1], inner[1])))
+        {
+          weight = 0.f;
+          break;
+        }
+        // Identical footprints and light centers can have overlapping flight
+        // and ground bands. At equal distance the lower ID is blended last.
+        if (outer != inner || zone->lightId > other->lightId || zone->points != other->points) continue;
+        auto const* low = zone->zMin < other->zMin ? zone : other;
+        auto const* high = low == zone ? other : zone;
+        if (low->zMin < high->zMin && high->zMin < low->zMax && low->zMax < high->zMax)
+        {
+          float const t = (position.y - high->zMin) / (low->zMax - high->zMin);
+          weight = zone == high ? t : 1.f - t;
+        }
+      }
+      auto& active = lights[zone->lightId];
+      active = std::max(active, weight);
+    }
     return lights;
   }
 
-  float localWeight(Sky const& sky, float distance, std::unordered_set<unsigned> const& zones)
+  float localWeight(Sky const& sky, float distance, std::unordered_map<unsigned, float> const& zones, bool retail)
   {
     if (!sky.skyParams[sky.curr_sky_param] || sky.pos == glm::vec3(0.f)) return 0.f;
-    if (zones.contains(sky.Id)) return 1.f;
+    if (auto match = zones.find(sky.Id); match != zones.end()) return match->second;
+    // A polygon's authoring center must not bypass its condition or Z bounds.
+    if (retail && sky.zone_light) return 0.f;
     if (distance > sky.r2) return 0.f;
     return distance <= sky.r1 ? 1.f : (sky.r2 - distance) / (sky.r2 - sky.r1);
   }
@@ -1015,7 +1105,7 @@ int Skies::volumeAt(glm::vec2 mouse, glm::vec2 viewport, glm::mat4 const& viewPr
 
 int Skies::atmosphereAt(glm::vec3 pos) const
 {
-  auto const zones = enclosingZones(zoneLightsWotlk, pos);
+  auto const zones = enclosingZones(zoneLightsWotlk, pos, _previewConditionId, _retailLighting);
   struct Sample { float distance; float weight; int id; };
   std::vector<Sample> samples;
   int global = 0;
@@ -1024,7 +1114,7 @@ int Skies::atmosphereAt(glm::vec3 pos) const
     if (sky.pos == glm::vec3(0.f) && sky.skyParams[sky.curr_sky_param])
       global = sky.Id;
     auto const distance = glm::distance(pos, sky.pos);
-    auto const weight = localWeight(sky, distance, zones);
+    auto const weight = localWeight(sky, distance, zones, _retailLighting);
     if (weight > 0.f) samples.push_back({distance, weight, sky.Id});
   }
   std::sort(samples.begin(), samples.end(), [](auto const& a, auto const& b) {
@@ -1051,7 +1141,7 @@ Sky* Skies::findSkyWeights(glm::vec3 pos)
     return _retailLighting && da == db ? a.Id > b.Id : da > db;
   });
 
-  auto const zones = enclosingZones(zoneLightsWotlk, pos);
+  auto const zones = enclosingZones(zoneLightsWotlk, pos, _previewConditionId, _retailLighting);
   auto const* held = _previewLightId ? findSkyById(_previewLightId) : nullptr;
   Sky* global = nullptr;
   for (auto& sky : skies)
@@ -1059,31 +1149,39 @@ Sky* Skies::findSkyWeights(glm::vec3 pos)
     if (sky.pos == glm::vec3(0.f) && !global) global = &sky;
     sky.weight = held && held->skyParams[held->curr_sky_param]
         ? (&sky == held && sky.pos != glm::vec3(0.f) ? 1.f : 0.f)
-        : localWeight(sky, glm::distance(pos, sky.pos), zones);
+        : localWeight(sky, glm::distance(pos, sky.pos), zones, _retailLighting);
   }
   return global;
 }
 
-Sky* Skies::findDominantSky(bool global_only)
+static void forEachContribution(std::vector<Sky>& skies, bool global_only, auto&& visit)
 {
-  global_only = global_only || _last_global_only;
   // Color blending applies each local light over the previous result. Calculate
   // the same effective contributions for model selection, including the global
   // remainder. A winning light without a model intentionally uses the sky dome.
-  Sky* result = nullptr;
   Sky* global = nullptr;
-  float remaining = 1.f, largest = 0.f;
+  float remaining = 1.f;
   for (auto it = skies.rbegin(); it != skies.rend(); ++it)
   {
     if (it->pos == glm::vec3(0.f)) { global = &*it; continue; }
     if (global_only || !it->skyParams[it->curr_sky_param]) continue;
     float const weight = std::clamp(it->weight, 0.f, 1.f);
     float const contribution = weight * remaining;
-    if (contribution > largest) { result = &*it; largest = contribution; }
+    if (contribution > 0.f) visit(*it, contribution);
     remaining *= 1.f - weight;
+    if (remaining <= 0.f) return;
   }
-  if (global && global->skyParams[global->curr_sky_param] && remaining > largest)
-    result = global;
+  if (global && global->skyParams[global->curr_sky_param])
+    visit(*global, remaining);
+}
+
+Sky* Skies::findDominantSky(bool global_only)
+{
+  Sky* result = nullptr;
+  float largest = 0.f;
+  forEachContribution(skies, global_only || _last_global_only, [&](Sky& sky, float weight) {
+    if (weight > largest) { result = &sky; largest = weight; }
+  });
   return result;
 }
 
@@ -1139,6 +1237,7 @@ void Skies::setCurrentParam(int param_id)
 
 void Skies::update_sky_colors(glm::vec3 pos, int time, bool global_only)
 {
+  time = skyTime(time);
   if (numSkies == 0 || (_last_time == time && _last_pos == pos && _last_global_only == global_only && !_force_update))
   {
     return;
@@ -1147,6 +1246,14 @@ void Skies::update_sky_colors(glm::vec3 pos, int time, bool global_only)
   _last_global_only = global_only;
 
   Sky* default_sky = findSkyWeights(pos);
+  auto fogAt = [time](Sky const& sky) {
+    auto fog = Noggit::ClientData::sampleFog(Noggit::ClientData::retailFogTracks,
+                                            sky.skyParams[sky.curr_sky_param], time);
+    auto const* param = sky.getCurrentParam().value_or(nullptr);
+    if (param && (param->skyboxFlags & LIGHT_SKYBOX_DISABLE_SUN_FOG)) fog.sun.w = 0.f;
+    return fog;
+  };
+  _retailFog = _retailLighting && default_sky ? fogAt(*default_sky) : Noggit::ClientData::RetailFog{};
 
   // initialize lightning with default(global) light
   if (default_sky && default_sky->getCurrentParam().has_value())
@@ -1226,12 +1333,12 @@ void Skies::update_sky_colors(glm::vec3 pos, int time, bool global_only)
         // now calculate the color rows
         for (int i = 0; i < NUM_SkyColorNames; ++i) 
         {
-          if ((sky.colorFor(i, time).x>1.0f) || (sky.colorFor(i, time).y>1.0f) || (sky.colorFor(i, time).z>1.0f))
+          auto const timed_color = sky.colorFor(i, time);
+          if (timed_color.x > 1.f || timed_color.y > 1.f || timed_color.z > 1.f)
           {
             LogDebug << "Sky " << j << " " << i << " is out of bounds!" << std::endl;
             continue;
           }
-          auto timed_color = sky.colorFor(i, time);
           color_set[i] = glm::mix(color_set[i], timed_color, sky.weight);
         }
 
@@ -1240,6 +1347,8 @@ void Skies::update_sky_colors(glm::vec3 pos, int time, bool global_only)
         {
           SkyParam* default_sky_param = param_opt.value();
 
+          if (_retailLighting)
+            _retailFog = Noggit::ClientData::RetailFog::blend(_retailFog, fogAt(sky), sky.weight);
           float sky_weight_remain = (1.0f - sky.weight);
 
           float fog_distance = sky.floatParamFor(SKY_FOG_DISTANCE, time);
@@ -1290,7 +1399,64 @@ void Skies::update_sky_colors(glm::vec3 pos, int time, bool global_only)
   _last_pos = pos;
   _last_time = time;
 
-  _need_color_buffer_update = true;  
+  _need_band_update = true;
+}
+
+QString Skies::previewDescription()
+{
+  if (_last_time < 0) return QStringLiteral("Waiting for camera lighting");
+  QStringList lines;
+  lines << QStringLiteral("%1:%2 \u00b7 PlayerCondition %3")
+      .arg(_last_time / 120, 2, 10, QChar('0')).arg((_last_time / 2) % 60, 2, 10, QChar('0'))
+      .arg(_previewConditionId);
+  if (_previewLightId) lines << QStringLiteral("Held light %1").arg(_previewLightId);
+  if (_last_global_only) lines << QStringLiteral("Global lighting only");
+  for (auto const& zone : zoneLightsWotlk)
+  {
+    if (!containsPosition(zone, _last_pos)) continue;
+    QString line = QStringLiteral("ZoneLight %1 \u00b7 Light %2").arg(zone.id).arg(zone.lightId);
+    if (zone.playerConditionId)
+      line += QStringLiteral(" \u00b7 %1 %2").arg(zone.playerConditionId)
+          .arg(zone.playerConditionId == _previewConditionId ? "selected" : "inactive");
+    lines << line;
+  }
+  auto* dominant = findDominantSky();
+  forEachContribution(skies, _last_global_only, [&](Sky& sky, float contribution) {
+    lines << QStringLiteral("%1% \u00b7 Light %2 \u00b7 LightParams %3")
+        .arg(contribution * 100.f, 0, 'f', 1).arg(sky.Id).arg(sky.skyParams[sky.curr_sky_param]);
+  });
+  if (_wmoSkybox) lines << QStringLiteral("WMO skybox \u00b7 UID %1").arg(_wmoSkybox);
+  else if (auto* p = dominant ? dominant->getCurrentParam().value_or(nullptr) : nullptr)
+  {
+    lines << QStringLiteral("LightSkybox %1 \u00b7 flags 0x%2%3").arg(p->skyboxId).arg(p->skyboxFlags, 0, 16)
+        .arg(p->retailSkyboxEdited ? " (edited)" : "");
+    auto const& table = Noggit::ClientData::retailSkiesByParam;
+    auto const saved = table.find(p->Id);
+    auto append = [&](QString label, std::optional<ModelInstance> const& instance, unsigned fdid) {
+      if (!instance)
+      {
+        if (fdid) lines << QStringLiteral("%1 %2 \u00b7 unresolved").arg(label).arg(fdid);
+        return;
+      }
+      auto& model = *instance->model.get();
+      auto const& key = model.file_key();
+      QString const path = QString::fromStdString(key.stringRepr());
+      auto const id = key.hasFileDataID() ? key.fileDataID() : fdid;
+      QString status = !model.finishedLoading() ? "loading" : model.loading_failed() ? "failed" : "ready";
+      if (model.finishedLoading() && !model.loading_failed() && (p->skyboxFlags & LIGHT_SKYBOX_FULL_DAY))
+        if (auto const length = model.get_anim_lenght(0))
+          status += QStringLiteral(" \u00b7 %1/%2").arg(skyAnimationTime(_last_time, length)).arg(length);
+      lines << QStringLiteral("%1 %2 \u00b7 %3\n%4").arg(label).arg(id).arg(status, path);
+    };
+    append("Base", p->skybox, saved == table.end() || p->retailSkyboxEdited ? 0u : saved->second.base);
+    append("Celestial", p->celestialSkybox, saved == table.end() ? 0u : saved->second.celestial);
+  }
+  lines << QStringLiteral("Fog %1 / %2 \u00b7 height %3 \u00b7 clouds %4")
+      .arg(_retailFog.density.x).arg(_retailFog.density.y).arg(_retailFog.density.z).arg(_cloud_density);
+  if (!_wmoSkybox && _drawSkyScenes)
+    for (auto const id : _visibleScenes)
+      lines << QStringLiteral("WDL SkyScene %1").arg(id);
+  return lines.join('\n');
 }
 
 bool Skies::draw(glm::mat4x4 const& model_view
@@ -1304,6 +1470,7 @@ bool Skies::draw(glm::mat4x4 const& model_view
                 /*, bool draw_particles*/
                 , bool draw_skybox
                 , OutdoorLightStats const& light_stats
+                , bool draw_fog
                 )
 {
   if (numSkies == 0)
@@ -1316,14 +1483,24 @@ bool Skies::draw(glm::mat4x4 const& model_view
     upload();
   }
 
-  if (_need_color_buffer_update)
-  {
-    update_color_buffer();
-  }
-
+  Sky* const dominant = _retailLighting ? findDominantSky() : nullptr;
+  SkyParam* const activeParam = dominant ? dominant->getCurrentParam().value_or(nullptr) : nullptr;
+  int const flags = activeParam ? activeParam->skyboxFlags : 0;
+  bool const procedural = _retailLighting && draw_skybox && activeParam
+      && (!activeParam->skybox || (flags & LIGHT_SKYBOX_COMBINE));
+  // The sky can be closer than the near plane or beyond the terrain far plane.
+  OpenGL::Scoped::bool_setter<GL_DEPTH_CLAMP, GL_TRUE> const clamp_sky_depth;
   {
     OpenGL::Scoped::use_program shader {*_program.get()};
 
+    if (_need_band_update)
+    {
+      std::array<glm::vec3, cnum> bands;
+      for (int i = 0; i < cnum; ++i)
+        bands[i] = color_set[skycolors[i]];
+      shader.uniform("bands[0]", bands.data(), bands.size());
+      _need_band_update = false;
+    }
     if(_need_vao_update)
     {
       update_vao(shader);
@@ -1334,114 +1511,188 @@ bool Skies::draw(glm::mat4x4 const& model_view
        
       shader.uniform("model_view_projection", projection * model_view);
       shader.uniform("camera_pos", glm::vec3(camera_pos.x, camera_pos.y, camera_pos.z));
+      shader.uniform("fog_cone", false);
+      shader.uniform("procedural", procedural);
+      if (procedural)
+      {
+        auto const& sun = light_stats.dayDir;
+        shader.uniform("light_dir", glm::vec3(sun.z, -sun.y, sun.x));
+        shader.uniform("sun_color", color_set[SUN_COLOR]);
+        shader.uniform("halo_color", color_set[SUN_CLOUD_COLOR]);
+        shader.uniform("cloud_light", color_set[CLOUD_EMISSIVE_COLOR]);
+        shader.uniform("cloud_low", color_set[CLOUD_LAYER1_AMBIENT_COLOR]);
+        shader.uniform("cloud_high", color_set[CLOUD_LAYER2_AMBIENT_COLOR]);
+        shader.uniform("cloud_density", std::clamp(_cloud_density, 0.f, 1.f));
+        shader.uniform("drift", float(animtime) * 0.00001f);
+        shader.uniform("night", light_stats.nightIntensity);
+        shader.uniform("show_bodies", !activeParam->celestialSkybox);
+        shader.uniform("moon", 0);
+        int layer = -1;
+        if (light_stats.nightIntensity > 0.f && !activeParam->celestialSkybox)
+        {
+          if (!_moon) _moon.emplace(std::string("environments/stars/moon.blp"), _context);
+          auto* texture = _moon->get();
+          if (texture->finishedLoading() && !texture->loading_failed())
+          {
+            gl.activeTexture(GL_TEXTURE0);
+            texture->bind();
+            if (texture->is_uploaded()) layer = texture->array_index();
+          }
+        }
+        shader.uniform("moon_layer", layer);
+      }
 
       gl.drawElements(GL_TRIANGLES, _indices_count, GL_UNSIGNED_SHORT, nullptr);
     }
   }
 
-  if (draw_skybox)
+  _visibleScenes.clear();
+  if (!draw_skybox) return true;
+
+  auto drawModel = [&](ModelInstance& instance, float opacity, bool fullDay) {
+    auto& asset = *instance.model.get();
+    if (!asset.finishedLoading() || asset.loading_failed() || opacity <= 0.f) return false;
+    instance.recalcExtents();
+    OpenGL::M2RenderState state;
+    state.tex_arrays = {0, 0};
+    state.tex_indices = {0, 0};
+    state.tex_unit_lookups = {-1, -1};
+    gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    gl.disable(GL_BLEND);
+    gl.depthMask(GL_TRUE);
+    m2_shader.uniform("blend_mode", 0);
+    m2_shader.uniform("unfogged", static_cast<int>(state.unfogged));
+    m2_shader.uniform("unlit", static_cast<int>(state.unlit));
+    m2_shader.uniform("tex_unit_lookup_1", 0);
+    m2_shader.uniform("tex_unit_lookup_2", 0);
+    m2_shader.uniform("pixel_shader", 0);
+
+    auto const length = fullDay ? asset.get_anim_lenght(0) : 0u;
+    int const frame = length ? skyAnimationTime(time, length) : animtime;
+    // The animation and opacity cache belongs to the shared model. Time of
+    // day must update even when world animation is paused.
+    if (length) asset.anim_calculated = false;
+    auto const previous = asset.trans;
+    asset.trans = opacity;
+    asset.renderer()->draw(model_view, instance, m2_shader, state, frustum, cull_distance,
+                           camera_pos, frame, display_mode::in_3D, true, true);
+    asset.trans = previous;
+    if (length) asset.anim_calculated = false;
+    return true;
+  };
+
+  auto drawDome = [&](ModelInstance& model, float opacity, bool fullDay) {
+    model.pos = camera_pos;
+    model.scale = 0.1f;
+    return drawModel(model, opacity, fullDay);
+  };
+  bool combine = false, hasSkybox = false;
+  for (Sky& sky : skies)
   {
-    bool combine_flag = false;
-    bool has_skybox = false;
-
-    bool const retail = Noggit::Project::CurrentProject::get()->projectVersion
-        == Noggit::Project::ProjectVersion::RETAIL;
-    Sky* const dominant = retail ? findDominantSky() : nullptr;
-    for (Sky& sky : skies)
+    if (_retailLighting ? &sky != dominant : sky.weight <= 0.f) continue;
+    auto* param = sky.getCurrentParam().value_or(nullptr);
+    if (!param) continue;
+    bool const fullDay = (param->skyboxFlags & LIGHT_SKYBOX_FULL_DAY) != 0;
+    float const opacity = _retailLighting ? 1.f : sky.weight;
+    if (param->skybox)
     {
-      if (retail && &sky != dominant) continue;
-      auto param_opt = sky.getCurrentParam();
-      if ((retail || sky.weight > 0.f) && param_opt.has_value() && param_opt.value()->skybox)
-      {
-        has_skybox = true;
-
-        SkyParam* curr_param = param_opt.value();
-
-        if ((curr_param->skyboxFlags & LIGHT_SKYBOX_COMBINE))
-            combine_flag = true; // flag 0x2 = still render stars, sun and moons and clouds
-    
-        auto& model = curr_param->skybox.value();
-        model.model->trans = retail ? 1.f : sky.weight;
-        model.pos = camera_pos;
-        model.scale = 0.1f;
-        model.recalcExtents();
-    
-        OpenGL::M2RenderState model_render_state;
-        model_render_state.tex_arrays = {0, 0};
-        model_render_state.tex_indices = {0, 0};
-        model_render_state.tex_unit_lookups = {-1, -1};
-        gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        gl.disable(GL_BLEND);
-        gl.depthMask(GL_TRUE);
-        m2_shader.uniform("blend_mode", 0);
-        m2_shader.uniform("unfogged", static_cast<int>(model_render_state.unfogged));
-        m2_shader.uniform("unlit",  static_cast<int>(model_render_state.unlit));
-        m2_shader.uniform("tex_unit_lookup_1", 0);
-        m2_shader.uniform("tex_unit_lookup_2", 0);
-        m2_shader.uniform("pixel_shader", 0);
-
-        int skyboxtime = animtime;
-        if ((curr_param->skyboxFlags & LIGHT_SKYBOX_FULL_DAY))
-        {
-          unsigned int anim_lenght = model.model->get_anim_lenght(0);
-
-          // Calculate the normalized time within the day (0.0 to 1.0)
-          float day_fraction = static_cast<float>(time % DAY_DURATION) / DAY_DURATION;
-
-          // animation time from day time %
-          skyboxtime = static_cast<int>(day_fraction * anim_lenght);
-        }
-    
-        model.model->renderer()->draw(model_view
-                                     , model
-                                     , m2_shader
-                                     , model_render_state
-                                     , frustum
-                                     , 1000000
-                                     , camera_pos
-                                     , skyboxtime
-                                     , display_mode::in_3D
-                                     , true
-                                     , true);
-      }
+      hasSkybox |= drawDome(*param->skybox, opacity, fullDay);
+      combine |= (param->skyboxFlags & LIGHT_SKYBOX_COMBINE) != 0;
     }
-    // if it's night, draw the stars
-    if (light_stats.nightIntensity > 0 && (combine_flag || !has_skybox))
-    {
-      stars.model->trans = light_stats.nightIntensity;
-      stars.pos = camera_pos;
-      stars.scale = 0.1f;
-      stars.recalcExtents();
-    
-      OpenGL::M2RenderState model_render_state;
-      model_render_state.tex_arrays = {0, 0};
-      model_render_state.tex_indices = {0, 0};
-      model_render_state.tex_unit_lookups = {-1, -1};
-      gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-      gl.disable(GL_BLEND);
-      gl.depthMask(GL_TRUE);
-      m2_shader.uniform("blend_mode", 0);
-      m2_shader.uniform("unfogged", static_cast<int>(model_render_state.unfogged));
-      m2_shader.uniform("unlit",  static_cast<int>(model_render_state.unlit));
-      m2_shader.uniform("tex_unit_lookup_1", 0);
-      m2_shader.uniform("tex_unit_lookup_2", 0);
-      m2_shader.uniform("pixel_shader", 0);
-    
-      stars.model->renderer()->draw(model_view
-                                   , stars
-                                   , m2_shader
-                                   , model_render_state
-                                   , frustum
-                                   , 1000000
-                                   , camera_pos
-                                   , animtime
-                                   , display_mode::in_3D
-                                   , true
-                                   , true);
-    }
+    if (param->celestialSkybox && (!param->retailSkyboxEdited || param->skybox))
+      drawDome(*param->celestialSkybox, opacity, fullDay);
+  }
+  if (light_stats.nightIntensity > 0 && (combine || !hasSkybox))
+    drawDome(stars, light_stats.nightIntensity, false);
+
+  if (draw_fog && hasSkybox && (flags & LIGHT_SKYBOX_FOG_BLEND))
+  {
+    OpenGL::Scoped::use_program shader{*_program};
+    OpenGL::Scoped::vao_binder const vao(_vao);
+    OpenGL::Scoped::bool_setter<GL_BLEND, GL_TRUE> const blend;
+    gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    shader.uniform("fog_cone", true);
+    shader.uniform("combined_haze", false);
+    shader.uniform("horizon_color", color_set[SKY_FOG_COLOR]);
+    gl.drawElements(GL_TRIANGLES, _indices_count, GL_UNSIGNED_SHORT, nullptr);
   }
 
+  if (!_retailLighting || !_drawSkyScenes || _skyScenes.empty()) return true;
+  auto matches = [&](Noggit::Formats::RetailSkyScene::Condition const& c) {
+    if (!activeParam || !c.value) return false;
+    if (c.type == 2) return c.value == static_cast<unsigned>(activeParam->Id);
+    if (c.type == 3) return c.value == activeParam->skyboxId;
+    if (c.type == 5)
+      return std::any_of(zoneLightsWotlk.begin(), zoneLightsWotlk.end(), [&](ZoneLight const& zone) {
+        return zone.id == c.value && zone.lightId == dominant->Id &&
+               (!zone.playerConditionId || zone.playerConditionId == _previewConditionId) && containsPosition(zone, camera_pos);
+      });
+    return false; // no player area hierarchy in a camera-only preview
+  };
 
+  for (auto const& scene : _skyScenes)
+  {
+    auto const it = _sceneConditions.find(scene.id);
+    if (it != _sceneConditions.end())
+    {
+      auto const& ids = it->second;
+      if (std::find(ids.begin(), ids.end(), _previewConditionId) == ids.end()) continue;
+    }
+    else if (scene.requiresPlayer) continue;
+    if (!std::all_of(scene.conditions.begin(), scene.conditions.end(), matches)) continue;
+
+    bool visible = false;
+    for (auto const& object : scene.objects)
+    {
+      auto const& p = object.position;
+      glm::vec3 const position(ZEROPOINT - p.y, p.z, ZEROPOINT - p.x);
+      float const opacity = object.opacity(glm::distance(position, camera_pos));
+      if (opacity <= 0.f) continue;
+      auto [model, inserted] = _sceneModels.try_emplace(object.fileId);
+      if (inserted)
+      {
+        try
+        {
+          auto const client = Noggit::Project::CurrentProject::get()->ClientData;
+          BlizzardArchive::Listfile::FileKey key(object.fileId);
+          key.deduceOtherComponent(client->listfile());
+          if (key.hasFilepath() && client->exists(key)) model->second.emplace(key, _context);
+          else LogError << "[WDL sky] Missing model " << object.fileId << std::endl;
+        }
+        catch (std::exception const& error) { LogError << "[WDL sky] " << error.what() << std::endl; }
+      }
+      if (!model->second) continue;
+      auto& instance = *model->second;
+      instance.pos = position;
+      // Retail world axes to editor axes, including SceneObject's -90 yaw.
+      auto const& r = object.rotation;
+      instance.dir = math::degrees::vec3(r.x, r.z + 180.f, -r.y);
+      instance.scale = object.scale;
+      visible |= drawModel(instance, opacity, false);
+    }
+    if (visible) _visibleScenes.push_back(scene.id);
+  }
+
+  // WDL clouds can cover the entire procedural gradient. Apply the local
+  // atmosphere once, after compositing the layers, only on combined skies
+  // requesting shafts. The explicit fog cone above remains independent.
+  if (draw_fog && hasSkybox && combine && !_visibleScenes.empty()
+      && (flags & LIGHT_SKYBOX_FORCE_SHAFTS) && !(flags & LIGHT_SKYBOX_FOG_BLEND)
+      && _retailFog.range.w > 0.f && _retailFog.density.x > 0.f)
+  {
+    OpenGL::Scoped::use_program shader{*_program};
+    OpenGL::Scoped::vao_binder const vao(_vao);
+    OpenGL::Scoped::bool_setter<GL_BLEND, GL_TRUE> const blend;
+    gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    shader.uniform("fog_cone", true);
+    shader.uniform("combined_haze", true);
+    shader.uniform("horizon_color", color_set[SKY_COLOR_SMOG]);
+    float const distance = std::max(0.f, fog_distance_end() - fog_distance_start());
+    shader.uniform("haze_strength", _retailFog.range.w * (1.f - std::exp(-0.0005f * _retailFog.density.x * distance)));
+    shader.uniform("sun_haze", _retailFog.sun);
+    shader.uniform("sun_limit", _retailFog.params.z);
+    gl.drawElements(GL_TRIANGLES, _indices_count, GL_UNSIGNED_SHORT, nullptr);
+  }
   return true;
 }
 
@@ -1589,28 +1840,105 @@ void Skies::upload()
 uniform mat4 model_view_projection;
 uniform vec3 camera_pos;
 
-in vec3 position;
-in vec3 color;
+in vec4 position_band;
+uniform vec3 bands[7];
 
 out vec3 f_color;
+out vec3 sky_ray;
 
 void main()
 {
-  vec4 pos = vec4(position + camera_pos, 1.f);
+  vec4 pos = vec4(position_band.xyz + camera_pos, 1.f);
   gl_Position = model_view_projection * pos;
-  f_color = color;
+  f_color = bands[int(position_band.w)];
+  sky_ray = position_band.xyz;
 }
 )code" }
         , {GL_FRAGMENT_SHADER, R"code(
 #version 330 core
 
 in vec3 f_color;
+in vec3 sky_ray;
+
+uniform bool procedural, show_bodies, fog_cone, combined_haze;
+uniform float haze_strength, sun_limit;
+uniform vec4 sun_haze;
+uniform vec3 horizon_color, light_dir, sun_color, halo_color;
+uniform vec3 cloud_light, cloud_low, cloud_high;
+uniform float cloud_density, drift, night;
+uniform sampler2DArray moon;
+uniform int moon_layer;
 
 out vec4 out_color;
 
+// Two scrolling layers in tangent-plane coordinates. The generated mask
+// is only a preview for nonzero DB2 CloudDensity, independent of M2 artwork.
+float cloudNoise(vec2 p)
+{
+  vec2 i = floor(p);
+  vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(p));
+  vec4 corners = dot(i, vec2(1.0, 157.0)) + vec4(0.0, 1.0, 157.0, 158.0);
+  vec4 n = fract(sin(corners) * 43758.5453);
+  return mix(mix(n.x, n.y, f.x), mix(n.z, n.w, f.x), f.y);
+}
+
 void main()
 {
-  out_color = vec4(f_color, 1.);
+  vec3 ray = normalize(sky_ray);
+  if (fog_cone)
+  {
+    if (combined_haze)
+    {
+      float height = smoothstep(0.0, sin(radians(18.0)), ray.y);
+      vec3 tint = mix(horizon_color, f_color, height);
+      if (sun_haze.w > 0.0 && sun_limit < 1.0)
+      {
+        float cone = clamp((dot(ray, light_dir) - sun_limit) / (1.0 - sun_limit), 0.0, 1.0);
+        // Meet the distant surface at the smog colour before adding shaft light.
+        tint += sun_haze.rgb * sun_haze.w * height * cone * cone * cone;
+      }
+      float fade = 1.0 - smoothstep(sin(radians(18.0)), sin(radians(55.0)), ray.y);
+      out_color = vec4(tint, haze_strength * fade);
+      return;
+    }
+    // Smog to the first sky band above the horizon (0 to 10 degrees).
+    out_color = vec4(horizon_color, 1.0 - smoothstep(0.0, sin(radians(10.0)), ray.y));
+    return;
+  }
+  vec3 sky = f_color;
+  if (procedural && ray.y > 0.0)
+  {
+    float alignment = clamp(dot(ray, light_dir), 0.0, 1.0);
+    float halo = pow(alignment, 64.0) * (1.0 - night);
+    if (show_bodies)
+    {
+      sky += halo_color * halo;
+      sky += sun_color * (1.0 - night) * smoothstep(cos(radians(2.0)), cos(radians(1.75)), alignment);
+      if (moon_layer >= 0 && alignment > 0.99)
+      {
+        vec3 right = normalize(cross(light_dir, vec3(0, 1, 0)));
+        vec3 up = cross(right, light_dir);
+        vec2 uv = vec2(dot(ray, right), -dot(ray, up)) / (2.0 * sin(radians(4.0))) + 0.5;
+        if (all(lessThanEqual(abs(uv - 0.5), vec2(0.5))))
+        {
+          vec4 disc = textureLod(moon, vec3(uv, float(moon_layer)), 0.0);
+          sky = mix(sky, disc.rgb, disc.a * night);
+        }
+      }
+    }
+    if (cloud_density > 0.0)
+    {
+      vec2 uv = ray.xz / (0.125 + ray.y);
+      float low = cloudNoise(uv * 3.0 + vec2(drift, 0.0));
+      float high = cloudNoise(uv * 7.0 + vec2(0.0, drift));
+      float field = mix(low, high, 0.35);
+      float mask = smoothstep(1.0 - cloud_density, 1.0, field);
+      vec3 cloud = mix(cloud_low, cloud_high, high) + cloud_light * (1.0 - field) + halo_color * halo;
+      // Fade sparse layers into the underlying gradient instead of opaque dark clumps.
+      sky = mix(sky, cloud, cloud_density * mask * smoothstep(0.0, sin(radians(10.0)), ray.y));
+    }
+  }
+  out_color = vec4(sky, 1.0);
 }
 )code" }
     }
@@ -1619,41 +1947,30 @@ void main()
   _vertex_array.upload();
   _buffers.upload();
 
-  std::vector<glm::vec3> vertices;
+  // Each meridian shares its vertices with both neighbours, including the seam.
+  static_assert(cnum == 7, "Keep the GLSL band array in sync");
+  std::vector<glm::vec4> vertices;
   std::vector<std::uint16_t> indices;
-
-  glm::vec3 basepos1[cnum], basepos2[cnum];
-
-  for (int h = 0; h < hseg; h++)
+  vertices.reserve(hseg * cnum);
+  indices.reserve(hseg * (cnum - 1) * 6);
+  for (int h = 0; h < hseg; ++h)
   {
-    for (int i = 0; i < cnum; ++i)
+    for (int v = 0; v < cnum; ++v)
     {
-      basepos1[i] = basepos2[i] = glm::vec3(glm::cos(math::radians(angles[i])._) * rad, glm::sin(math::radians(angles[i])._)*rad, 0);
-
-      math::rotate(0, 0, &basepos1[i].x, &basepos1[i].z, math::radians(glm::pi<float>() *2.0f / hseg * h));
-      math::rotate(0, 0, &basepos2[i].x, &basepos2[i].z, math::radians(glm::pi<float>() *2.0f / hseg * (h + 1)));
-    }
-
-    for (int v = 0; v < cnum - 1; v++)
-    {
-      int start = static_cast<int>(vertices.size());
-
-      vertices.push_back(basepos2[v]);
-      vertices.push_back(basepos1[v]);
-      vertices.push_back(basepos1[v + 1]);
-      vertices.push_back(basepos2[v + 1]);
-
-      indices.push_back(start+0);
-      indices.push_back(start+1);
-      indices.push_back(start+2);
-
-      indices.push_back(start+2);
-      indices.push_back(start+3);
-      indices.push_back(start+0);
+      float const angle = math::radians(angles[v])._;
+      glm::vec3 p(glm::cos(angle) * rad, glm::sin(angle) * rad, 0.f);
+      math::rotate(0, 0, &p.x, &p.z, math::radians(glm::pi<float>() * 2.f / hseg * h));
+      vertices.emplace_back(p, static_cast<float>(v));
+      if (v == cnum - 1) continue;
+      int const a = h * cnum + v;
+      int const b = ((h + 1) % hseg) * cnum + v;
+      for (int index : {b, a, a + 1, a + 1, b + 1, b})
+        indices.push_back(static_cast<std::uint16_t>(index));
     }
   }
 
-  gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_vertices_vbo, vertices, GL_STATIC_DRAW);
+  gl.bufferData<GL_ARRAY_BUFFER, glm::vec4>(_vertices_vbo, vertices, GL_STATIC_DRAW);
+  _need_band_update = true;
   gl.bufferData<GL_ELEMENT_ARRAY_BUFFER, std::uint16_t>(_indices_vbo, indices, GL_STATIC_DRAW);
 
   _indices_count = static_cast<int>(indices.size());
@@ -1670,135 +1987,16 @@ void Skies::update_vao(OpenGL::Scoped::use_program& shader)
     OpenGL::Scoped::vao_binder const _ (_vao);
 
     OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> vertices_buffer (_vertices_vbo);
-    shader.attrib("position", 3, GL_FLOAT, GL_FALSE, 0, 0);
-
-    OpenGL::Scoped::buffer_binder<GL_ARRAY_BUFFER> colors_buffer (_colors_vbo);
-    shader.attrib("color", 3, GL_FLOAT, GL_FALSE, 0, 0);
-
+    shader.attrib("position_band", 4, GL_FLOAT, GL_FALSE, 0, 0);
     indices_binder.bind();
   }
 
   _need_vao_update = false;
 }
 
-void Skies::update_color_buffer()
-{
-  std::vector<glm::vec3> colors;
-
-  for (int h = 0; h < hseg; h++)
-  {
-    for (int v = 0; v < cnum - 1; v++)
-    {
-      colors.push_back(color_set[skycolors[v]]);
-      colors.push_back(color_set[skycolors[v]]);
-      colors.push_back(color_set[skycolors[v + 1]]);
-      colors.push_back(color_set[skycolors[v + 1]]);
-    }
-  }
-
-  gl.bufferData<GL_ARRAY_BUFFER, glm::vec3>(_colors_vbo, colors, GL_STATIC_DRAW);
-
-  _need_vao_update = true;
-}
 
 
-void OutdoorLightStats::interpolate(OutdoorLightStats *a, OutdoorLightStats *b, float r)
-{
-  static constexpr unsigned DayNight_SecondsPerDay = 86400;
 
-  float progressDayAndNight = r / DayNight_SecondsPerDay;
-
-  float phiValue = 0;
-  const float thetaValue = 3.926991f;
-  const float phiTable[4] =
-    {
-      2.2165682f,
-      1.9198623f,
-      2.2165682f,
-      1.9198623f
-    };
-
-  unsigned currentPhiIndex = static_cast<unsigned>(progressDayAndNight / 0.25f);
-  unsigned nextPhiIndex = 0;
-
-  if (currentPhiIndex < 3)
-    nextPhiIndex = currentPhiIndex + 1;
-
-  // Lerp between the current value of phi and the next value of phi
-  {
-    float transitionProgress = (progressDayAndNight / 0.25f) - currentPhiIndex;
-
-    float currentPhiValue = phiTable[currentPhiIndex];
-    float nextPhiValue = phiTable[nextPhiIndex];
-
-    phiValue = glm::mix(currentPhiValue, nextPhiValue, transitionProgress);
-  }
-
-  // Convert from Spherical Position to Cartesian coordinates
-  float sinPhi = glm::sin(phiValue);
-  float cosPhi = glm::cos(phiValue);
-
-  float sinTheta = glm::sin(thetaValue);
-  float cosTheta = glm::cos(thetaValue);
-
-  dayDir.x = sinPhi * cosTheta;
-  dayDir.y = sinPhi * sinTheta;
-  dayDir.z = cosPhi;
-
-  float ir = 1.0f - progressDayAndNight;
-  nightIntensity = a->nightIntensity * ir + b->nightIntensity * progressDayAndNight;
-}
-
-OutdoorLighting::OutdoorLighting()
-{
-
-  static constexpr std::array<int, 24> night_hours =
-    {1, 1, 1, 1, 1, 1,
-     0, 0, 0, 0, 0, 0,
-     0, 0, 0, 0, 0, 0,
-     0, 0, 0, 0, 1, 1};
-
-  for (int i = 0; i < 24; ++i)
-  {
-    OutdoorLightStats ols;
-    ols.nightIntensity = night_hours[i];
-    lightStats.push_back(ols);
-  }
-}
-
-OutdoorLightStats OutdoorLighting::getLightStats(int time)
-{
-  // ASSUME: only 24 light info records, one for each whole hour
-  //! \todo  generalize this if the data file changes in the future
-
-  int normalized_time ((static_cast<int>(time) % DAY_DURATION) / 2);
-
-  static constexpr unsigned DayNight_SecondsPerDay = 86400;
-
-  long progressDayAndNight = (static_cast<float>(normalized_time) * 120);
-
-  while (progressDayAndNight < 0 || progressDayAndNight > DayNight_SecondsPerDay)
-  {
-    if (progressDayAndNight > DayNight_SecondsPerDay)
-      progressDayAndNight -= DayNight_SecondsPerDay;
-
-    if (progressDayAndNight < 0)
-      progressDayAndNight += DayNight_SecondsPerDay;
-  }
-
-  OutdoorLightStats out;
-
-  OutdoorLightStats *a, *b;
-  int ta = normalized_time / 60;
-  int tb = (ta + 1) % 24;
-
-  a = &lightStats[ta];
-  b = &lightStats[tb];
-
-  out.interpolate(a, b, progressDayAndNight);
-
-  return out;
-}
 
 bool Sky::operator<(const Sky& s) const
 {

@@ -44,6 +44,8 @@ namespace Noggit
                 , glm::mat4x4 const& model_view
                 , glm::mat4x4 const& projection);
 
+            void setMoveStep(float yards) { _moveStep = yards; }
+            void setRotationStep(float degrees) { _rotationStep = degrees; }
             void setCurrentGizmoOperation(ImGuizmo::OPERATION operation);
             void setCurrentGizmoMode(ImGuizmo::MODE mode);
             bool isOver() const;;
@@ -60,7 +62,9 @@ namespace Noggit
             GizmoContext _gizmo_context;
             bool _use_multiselection_pivot;
             glm::vec3 _multiselection_pivot;
-            float _last_pivot_scale;
+            float _last_pivot_scale = 1.f;
+            float _moveStep = 0.f;
+            float _rotationStep = 0.f;
         };
     }
 }

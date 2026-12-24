@@ -27,6 +27,10 @@
 #include <noggit/World.h>
 
 #include <QDockWidget>
+#include <QTabBar>
+#include <noggit/ui/TextureList.hpp>
+#include <QVBoxLayout>
+#include <QCursor>
 #include <QMenu>
 #include <QSettings>
 #include <QStatusBar>
@@ -38,61 +42,66 @@ namespace Noggit
     TexturingTool::TexturingTool(MapView* mapView)
         : Tool{ mapView }
     {
+        auto brushShortcut = [this, mapView] {
+            return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION
+                && (!_pages || _pages->currentIndex() != RoadPage);
+        };
+        auto textureShortcut = [this, brushShortcut] { return brushShortcut() && !grassActive(); };
         addHotkey("toggleTool"_hash, Hotkey{
             .onPress = [=] { _texturingTool->toggle_tool(); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION; },
+            .condition = textureShortcut,
             });
 
         addHotkey("setBrushLevelMinMax"_hash, Hotkey{
             .onPress = [=] { _texturingTool->toggle_brush_level_min_max(); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION; },
+            .condition = textureShortcut,
             });
 
         addHotkey("increaseRadius"_hash, Hotkey{
             .onPress = [=] { _texturingTool->change_radius(0.1f); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION; },
+            .condition = brushShortcut,
             });
 
         addHotkey("decreaseRadius"_hash, Hotkey{
             .onPress = [=] { _texturingTool->change_radius(-0.1f); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION; },
+            .condition = brushShortcut,
             });
 
         addHotkey("setBrushLevel0Pct"_hash, Hotkey{
             .onPress = [=] { _texturingTool->set_brush_level(0.0f); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION; },
+            .condition = textureShortcut,
             });
 
         addHotkey("setBrushLevel25Pct"_hash, Hotkey{
             .onPress = [=] { _texturingTool->set_brush_level(255.0f * 0.25f); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION; },
+            .condition = textureShortcut,
             });
 
         addHotkey("setBrushLevel50Pct"_hash, Hotkey{
             .onPress = [=] { _texturingTool->set_brush_level(255.0f * 0.5f); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION; },
+            .condition = textureShortcut,
             });
 
         addHotkey("setBrushLevel75Pct"_hash, Hotkey{
             .onPress = [=] { _texturingTool->set_brush_level(255.0f * 0.75f); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION; },
+            .condition = textureShortcut,
             });
 
         addHotkey("setBrushLevel100Pct"_hash, Hotkey{
             .onPress = [=] { _texturingTool->set_brush_level(255.0f); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION; },
+            .condition = textureShortcut,
             });
 
         addHotkey("toggleTexturePalette"_hash, Hotkey{
             .onPress = [=] { _show_texture_palette_window.toggle(); },
-            .condition = [=] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION; },
+            .condition = [this, mapView] { return mapView->get_editing_mode() == editing_mode::paint && !NOGGIT_CUR_ACTION && !grassActive(); },
             });
 
         QObject::connect(mapView
             , &MapView::selectionUpdated
             , [=](std::vector<selection_type>& selection)
             {
-              if (mapView->isUiHidden() || _texturingTool->isHidden() || !_texturePickerNeedUpdate)
+              if ((_pages && _pages->currentIndex() != Texture) || mapView->isUiHidden() || _texturingTool->isHidden() || !_texturePickerNeedUpdate)
               {
                 return;
               }
@@ -142,12 +151,84 @@ namespace Noggit
         return Ui::FontNoggit::TOOL_TEXTURE_PAINT;
     }
 
+    bool TexturingTool::grassActive() const
+    {
+        return _pages && _pages->currentIndex() == Grass;
+    }
+
+    bool TexturingTool::draftKey(int key, Qt::KeyboardModifiers mods)
+    {
+        if (grassActive() && key == Qt::Key_Escape && !mods)
+            return _texturingTool->getGroundEffectsTool()->cancelGrassPick();
+        return roadActive() && _roadEditor->draftKey(key, mods);
+    }
+
+    bool TexturingTool::roadActive() const
+    {
+        return _roadEditor && _roadEditor->enabled();
+    }
+
+    void TexturingTool::setupPages(MapView* mv)
+    {
+        // Keep the original painter alive (including Paint / Swap / Anim).
+        // Only the visible page should contribute to the dock's scroll range.
+        auto* texture = new QWidget(_texturingTool);
+        texture->setLayout(_texturingTool->layout());
+        auto* grass = _texturingTool->getGroundEffectsTool();
+        grass->setParent(_texturingTool, Qt::Widget);
+        grass->setMinimumWidth(0);
+        auto* road = new QWidget(_texturingTool);
+        _roadEditor = std::make_unique<RoadEditor>(*mv, *road, [this](bool palette)
+        {
+            // A second slot can use the same material. Both lists emit on selection change.
+            if (auto* list = _textureBrowser->findChild<Ui::TextureList*>())
+                list->clearSelection();
+            if (auto* list = _texturePalette->findChild<QListWidget*>())
+            {
+                QSignalBlocker const guard(list);
+                list->setCurrentRow(-1);
+            }
+            auto* dock = palette ? _texturePaletteDock : _textureBrowserDock;
+            dock->show();
+            dock->raise();
+        });
+
+        _texturingTool->setMaximumWidth(QWIDGETSIZE_MAX);
+        auto* layout = new QVBoxLayout(_texturingTool);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setAlignment(Qt::AlignTop);
+        _pages = new QTabBar(_texturingTool);
+        _pages->setObjectName("terrainPaintPages");
+        _pages->setExpanding(true);
+        _pages->addTab(QObject::tr("Texture"));
+        _pages->addTab(QObject::tr("Grass"));
+        _pages->addTab(QObject::tr("Road"));
+        layout->addWidget(_pages);
+        layout->addWidget(texture);
+        layout->addWidget(grass);
+        layout->addWidget(road);
+        grass->hide();
+        road->hide();
+        QObject::connect(_pages, &QTabBar::currentChanged, _texturingTool, [this, mv, texture, grass, road](int page)
+        {
+            _texturePickerNeedUpdate = false;
+            _texturePickerDock->hide();
+            texture->setVisible(page == Texture);
+            grass->setVisible(page == Grass);
+            road->setVisible(page == RoadPage);
+            _roadEditor->setActive(page == RoadPage && mv->get_editing_mode() == editing_mode::paint);
+            _textureBrowser->setRoadMode(_roadEditor->enabled());
+            mv->update();
+        });
+    }
+
     void TexturingTool::setupUi(Ui::Tools::ToolPanel* toolPanel)
     {
         auto mv = mapView();
         /* Tool */
         _texturingTool = new Ui::texturing_tool(&mv->getCamera()->position, mv, &_show_texture_palette_window, mv);
-        _roadEditor = std::make_unique<RoadEditor>(*mv, *_texturingTool);
+        if (Road::available())
+            setupPages(mv);
         toolPanel->registerTool(this, _texturingTool);
 
         // Connects
@@ -225,6 +306,11 @@ namespace Noggit
           mv->makeCurrent();
           OpenGL::context::scoped_setter const _(::gl, mv->context());
 
+          if (roadActive())
+          {
+            _roadEditor->chooseTexture(filename);
+            return;
+          }
           Noggit::Ui::selected_texture::set({ filename, mv->getRenderContext() });
           _texturingTool->_current_texture->set_texture(filename);
           _texturePicker->setMainTexture(_texturingTool->_current_texture);
@@ -285,6 +371,11 @@ namespace Noggit
           mv->makeCurrent();
           OpenGL::context::scoped_setter const _(::gl, mv->context());
 
+          if (roadActive())
+          {
+            _roadEditor->chooseTexture(filename);
+            return;
+          }
           Noggit::Ui::selected_texture::set({ filename, mv->getRenderContext() });
           _texturingTool->_current_texture->set_texture(filename);
         }
@@ -476,8 +567,10 @@ namespace Noggit
 
     ToolDrawParameters TexturingTool::drawParameters() const
     {
-        if (_roadEditor && _roadEditor->enabled())
+        if (roadActive())
             return {};
+        if (grassActive())
+            return { .radius = _texturingTool->getGroundEffectsTool()->radius(), .cursor_type = CursorType::CIRCLE };
         auto cursorType = CursorType::CIRCLE;
         if (_texturingTool->getTexturingMode() == Noggit::Ui::texturing_mode::paint && _texturingTool->getImageMaskSelector()->isEnabled())
             cursorType = CursorType::STAMP;
@@ -494,7 +587,10 @@ namespace Noggit
     void TexturingTool::onSelected()
     {
         if (_roadEditor)
-            _roadEditor->setActive(true);
+        {
+            _roadEditor->setActive(_pages->currentIndex() == RoadPage);
+            _textureBrowser->setRoadMode(_roadEditor->enabled());
+        }
         auto mv = mapView();
         if (_texturingTool->getTexturingMode() == Noggit::Ui::texturing_mode::paint && _texturingTool->getImageMaskSelector()->isEnabled())
         {
@@ -529,9 +625,13 @@ namespace Noggit
 
     void TexturingTool::onDeselected()
     {
+        if (!_pages)
+            _texturingTool->getGroundEffectsTool()->hide();
         if (_roadEditor)
+        {
             _roadEditor->setActive(false);
-        _texturingTool->getGroundEffectsTool()->hide();
+            _textureBrowser->setRoadMode(false);
+        }
 
         QSignalBlocker const blocker1(_show_texture_palette_window);
         QSignalBlocker const blocker2(_show_texture_browser_window);
@@ -544,8 +644,29 @@ namespace Noggit
 
     void TexturingTool::onTick(float deltaTime, TickParameters const& params)
     {
-        if (_roadEditor && _roadEditor->enabled())
+        if (roadActive())
             return;
+        auto* grass = _texturingTool->getGroundEffectsTool();
+        if (grassActive())
+        {
+            if (!params.left_mouse || params.mod_alt_down || params.mod_shift_down == params.mod_ctrl_down)
+                grass->finishCellStroke();
+            if (!params.left_mouse && !params.right_mouse)
+            {
+                auto const point = mapView()->mapFromGlobal(QCursor::pos());
+                if (!mapView()->underMouse() || mapView()->childAt(point))
+                {
+                    grass->clearCellPreview();
+                    _grassPreviewDelay = 0.f;
+                }
+                else if ((_grassPreviewDelay -= deltaTime) <= 0.f)
+                {
+                    _grassPreviewDelay = 0.12f;
+                    grass->visitCell(point, Ui::GroundEffectsTool::CellInput::Preview, params.mod_ctrl_down);
+                }
+            }
+            return;
+        }
         if (!params.left_mouse)
         {
             return;
@@ -561,11 +682,11 @@ namespace Noggit
             {
                 if (ge_tool->brush_mode() == Noggit::Ui::ground_effect_brush_mode::exclusion)
                 {
-                    NOGGIT_ACTION_MGR->beginAction(mv, Noggit::ActionFlags::eCHUNK_DOODADS_EXCLUSION,
-                        Noggit::ActionModalityControllers::eSHIFT
-                        | Noggit::ActionModalityControllers::eLMB);
-                    mv->getWorld()->paintGroundEffectExclusion(mv->cursorPosition(), ge_tool->radius(), true);
-                    // mv->getWorld()->setHole(mv->cursorPosition(), holeTool->brushRadius(), _mod_alt_down, false);
+                    mv->getWorld()->paintGroundEffectCells(mv->cursorPosition(), ge_tool->radius(),
+                        Noggit::GroundEffectBrush::Mode::Exclude, {}, false, [mv] {
+                            NOGGIT_ACTION_MGR->beginAction(mv, Noggit::ActionFlags::eCHUNK_GROUND_EFFECT,
+                                Noggit::ActionModalityControllers::eSHIFT | Noggit::ActionModalityControllers::eLMB);
+                        });
                 }
                 else if (ge_tool->brush_mode() == Noggit::Ui::ground_effect_brush_mode::effect)
                 {
@@ -608,10 +729,11 @@ namespace Noggit
             {
                 if (ge_tool->brush_mode() == Noggit::Ui::ground_effect_brush_mode::exclusion)
                 {
-                    NOGGIT_ACTION_MGR->beginAction(mv, Noggit::ActionFlags::eCHUNK_DOODADS_EXCLUSION,
-                        Noggit::ActionModalityControllers::eCTRL
-                        | Noggit::ActionModalityControllers::eLMB);
-                    mv->getWorld()->paintGroundEffectExclusion(mv->cursorPosition(), ge_tool->radius(), false);
+                    mv->getWorld()->paintGroundEffectCells(mv->cursorPosition(), ge_tool->radius(),
+                        Noggit::GroundEffectBrush::Mode::Restore, {}, false, [mv] {
+                            NOGGIT_ACTION_MGR->beginAction(mv, Noggit::ActionFlags::eCHUNK_GROUND_EFFECT,
+                                Noggit::ActionModalityControllers::eCTRL | Noggit::ActionModalityControllers::eLMB);
+                        });
                 }
                 else if (ge_tool->brush_mode() == Noggit::Ui::ground_effect_brush_mode::effect)
                 {
@@ -701,7 +823,19 @@ namespace Noggit
 
     void TexturingTool::onMousePress(MousePressParameters const& params)
     {
-        if (_roadEditor && _roadEditor->enabled())
+        auto* grass = _texturingTool->getGroundEffectsTool();
+        if (grassActive())
+        {
+            if (params.button == Qt::LeftButton && !params.mod_alt_down && !params.mod_space_down
+                && !(params.mod_shift_down && params.mod_ctrl_down))
+            {
+                using Input = Ui::GroundEffectsTool::CellInput;
+                auto input = params.mod_shift_down || params.mod_ctrl_down ? Input::Press : Input::Pick;
+                grass->visitCell(params.mouse_position, input, params.mod_ctrl_down);
+            }
+            return;
+        }
+        if (roadActive())
         {
             _roadEditor->press(params);
             return;
@@ -716,7 +850,14 @@ namespace Noggit
 
     void TexturingTool::onMouseRelease(MouseReleaseParameters const& params)
     {
-        if (_roadEditor && _roadEditor->enabled())
+        auto* grass = _texturingTool->getGroundEffectsTool();
+        if (grassActive())
+        {
+            if (params.button == Qt::LeftButton)
+                grass->finishCellStroke();
+            return;
+        }
+        if (roadActive())
         {
             _roadEditor->release(params);
             return;
@@ -729,7 +870,19 @@ namespace Noggit
 
     void TexturingTool::onMouseMove(MouseMoveParameters const& params)
     {
-        if (_roadEditor && _roadEditor->enabled())
+        auto* grass = _texturingTool->getGroundEffectsTool();
+        if (grassActive())
+        {
+            if (params.left_mouse && !params.mod_space_down)
+            {
+                if (params.mod_alt_down && !params.mod_shift_down && !params.mod_ctrl_down)
+                    grass->change_radius(params.relative_movement.dx() / XSENS);
+                else if (!params.mod_alt_down && params.mod_shift_down != params.mod_ctrl_down)
+                    grass->visitCell(params.mouse_position, Ui::GroundEffectsTool::CellInput::Drag, params.mod_ctrl_down);
+            }
+            return;
+        }
+        if (roadActive())
         {
             _roadEditor->move(params);
             return;
@@ -776,6 +929,8 @@ namespace Noggit
 
     void TexturingTool::onMouseWheel(MouseWheelParameters const& params)
     {
+        if (grassActive() || roadActive())
+            return;
         auto&& delta_for_range
         ([&](float range)
             {

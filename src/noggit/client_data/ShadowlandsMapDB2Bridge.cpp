@@ -5,6 +5,7 @@
 #include <noggit/formats/adt/RetailLiquidLod.hpp>
 
 #include <noggit/DBC.h>
+#include <noggit/RetailGroundEffects.hpp>
 #include <noggit/Log.h>
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/application/Configuration/NoggitApplicationConfiguration.hpp>
@@ -269,6 +270,58 @@ namespace
     gWMOAreaTableDB.overwriteWith(out);
   }
 
+  // The native reader expands copy rows and resolves the actual layout.
+  // Keep the legacy projection below for older clients and missing layouts.
+  void bridge_retail_ground(bool doodads)
+  {
+    using namespace Noggit::DetailDoodads;
+    std::string const name = doodads ? "GroundEffectDoodad" : "GroundEffectTexture";
+    std::vector<std::string> columns{"ID"};
+    if (doodads)
+      columns.insert(columns.end(), {"ModelFileID", "Flags", "Size_variation_min", "Size_variation_max",
+                                    "Rotation_variation_min", "Rotation_variation_max"});
+    else
+    {
+      auto append = [&](std::string const& field) {
+        for (int i = 0; i < 4; ++i) columns.push_back(field + "[" + std::to_string(i) + "]");
+      };
+      append("DoodadID");
+      append("DoodadWeight");
+      columns.push_back("Density");
+      columns.push_back("Sound");
+      append("SplatDensity");
+    }
+
+    auto const rows = Noggit::ClientData::supplementalRows(name, {}, columns);
+    if (rows.empty()) throw std::runtime_error("No native ground effect rows");
+    std::vector<unsigned> ids;
+    ids.reserve(rows.size());
+    for (auto const& row : rows) ids.push_back(row.at(0).toUInt());
+    auto const fields = static_cast<unsigned>(columns.size());
+    auto out = DBCFile::createNewWithIds("DBFilesClient\\" + name + ".dbc", fields, fields * 4, ids);
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+      auto const& row = rows[i];
+      auto rec = out.getRecord(i);
+      if (doodads)
+      {
+        auto const fdid = row.at(1).toUInt();
+        rec.writeString(GroundEffectDoodadDB::Filename, fdid ? "filedataid:" + std::to_string(fdid) : "");
+        rec.write(GroundEffectDoodadDB::Flags, row.at(2).toUInt());
+        for (unsigned field = SizeMin; field < DoodadFields; ++field)
+          rec.write(field, row.at(field).toFloat());
+      }
+      else
+      {
+        for (unsigned field = 1; field < EffectFields; ++field)
+          rec.write(field, static_cast<std::int32_t>(row.at(field).toInt()));
+      }
+    }
+    if (doodads) gGroundEffectDoodadDB.overwriteWith(out);
+    else gGroundEffectTextureDB.overwriteWith(out);
+    Log << "[ModernDB2][Map] " << name << " native rows=" << rows.size() << std::endl;
+  }
+
   void bridge_ground_effect_texture(Table& table)
   {
     auto out = DBCFile::createNew("DBFilesClient\\GroundEffectTexture.dbc", 11, 11 * sizeof(std::uint32_t));
@@ -354,13 +407,18 @@ namespace Noggit::ClientData
 
       load_optional(database, client_data, "LightSkybox");
 
-      Table* ground_doodad = load_optional(database, client_data, "GroundEffectDoodad");
-      Log << "[ModernDB2][Map] Bridging GroundEffectDoodad" << std::endl;
-      if (ground_doodad) bridge_optional("GroundEffectDoodad", [&] { bridge_ground_effect_doodad(*ground_doodad); });
+      bool const retail = project->projectVersion == Noggit::Project::ProjectVersion::RETAIL;
+      if (!retail || !bridge_optional("GroundEffectDoodad", [] { bridge_retail_ground(true); }))
+      {
+        if (auto* table = load_optional(database, client_data, "GroundEffectDoodad"))
+          bridge_optional("GroundEffectDoodad", [&] { bridge_ground_effect_doodad(*table); });
+      }
 
-      Table* ground_texture = load_optional(database, client_data, "GroundEffectTexture");
-      Log << "[ModernDB2][Map] Bridging GroundEffectTexture" << std::endl;
-      if (ground_texture) bridge_optional("GroundEffectTexture", [&] { bridge_ground_effect_texture(*ground_texture); });
+      if (!retail || !bridge_optional("GroundEffectTexture", [] { bridge_retail_ground(false); }))
+      {
+        if (auto* table = load_optional(database, client_data, "GroundEffectTexture"))
+          bridge_optional("GroundEffectTexture", [&] { bridge_ground_effect_texture(*table); });
+      }
 
       load_optional(database, client_data, "TerrainType");
 

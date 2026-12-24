@@ -1,5 +1,6 @@
 // This file is part of Noggit3, licensed under GNU General Public License (version 3).
 #include <noggit/mapping/MappingTerrain.hpp>
+#include <noggit/mapping/RowFit.hpp>
 #include <noggit/mapping/MappingBrushScript.hpp>
 #include <noggit/mapping/TerrainMaskWeights.hpp>
 #include <noggit/RoadStroke.hpp>
@@ -921,11 +922,38 @@ namespace
     auto option = [&](QString field, double fallback, double min, double max) {
       return args.contains(field) ? number(args[field], field, min, max) : fallback;
     };
+    namespace Fit = Noggit::Mapping::RowFit;
+    bool const fit = args.contains("edge_gap");
+    if (fit && (!copy || args.contains("step")))
+      throw std::runtime_error("Edge spacing requires copy mode and replaces step.");
+    for (auto* object : sources)
+      if (!object->instance_model()->finishedLoading() || object->instance_model()->loading_failed())
+        throw std::runtime_error("Wait for the source models to finish loading.");
     float step = copy ? float(option("step", 5, .1, 1024)) : line.distances.back() / (sources.size() - 1);
     float side = float(option("side_offset", 0, -1024, 1024));
     float height = float(option("height_offset", 0, -1024, 1024));
     float yaw = float(option("yaw_offset", 0, -360, 360));
-    auto count = copy ? 1 + std::size_t(std::floor(line.distances.back() / step)) : sources.size();
+    auto heading = [&](glm::vec2 tangent, float original) {
+      return args["orient"].toBool() ? glm::degrees(std::atan2(tangent.x, tangent.y)) + yaw : original;
+    };
+    std::vector<float> anchors;
+    if (fit)
+    {
+      auto* source = sources.front();
+      source->ensureExtents();
+      auto box = source->getBoundingBox();
+      std::vector<Fit::Span> spans;
+      for (std::size_t i = 1; i < line.points.size(); ++i)
+      {
+        auto const delta = line.points[i] - line.points[i - 1];
+        auto const axis = glm::normalize(glm::vec2(delta.x, delta.z));
+        spans.push_back(Fit::project(box, source->pos, axis, heading(axis, source->dir.y) - source->dir.y));
+      }
+      auto const gap = float(option("edge_gap", 0, 0, 1024));
+      anchors = Fit::anchors(line.distances, spans, gap);
+      step = spans.front().length() + gap;
+    }
+    auto count = fit ? anchors.size() : copy ? 1 + std::size_t(std::floor(line.distances.back() / step)) : sources.size();
     if (count > 200) throw std::runtime_error("A row can contain at most 200 objects.");
     struct Placement
     {
@@ -935,7 +963,7 @@ namespace
     std::vector<Placement> plan;
     for (size_t i = 0; i < count; ++i)
     {
-      auto [pos, tangent] = line.sample(static_cast<float>(i) * step);
+      auto [pos, tangent] = line.sample(fit ? anchors[i] : static_cast<float>(i) * step);
       pos += glm::vec3(-tangent.y, 0.f, tangent.x) * side;
       if (args["snap"].toBool())
       {
@@ -946,7 +974,7 @@ namespace
       pos.y += height;
       auto* source = sources[copy ? 0 : i];
       auto rotation = source->dir;
-      if (args["orient"].toBool()) rotation.y = glm::degrees(std::atan2(tangent.x, tangent.y)) + yaw;
+      rotation.y = heading(tangent, source->dir.y);
       auto const& key = source->instance_model()->file_key();
       std::shared_ptr<SceneObject> candidate;
       if (source->which() == eWMO)
@@ -982,6 +1010,30 @@ namespace
             if (world.mapIndex.hasTile({x, z})) footprint.emplace(x, z);
       }
     }
+    std::vector<Fit::Footprint> boxes;
+    for (auto const& placement : plan)
+      boxes.push_back(Fit::footprint(placement.candidate->getBoundingBox(), placement.candidate->dir.y));
+    std::vector<bool> overlap(count);
+    int overlaps = 0;
+    for (std::size_t i = 0; i < count; ++i)
+      for (std::size_t j = 0; j < i; ++j)
+        if (Fit::overlaps(boxes[i], boxes[j]))
+        {
+          ++overlaps;
+          overlap[i] = overlap[j] = true;
+        }
+    QJsonArray placements;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+      auto const& object = *plan[i].candidate;
+      QJsonArray outline;
+      for (auto p : boxes[i].corners()) outline.append(QJsonArray{p.x, p.y});
+      placements.append(QJsonObject{{"position", components(object.pos)}, {"rotation", components(object.dir)},
+                                    {"scale", object.scale}, {"footprint", outline}, {"overlap", bool(overlap[i])},
+                                    {"source_uid", double(plan[i].source->uid)}});
+    }
+    if (!preview && args.contains("expected_placements") && args["expected_placements"] != QJsonValue(placements))
+      throw std::runtime_error("The row has changed. Preview again before applying.");
     if (!preview)
     {
       {
@@ -1020,6 +1072,7 @@ namespace
     QJsonArray tiles;
     for (auto const& t : footprint) tiles.append(indexJson(t));
     return {{"count", double(count)}, {"first", first}, {"last", last}, {"step", step}, {"tiles", tiles},
+            {"placements", placements}, {"overlap_count", overlaps},
             {"uids", objects}, {"applied", !preview}};
   }
 

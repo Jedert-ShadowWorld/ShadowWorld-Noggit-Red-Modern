@@ -57,6 +57,16 @@ void LightEditor::setupMapLightsTab(QWidget* page)
     return;
   }
 
+  auto* allRadii = new QCheckBox(tr("Show all radii"), page);
+  allRadii->setObjectName("showAllMapLightRadii");
+  allRadii->setChecked(renderer->showAllMapLightRadii);
+  layout->addWidget(allRadii);
+  connect(allRadii, &QCheckBox::toggled, page, [this, renderer](bool checked)
+  {
+    renderer->showAllMapLightRadii = checked;
+    _map_view->update();
+  });
+
   auto& lights = *file->lights;
   using PointLight = ClientData::RetailMapLightFile::PointLight;
   if (!file->fileDataId())

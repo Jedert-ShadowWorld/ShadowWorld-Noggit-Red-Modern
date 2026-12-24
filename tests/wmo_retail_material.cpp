@@ -1,4 +1,5 @@
 #include <QGuiApplication>
+#include "../src/opengl/ShaderFog.hpp"
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_4_1_Core>
@@ -27,6 +28,7 @@ uniform uint fixtureFlags;
 uniform uint fixtureShader;
 uniform uint fixtureAlphaMode;
 uniform vec4 fixtureWeights;
+uniform vec4 fixtureUVScale;
 uniform float fixtureBlendAlpha;
 uniform float fixtureLightingAlpha;
 uniform vec3 fixtureNormal;
@@ -55,14 +57,14 @@ void main()
   gl_Position = vec4(positions[gl_VertexID], 0., 1.);
   f_position = vec3(0.);
   f_normal = fixtureNormal;
-  f_texcoord = vec2(.5);
-  f_texcoord_2 = vec2(.5);
-  f_texcoord_3 = vec2(.5);
-  f_texcoord_4 = vec2(.5);
+  f_texcoord = vec2(.5) + positions[gl_VertexID] * fixtureUVScale[0];
+  f_texcoord_2 = vec2(.5) + positions[gl_VertexID] * fixtureUVScale[1];
+  f_texcoord_3 = vec2(.5) + positions[gl_VertexID] * fixtureUVScale[2];
+  f_texcoord_4 = vec2(.5) + positions[gl_VertexID] * fixtureUVScale[3];
   f_env_texcoord = vec2(.5);
   f_material_weights = fixtureWeights;
   for (uint i = 0u; i < 7u; ++i) extra_textures[i] = uvec2(i + 2u, 0u);
-  f_vertex_color = vec4(1., 1., 1., fixtureLightingAlpha);
+  f_vertex_color = vec4(vec3((fixtureFlags & 0x20000u) != 0u ? 0. : 1.), fixtureLightingAlpha);
   f_material_blend_alpha = fixtureBlendAlpha;
   flags = fixtureFlags;
   shader = fixtureShader;
@@ -130,7 +132,7 @@ int main(int argc, char** argv)
       return shader;
     };
     GLuint const vertex = compile(GL_VERTEX_SHADER, vertexSource);
-    GLuint const pixel = compile(GL_FRAGMENT_SHADER, fragment.readAll());
+    GLuint const pixel = compile(GL_FRAGMENT_SHADER, OpenGL::expandFog(fragment.readAll(),fragment));
     GLuint const program = f->glCreateProgram();
     f->glAttachShader(program, vertex);
     f->glAttachShader(program, pixel);
@@ -267,6 +269,64 @@ int main(int argc, char** argv)
     weights(0, 0, 1); draw(23, unlitUnfogged | retail, pixels[3]);
     weights(0, 0, 0); draw(23, unlitUnfogged | retail, pixels[4]);
     weights(0, .5f, .5f); draw(23, unlitUnfogged | retail, std::array<unsigned char, 4>{100, 100, 40, 255});
+    // Reuse a single BLP page at four different MOTV scales. On a 4x4
+    // viewport, the 16x16 texture covers 1, 2, 4 and 8 texels per pixel.
+    // Only mip 2 has zero height, so using the wrong UV on the height
+    // sampler also changes the two-layer result.
+    {
+      GLuint mipPage = 0;
+      f->glGenTextures(1, &mipPage);
+      f->glActiveTexture(GL_TEXTURE0);
+      f->glBindTexture(GL_TEXTURE_2D_ARRAY, mipPage);
+      f->glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+      f->glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      std::array<std::array<unsigned char, 4>, 16 * 16> texels{};
+      auto mipColor = [](int mip)
+      {
+        auto const v = static_cast<unsigned char>(16 + 48 * mip);
+        return std::array<unsigned char, 4>{v, v, v, 255};
+      };
+      for (int mip = 0; mip <= 4; ++mip)
+      {
+        auto pixel = mipColor(mip);
+        if (mip == 2) pixel[3] = 0;
+        texels.fill(pixel);
+        f->glTexImage3D(GL_TEXTURE_2D_ARRAY, mip, GL_RGBA8, 16 >> mip, 16 >> mip,
+                        1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.data());
+      }
+      for (unsigned unit : {1u, 2u, 3u, 4u, 7u})
+      {
+        f->glActiveTexture(GL_TEXTURE0 + unit);
+        f->glBindTexture(GL_TEXTURE_2D_ARRAY, mipPage);
+      }
+      auto const scales = f->glGetUniformLocation(program, "fixtureUVScale");
+      auto const bias = f->glGetUniformLocation(program, "preview_texture_lod_bias");
+      f->glUniform4f(scales, .125f, .25f, .5f, 1.f);
+      auto const layered = unlitUnfogged | retail | 0x80u; // no environment
+      weights(1, 0, 0); draw(23, layered, mipColor(0));
+      weights(0, 1, 0); draw(23, layered, mipColor(1));
+      weights(0, 0, 1); draw(23, layered, mipColor(2));
+      weights(0, 0, 0); draw(23, layered, mipColor(3));
+      weights(0, .5f, .5f); draw(23, layered, mipColor(1));
+      draw(0, unlitUnfogged | retail, mipColor(0));
+      draw(23, unlitUnfogged, mipColor(1));
+      f->glUniform1f(bias, 1.f);
+      weights(0, 0, 0); draw(23, layered, mipColor(4));
+      draw(0, unlitUnfogged, mipColor(1));
+      f->glUniform1f(bias, 0.f);
+      f->glUniform4f(scales, 0.f, 0.f, 0.f, 0.f);
+      for (unsigned unit : {0u, 1u, 2u, 3u, 4u, 7u})
+      {
+        f->glActiveTexture(GL_TEXTURE0 + unit);
+        f->glBindTexture(GL_TEXTURE_2D_ARRAY, textures[unit == 0 ? 1 : unit]);
+      }
+      f->glDeleteTextures(1, &mipPage);
+    }
+    // A weight on a missing diffuse layer must not sample a placeholder
+    // or darken the surviving layer, even if its own weight was zero.
+    unsigned const redOnly = unlitUnfogged | retail | absentTexture(1) | absentTexture(3) | absentTexture(4);
+    weights(0, .4f, .6f); draw(23, redOnly, pixels[2]);
+    weights(0, 0, 1); draw(23, redOnly, pixels[2]);
     // The red layer has low height while green is high: height blending selects green.
     f->glActiveTexture(GL_TEXTURE6);
     auto lowHeight = pixels[6]; lowHeight[3] = 0;
@@ -306,11 +366,21 @@ int main(int argc, char** argv)
     weights(0,1,0,1);draw(23,retail|exteriorUnfogged,std::array<unsigned char,4>{90,10,20,255});
     // Authored MOCV lighting is independent of ambient visibility.
     setLighting(0.f,0.f);
+    constexpr unsigned doorway = retail | 0x8u | 0x2u | 0x20000u;
+    setLighting(.5f,0.f);
+    weights(0,1,0,0);
+    draw(23,doorway,std::array<unsigned char,4>{99,11,22,255});
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), .5f);
+    draw(23,doorway,std::array<unsigned char,4>{50,6,11,255});
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 0.f);
+    draw(23,doorway,darkLightmap);
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 1.f);
+    setLighting(0.f,0.f);
     weights(0,1,0,0);draw(23,retail|exteriorUnfogged|0x2u,std::array<unsigned char,4>{198,22,44,255});
     weights(0,1,0,1);draw(23,retail|exteriorUnfogged|0x2u,std::array<unsigned char,4>{198,22,44,255});
     // The same ambient-only rule applies to interior ambient_color.
     indoorAmbient({.5f,.5f,.5f}, {.5f,.5f,.5f}, {.5f,.5f,.5f});
-    weights(0,1,0,0);draw(23,retail|0x8u,std::array<unsigned char,4>{99,11,22,255});
+    weights(0,1,0,0);draw(23,retail|0x8u,std::array<unsigned char,4>{81,9,18,255});
     weights(0,1,0,1);draw(23,retail|0x8u,darkLightmap);
     indoorAmbient({0.f,0.f,0.f}, {0.f,0.f,0.f}, {0.f,0.f,0.f});
     f->glActiveTexture(GL_TEXTURE0);
@@ -328,7 +398,23 @@ int main(int argc, char** argv)
     normal(0.f,1.f,0.f);
     draw(0,retail|0x8u,std::array<unsigned char,4>{23,23,17,255});
     normal(0.f,0.f,1.f);
-    draw(0,retail|0x8u,std::array<unsigned char,4>{7,42,42,255});
+    draw(0,retail|0x8u,std::array<unsigned char,4>{6,35,35,255});
+    // Rotate the sun through the wall. Only the outdoor half of a portal
+    // responds, while the room's authored ambient and baked light stay fixed.
+    setLighting(0.f,.5f);
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), .5f);
+    draw(0,doorway,std::array<unsigned char,4>{19,49,65,255});
+    for (float direction : {1.f, -1.f})
+    {
+      lighting.LightDir_FogRate.x = direction;
+      f->glBufferSubData(GL_UNIFORM_BUFFER,0,sizeof(lighting),&lighting);
+      draw(0,retail|0x8u,std::array<unsigned char,4>{6,35,35,255});
+      weights(0,1,0,1);
+      draw(23,retail|0x8u|0x2u|0x80u,pixels[2]); // Suppress environment reflection.
+    }
+    draw(0,doorway,std::array<unsigned char,4>{3,17,17,255});
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 1.f);
+    setLighting(0.f,0.f);
     draw(0,0x8u,std::array<unsigned char,4>{23,23,17,255});
     normal(0.f,-1.f,0.f);
     draw(0,retail|0x8u,std::array<unsigned char,4>{12,12,86,255});
@@ -336,7 +422,7 @@ int main(int argc, char** argv)
     normal(0.f,0.f,1.f);
     indoorAmbient({0.f,0.f,0.f}, {0.f,0.f,0.f}, {0.f,0.f,0.f});
 
-    auto setPointLight = [&](float z)
+    auto setPointLight = [&](float z, float intensity = 1.f, float x = 0.f, int count = 1)
     {
       // draw() samples pixel (1,1) of a 4x4 viewport, which is cell (2,1).
       // An equally strong red emitter assigned to cell zero must not affect it.
@@ -345,14 +431,62 @@ int main(int argc, char** argv)
       lighting.MapLightRanges[0] = {0, 1, 0, 0};
       lighting.MapLightPosition_Outer[0] = {0.f, 0.f, 1.f, 6.f};
       lighting.MapLightColor_Inner[0] = {1.f, 0.f, 0.f, 2.f};
-      lighting.MapLightRanges[cell] = {37, 1, 0, 0};
-      lighting.MapLightPosition_Outer[37] = {0.f, 0.f, z, 6.f};
-      lighting.MapLightColor_Inner[37] = {0.f, 1.f, 0.f, 2.f};
+      lighting.MapLightRanges[cell] = {37, count, 0, 0};
+      for (int i = 0; i < count; ++i)
+      {
+        lighting.MapLightPosition_Outer[37+i] = {x, 0.f, z, 6.f};
+        lighting.MapLightColor_Inner[37+i] = {0.f, intensity, 0.f, 2.f};
+      }
       f->glBindBuffer(GL_UNIFORM_BUFFER, lightingBuffer);
       f->glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lighting), &lighting);
     };
     setPointLight(1.f);
     draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{0, 128, 0, 255});
+    // A shaped WMO light shares the point grid, with its cone and ramp at the UBO tail.
+    lighting.MapLightColor_Inner[37].w = -447.f;
+    lighting.MapLightPosition_Outer[446] = {0.f, 0.f, -1.f, .5f};
+    lighting.MapLightColor_Inner[446] = {1.f, 0.f, 0.f, 1.f};
+    lighting.MapLightPosition_Outer[447] = {2.f, 0.f, 2.f, 1.f};
+    f->glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lighting), &lighting);
+    draw(0, retail | 0x8u, std::array<unsigned char, 4>{32, 64, 0, 255});
+    lighting.MapLightPosition_Outer[446] = {1.f, 0.f, 0.f, .5f};
+    f->glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lighting), &lighting);
+    draw(0, retail | 0x8u, darkLightmap);
+    // A projector with an opaque centre leaves the floor beneath its axis dark.
+    lighting.MapLightPosition_Outer[37].w = -6.f;
+    lighting.MapLightPosition_Outer[446] = {0.f, 0.f, -1.f, .5f};
+    lighting.MapLightColor_Inner[446] = {0.f, 1.f, 1.f, 1.f};
+    lighting.MapLightPosition_Outer[447] = {2.f, -1.f, 0.f, 1.f};
+    f->glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lighting), &lighting);
+    draw(0, retail | exteriorUnfogged, darkLightmap);
+    lighting.MapLightColor_Inner[446].x = 1.f;
+    f->glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lighting), &lighting);
+    draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{0, 128, 0, 255});
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 0.f);
+    draw(0, doorway, std::array<unsigned char, 4>{0, 64, 0, 255});
+    // A fully baked interior should not count this fixture twice.
+    draw(0, retail | 0x8u | 0x2u, diffuse);
+    setPointLight(1.f); // Ordinary MPL3 must retain full strength indoors.
+    draw(0, doorway, std::array<unsigned char, 4>{0, 128, 0, 255});
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 1.f);
+    // Outside fog is opaque at the fixture. The three transition alpha
+    // values admit none, half and all of it, independent of material alpha.
+    setLighting(0.f, 0.f);
+    lighting.FogColor_FogOn = {1.f,0.f,0.f,1.f};
+    f->glBufferSubData(GL_UNIFORM_BUFFER,0,sizeof(lighting),&lighting);
+    draw(0, retail, darkLightmap);
+    draw(0, doorway & ~0x8u, std::array<unsigned char,4>{255,0,0,255});
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), .5f);
+    draw(0, doorway & ~0x8u, std::array<unsigned char,4>{128,0,0,255});
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 0.f);
+    draw(0, doorway & ~0x8u, darkLightmap);
+    f->glUniform1f(f->glGetUniformLocation(program, "fixtureLightingAlpha"), 1.f);
+    setLighting(0.f,0.f);
+    // Bright lights keep detail instead of clipping the green channel.
+    setPointLight(1.f, 2.f);
+    draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{0, 192, 0, 255});
+    setPointLight(1.f, 4.f);
+    draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{0, 223, 0, 255});
     setPointLight(4.f);
     draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{0, 64, 0, 255});
     draw(0, retail | unlitUnfogged, diffuse);
@@ -360,6 +494,15 @@ int main(int argc, char** argv)
     draw(0, retail | exteriorUnfogged, darkLightmap);
     setPointLight(-1.f);
     draw(0, retail | exteriorUnfogged, darkLightmap);
+    // At N.L = 1/2 the cosine scales energy, giving 128 * sqrt(.5).
+    setPointLight(.5f, 1.f, std::sqrt(.75f));
+    draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{0, 91, 0, 255});
+    // Two half-strength point lights over a half-strength sun.
+    // Only the green channel changes, to 128 * sqrt(.25 + .25 + .25).
+    setLighting(0.f, .5f);
+    setPointLight(1.f, .5f, 0.f, 2);
+    draw(0, retail | exteriorUnfogged, std::array<unsigned char, 4>{32, 111, 96, 255});
+    draw(0, retail | unlitUnfogged, diffuse);
 
     // MCNR stores world normals in the basis (-z,y,-x). Match its lighting dot
     // product for the editor's no-directional-light vector and an oblique one.
@@ -448,6 +591,7 @@ int main(int argc, char** argv)
     std::array<std::array<unsigned char,4>,3> const compositionPixels{{{64,128,192,128},{96,48,24,64},{32,160,80,192}}};
     for(unsigned i=0;i<3;++i){f->glActiveTexture(GL_TEXTURE0+i);f->glBindTexture(GL_TEXTURE_2D_ARRAY,textures[i]);f->glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,0,1,1,1,GL_RGBA,GL_UNSIGNED_BYTE,compositionPixels[i].data());}
     blendAlpha(.25f);
+    draw(16,retail|unlitUnfogged,compositionPixels[0]); // No terrain mask on ordinary opaque groups.
     struct Composition {unsigned shader,count;std::array<unsigned char,4> expected;};
     std::array<Composition,8> const compositions{{
       {8,2,{88,68,66,128}}, {11,3,{55,99,118,128}}, {12,3,{82,170,216,128}},
@@ -541,7 +685,7 @@ int main(int argc, char** argv)
     };
     floatAttribute("normal",{0.f,0.f,1.f,0.f});
     floatAttribute("vertex_color",{1.f,1.f,1.f,1.f});
-    floatAttribute("material_blend_alpha",{1.f,0.f,0.f,0.f});
+    auto const blendAlphaBuffer = floatAttribute("material_blend_alpha",{1.f,0.f,0.f,0.f});
     std::array<char const*,4> const uvNames{"texcoord","texcoord_2","texcoord_3","texcoord_4"};
     for(unsigned i=0;i<4;++i) floatAttribute(uvNames[i],{i%2 ? .75f : .25f,.5f,0.f,0.f});
     auto const weightsBuffer=floatAttribute("material_weights",{0.f,0.f,0.f,0.f});
@@ -608,6 +752,50 @@ int main(int argc, char** argv)
     for (unsigned channel = 0; channel < 4; ++channel)
       require(std::abs(int(reflected[channel]) - int(expectedReflection[channel])) <= 1,
           "Production shader 7 must use reflection XY rather than sphere-map UVs");
+    // Exterior cave lip. CVERTS2 controls coverage independently of texture alpha.
+    batch.shader = 16;
+    batch.flags = unlitUnfogged | retail | hasMocv | Noggit::Rendering::eWMOBatch_TerrainTransition;
+    f->glBindBuffer(GL_TEXTURE_BUFFER, batchBuffer);
+    f->glBufferSubData(GL_TEXTURE_BUFFER, 0, sizeof(batches), batches.data());
+    layerPixels(0, {64,128,192,0}, {64,128,192,0});
+    GLuint edgeDepth = 0;
+    f->glGenRenderbuffers(1, &edgeDepth);
+    f->glBindRenderbuffer(GL_RENDERBUFFER, edgeDepth);
+    f->glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, 4, 4);
+    f->glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, edgeDepth);
+    require(f->glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "Invalid terrain transition framebuffer");
+    f->glEnable(GL_DEPTH_TEST);
+    f->glDepthMask(GL_TRUE);
+    f->glDepthFunc(GL_LESS);
+    f->glEnable(GL_BLEND);
+    f->glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    f->glClearColor(0, 0, 0, 1);
+    auto drawEdge = [&](float opacity, float terrainDepth)
+    {
+      std::array<float,4> value{opacity,0,0,0};
+      std::array<std::array<float,4>,3> values{value,value,value};
+      f->glBindBuffer(GL_ARRAY_BUFFER, blendAlphaBuffer);
+      f->glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(values), values.data());
+      f->glClearDepth(terrainDepth);
+      f->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      f->glDrawArrays(GL_TRIANGLES, 0, 3);
+      std::array<unsigned char,4> actual{};
+      float depth = 0.f;
+      f->glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
+      f->glReadPixels(1, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
+      bool const covered = opacity > 0.f && terrainDepth > .5f;
+      for (unsigned c = 0; c < 3; ++c)
+        require(std::abs(float(actual[c]) - (covered ? diffuse[c] * opacity : 0.f)) < 1.6f, "Wrong CVERTS2 coverage");
+      require(actual[3] == 255 && std::abs(depth - (covered ? .5f : terrainDepth)) < .0001f, "Wrong WMO transition depth or alpha");
+    };
+    drawEdge(0.f, .75f);
+    drawEdge(52.f / 255.f, .75f);
+    drawEdge(127.f / 255.f, .75f);
+    drawEdge(1.f, .75f);
+    drawEdge(1.f, .25f);
+    f->glDisable(GL_BLEND);
+    f->glDisable(GL_DEPTH_TEST);
+    f->glDeleteRenderbuffers(1, &edgeDepth);
     f->glDisableVertexAttribArray(positionAttribute);
     f->glDeleteBuffers(1,&matrixBuffer);f->glDeleteBuffers(1,&positionBuffer);f->glDeleteBuffers(1,&batchBuffer);
     f->glDeleteBuffers(static_cast<GLsizei>(attributeBuffers.size()),attributeBuffers.data());

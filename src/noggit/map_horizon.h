@@ -7,6 +7,7 @@
 #include <noggit/tool_enums.hpp>
 #include <noggit/WMO.h>
 #include <noggit/MapHeaders.h>
+#include <noggit/formats/RetailSkyScenes.hpp>
 #include <noggit/TileIndex.hpp>
 
 #include <opengl/texture.hpp>
@@ -16,6 +17,8 @@
 #include <QtGui/QImage>
 
 #include <memory>
+#include <array>
+#include <vector>
 
 class MapIndex;
 class MapTile;
@@ -29,23 +32,16 @@ struct map_horizon_tile
 {
     int16_t height_17[17][17];
     int16_t height_16[16][16];
-    int16_t holes[16];
+    int16_t holes[16]{};
 };
 
 struct map_horizon_batch
 {
-  map_horizon_batch ()
-    : vertex_start (0)
-    , vertex_count (0)
-  {}
-
-  map_horizon_batch (uint32_t _vertex_start, uint32_t _vertex_count)
-    : vertex_start(_vertex_start)
-    , vertex_count(_vertex_count)
-  {}
-
-  uint32_t vertex_start;
-  uint32_t vertex_count;
+  GLint vertex_start = 0;
+  GLsizei index_count = 0;
+  std::uintptr_t index_offset = 0;
+  glm::vec3 min_bound{};
+  glm::vec3 max_bound{};
 };
 
 class map_horizon
@@ -60,11 +56,13 @@ public:
              , MapIndex *index
              , const glm::vec3& color
              , const float& cull_distance
-             , const math::frustum& frustum
+             , bool retail
              , const glm::vec3& camera 
-             , display_mode display
              );
 
+    std::vector<GLint> _bases;
+    std::vector<GLsizei> _counts;
+    std::vector<GLvoid const*> _offsets;
     map_horizon_batch _batches[64][64];
 
     OpenGL::Scoped::deferred_upload_vertex_arrays<1> _vaos;
@@ -98,6 +96,7 @@ public:
   void save_wdl(World* world, bool regenerate = false, std::vector<TileIndex> const* scope = nullptr);
 
   bool wmoHasLowRes(WMOInstance* instance);
+  std::vector<Formats::RetailSkyScene> const& skyScenes() const { return _skyScenes; }
   // void updateWmoLowRes(WMOInstance* instance);
 
   // note : access those two with ENTRY_MODF.nameID
@@ -111,6 +110,7 @@ private:
   int16_t getWdlheight(MapTile* tile, float x, float y);
 
   std::string _filename;
+  std::vector<Formats::RetailSkyScene> _skyScenes;
 
   std::unique_ptr<map_horizon_tile> _tiles[64][64];
 };

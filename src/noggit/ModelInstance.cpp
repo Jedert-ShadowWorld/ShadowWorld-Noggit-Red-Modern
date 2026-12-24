@@ -55,6 +55,10 @@ ModelInstance::ModelInstance(ModelInstance&& other) noexcept
   scale = other.scale;
   extents[0] = other.extents[0];
   extents[1] = other.extents[1];
+  // A freshly placed model can already have clean extents. In that case
+  // ensureExtents() will not rebuild either transform after this move.
+  bounding_radius = other.bounding_radius;
+  _transform_mat = other._transform_mat;
   _transform_mat_inverted = other._transform_mat_inverted;
   _context = other._context;
   uid = other.uid;
@@ -73,6 +77,8 @@ ModelInstance& ModelInstance::operator= (ModelInstance&& other) noexcept
   std::swap(size_cat, other.size_cat);
   std::swap(_need_recalc_extents, other._need_recalc_extents);
   std::swap(extents, other.extents);
+  std::swap(bounding_radius, other.bounding_radius);
+  std::swap(_transform_mat, other._transform_mat);
   std::swap(_transform_mat_inverted, other._transform_mat_inverted);
   std::swap(_context, other._context);
   return *this;
@@ -455,7 +461,8 @@ std::uint32_t ModelInstance::gpuTransformUid() const
 
 wmo_doodad_instance::wmo_doodad_instance(BlizzardArchive::Listfile::FileKey const& file_key
                                          , BlizzardArchive::ClientFile* f
-                                         , Noggit::NoggitRenderContext context)
+                                         , Noggit::NoggitRenderContext context
+                                         , bool use_light_override)
   : ModelInstance(file_key, context)
   , world_pos(glm::vec3(0.0f))
 {
@@ -482,6 +489,7 @@ wmo_doodad_instance::wmo_doodad_instance(BlizzardArchive::Listfile::FileKey cons
   } color;
 
   f->read(&color.packed, 4);
+  if (use_light_override) light_index = color.bgra.a;
 
   light_color = glm::vec3(color.bgra.r / 255.f, color.bgra.g / 255.f, color.bgra.b / 255.f);
 }
@@ -493,6 +501,9 @@ wmo_doodad_instance::wmo_doodad_instance(wmo_doodad_instance const& other)
   : ModelInstance(other)  // titi : Use the copy constructor of ModelInstance instead
   , doodad_orientation(other.doodad_orientation)
   , world_pos(other.world_pos)
+  , light_direct(other.light_direct)
+  , light_direction(other.light_direction)
+  , light_index(other.light_index)
   , _need_matrix_update(other._need_matrix_update)
 {
   // titi: added those.
@@ -505,6 +516,9 @@ wmo_doodad_instance::wmo_doodad_instance(wmo_doodad_instance&& other) noexcept
   : ModelInstance(reinterpret_cast<ModelInstance&&>(other))
   , doodad_orientation(other.doodad_orientation)
   , world_pos(other.world_pos)
+  , light_direct(other.light_direct)
+  , light_direction(other.light_direction)
+  , light_index(other.light_index)
   , _need_matrix_update(other._need_matrix_update)
 {
 }
@@ -514,6 +528,9 @@ wmo_doodad_instance& wmo_doodad_instance::operator= (wmo_doodad_instance&& other
   ModelInstance::operator= (reinterpret_cast<ModelInstance&&>(other));
   std::swap(doodad_orientation, other.doodad_orientation);
   std::swap(world_pos, other.world_pos);
+  std::swap(light_direct, other.light_direct);
+  std::swap(light_direction, other.light_direction);
+  std::swap(light_index, other.light_index);
   std::swap(_need_matrix_update, other._need_matrix_update);
   return *this;
 }
@@ -547,6 +564,21 @@ void wmo_doodad_instance::update_transform_matrix_wmo(WMOInstance* wmo)
   // to compute the size category (used in culling)
   // updateTransformMatrix() is overriden to do nothing
   recalcExtents();
+
+  light_direct = light_direction = glm::vec3(0.f);
+  auto const& lights = wmo->wmo->lights;
+  if (light_index != 255 && light_index < lights.size())
+  {
+    auto const& lamp = lights[light_index];
+    auto const center = .5f * (extents[0] + extents[1]);
+    auto const delta = glm::vec3(wmo->transformMatrix() * glm::vec4(lamp.pos, 1.f)) - center;
+    float const length = glm::length(delta);
+    if (length > .00001f && std::isfinite(length))
+    {
+      light_direction = delta / length;
+      light_direct = Noggit::Format::wmoDoodadDirect(light_color, glm::vec3(lamp.fcolor));
+    }
+  }
 
   _need_matrix_update = false;
 }

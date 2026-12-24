@@ -4,6 +4,7 @@
 
 #include <noggit/Alphamap.hpp>
 #include <noggit/ContextObject.hpp>
+#include <noggit/GroundEffectBrush.hpp>
 #include <noggit/TextureManager.h>
 
 #include <cstdint>
@@ -58,7 +59,9 @@ public:
              , bool use_big_alphamaps, bool do_not_fix_alpha_map, bool do_not_convert_alphamaps
              , Noggit::NoggitRenderContext context, MapChunkHeader const& header);
 
-  int addTexture(scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited = {});
+  using MaterialSettings = std::map<std::uint32_t, texture_heightmapping_data>;
+  int addTexture(scoped_blp_texture_reference texture, std::optional<texture_heightmapping_data> inherited = {},
+                 MaterialSettings const* tileSettings = nullptr);
   void replaceLayer(std::size_t layer, scoped_blp_texture_reference replacement);
   void eraseTexture(size_t id);
   void eraseTextures();
@@ -114,6 +117,12 @@ public:
 
   void uploadAlphamapData(bool upload_ext_layers);
 
+  // Only terrain drawing reads the draft. Save, history and ground effects
+  // always use this chunk's real layers.
+  std::unique_ptr<TextureSet> makePaintPreview() const;
+  void setPaintPreview(std::unique_ptr<TextureSet> preview);
+  TextureSet* renderLayers() { return _paintPreview ? _paintPreview.get() : this; }
+
   bool apply_alpha_changes();
 
   void create_temporary_alphamaps_if_needed();
@@ -135,13 +144,22 @@ public:
   auto getDoodadMappingBase(void) -> std::uint16_t*;
   std::array<std::uint16_t, 8> const& getDoodadMapping();
   std::array<std::array<std::uint8_t, 8>, 8> const getDoodadMappingReadable(); // get array of readable values
-  uint8_t const getDoodadActiveLayerIdAt(unsigned int unit_x, unsigned int unit_y);
+  using DoodadMapping = Noggit::Formats::ADT::PredominantMap;
+  std::uint8_t getDoodadActiveLayerIdAt(unsigned int unit_x, unsigned int unit_y);
+  DoodadMapping const& doodadMappingState();
+  void restoreDoodadMapping(DoodadMapping const& state);
 
-  std::array<std::uint8_t, 8> _doodadStencil; // doodads disabled if 1; WoD: may be an explicit MCDD chunk
+  std::array<std::uint8_t, 8> _doodadStencil{}; // doodads disabled if 1; WoD: may be an explicit MCDD chunk
                                                 // this is actually uint1_t[8][8] (8*8 -> 1 bit each)
   auto getDoodadStencilBase(void) -> std::uint8_t*;
   bool const getDoodadDisabledAt(int x, int y); // max is 8
-  void setDetailDoodadsExclusion(float xbase, float zbase, glm::vec3 const& pos, float radius, bool big, bool add);
+  Noggit::GroundEffectBrush::State groundEffectState();
+  void restoreGroundEffectState(Noggit::GroundEffectBrush::State const& state);
+  Noggit::GroundEffectBrush::Source groundEffectSource(std::size_t layer) const;
+  std::vector<Noggit::GroundEffectBrush::Source> groundEffectSources(unsigned x, unsigned z) const;
+  Noggit::GroundEffectBrush::Result previewGroundEffectCells(std::uint64_t mask,
+      Noggit::GroundEffectBrush::Mode mode, Noggit::GroundEffectBrush::Source const& source,
+      Noggit::GroundEffectBrush::State& state, std::uint64_t* skipped = nullptr) const;
 
   auto getEffectForLayer(std::size_t idx) const -> unsigned;
   layer_info* getMCLYEntries();;
@@ -166,6 +184,7 @@ public:
 
 private:
 
+  auto groundEffectLayers() const -> std::optional<std::array<Noggit::GroundEffectBrush::Source, MAX_TEXTURE_LAYERS>>;
   void resetHeightMapping(std::size_t layer);
   void copyHeightMapping(std::size_t target, std::size_t source);
 
@@ -176,6 +195,8 @@ private:
 
 
   MapChunk* _chunk;
+  std::unique_ptr<TextureSet> _paintPreview;
+  bool _renderOnly = false;
 
   std::vector<scoped_blp_texture_reference> textures;
   std::array<std::unique_ptr<Alphamap>, MAX_ALPHAMAPS> alphamaps;
@@ -188,13 +209,10 @@ private:
 
   size_t nTextures;
 
-  // byte[8][8] // can store the 2bits value in a byte, but might never be higher than 3 or layer count.
-  std::array<std::uint16_t, 8> _doodadMapping; // "predTex", It is used to determine which detail doodads to show.Values are an array of two bit unsigned integers, naming the layer.
-                                                // this is actually uint2_t[8][8] (8*8 -> 2 bit each)
-                                                // getting the layer id from the two bits :  MCLY textureLayer entry ID (can be only one of: 00 | 01 | 10 | 11)
-  // bool[8][8]
+  // Authoritative ROOT selection survives preview, undo and redraws.
+  DoodadMapping _doodadMapping;
+  std::optional<DoodadMapping> _previewDoodadMapping;
 
-  bool _need_lod_texture_map_update = false;
 
   layer_info _layers_info[MAX_TEXTURE_LAYERS];
 

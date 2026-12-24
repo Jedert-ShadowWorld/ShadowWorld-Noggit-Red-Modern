@@ -18,6 +18,7 @@ class MapChunk;
 
 namespace Noggit::Rendering
 {
+  struct TerrainBindings;
   struct MapTileDrawCall
   {
     // The fragment stage also uses shadowmap, alphamap and stamp_brush.
@@ -42,6 +43,7 @@ namespace Noggit::Rendering
       , bool draw_paintability_overlay
       , bool is_selected
       , bool skip_upload_alphamap = false
+      , TerrainBindings* bindings = nullptr
     );
 
     void doTileOcclusionQuery(OpenGL::Scoped::use_program& occlusion_shader);
@@ -49,6 +51,7 @@ namespace Noggit::Rendering
     void discardTileOcclusionQuery();
     void notifyTileRendererOnSelectedTextureChange();;
     void setChunkGroundEffectColor(unsigned int chunkid, glm::vec3 color);
+    void setSkippedGrassCells(unsigned int chunkid, std::uint64_t mask);
 
     void initChunkData(MapChunk* chunk);
 

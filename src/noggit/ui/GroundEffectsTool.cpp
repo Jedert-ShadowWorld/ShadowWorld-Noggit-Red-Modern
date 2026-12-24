@@ -3,6 +3,8 @@
 #include <noggit/client_data/ModernMapDB2Writer.hpp>
 #include <noggit/DetailDoodads.hpp>
 #include <noggit/GroundEffectAsset.hpp>
+#include <noggit/GroundEffectBrush.hpp>
+#include <noggit/Selection.h>
 #include <noggit/application/NoggitApplication.hpp>
 #include <noggit/MapChunk.h>
 #include <noggit/project/CurrentProject.hpp>
@@ -21,6 +23,7 @@
 #include <noggit/Log.h>
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <limits>
 #include <string>
@@ -38,6 +41,7 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QtWidgets/QButtonGroup>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
@@ -51,9 +55,202 @@ namespace Noggit
 {
     namespace Ui
     {
+        struct GroundEffectsTool::CellBrush
+        {
+            QPushButton* picker = nullptr;
+            QRadioButton* restore = nullptr;
+            QComboBox* layers = nullptr;
+            QCheckBox* grid = nullptr;
+            QCheckBox* mask = nullptr;
+            QCheckBox* details = nullptr;
+            QLabel* hover = nullptr;
+            QLabel* result = nullptr;
+            std::vector<GroundEffectBrush::Source> samples;
+            std::optional<glm::vec3> lastPoint;
+            std::optional<bool> strokeCtrl;
+            unsigned changed = 0;
+            // A hovered tile may unload before the next input event.
+            struct Highlight { TileIndex tile; unsigned chunk; };
+            struct PreviewKey
+            {
+                QPoint screen;
+                glm::vec3 position;
+                float radius;
+                GroundEffectBrush::Mode mode;
+                int layer;
+                // Resolve live tiles on each probe. Never dereference a cached chunk.
+                std::vector<std::pair<std::uintptr_t, std::uint32_t>> revisions;
+                bool operator==(PreviewKey const&) const = default;
+            };
+            std::optional<PreviewKey> cached;
+            bool unchanged(World* world, PreviewKey key)
+            {
+                // A 100 yd brush touches at most 8x8 chunks. Include unloaded
+                // neighbours so a newly streamed tile invalidates the preview.
+                auto first = [&](float p) { return std::max(0, int(std::floor((p-key.radius)/CHUNKSIZE))); };
+                auto last = [&](float p) { return std::min(1023, int(std::floor((p+key.radius)/CHUNKSIZE))); };
+                for (int z = first(key.position.z); z <= last(key.position.z); ++z)
+                    for (int x = first(key.position.x); x <= last(key.position.x); ++x)
+                    {
+                        auto* tile = world->mapIndex.getTile(TileIndex(x/16, z/16));
+                        auto* chunk = tile && tile->finishedLoading() && !tile->loading_failed()
+                                    ? tile->getChunk(x%16, z%16) : nullptr;
+                        key.revisions.emplace_back(reinterpret_cast<std::uintptr_t>(chunk),
+                                                   chunk ? chunk->detailDoodadStamp() : 0u);
+                    }
+                if (cached && *cached == key) return true;
+                cached = std::move(key);
+                return false;
+            }
+            std::vector<Highlight> highlighted;
+            void clearHighlights(World* world)
+            {
+                cached.reset();
+                for (auto const& mark : highlighted)
+                    if (world && world->mapIndex.tileLoaded(mark.tile))
+                        world->mapIndex.getTile(mark.tile)->renderer()->setSkippedGrassCells(mark.chunk, 0);
+                highlighted.clear();
+            }
+        };
+
+        void GroundEffectsTool::setupCellBrush()
+        {
+            _cellBrush = std::make_unique<CellBrush>();
+            auto& brush = *_cellBrush;
+            setWindowTitle(tr("Grass brush"));
+            setWindowFlags(Qt::Tool);
+            setMinimumWidth(330);
+            auto* layout = new QVBoxLayout(this);
+            auto addNote = [this](QVBoxLayout* target, QString const& text)
+            {
+                auto* label = new QLabel(text, this);
+                label->setTextFormat(Qt::PlainText);
+                label->setWordWrap(true);
+                auto policy = label->sizePolicy();
+                policy.setHorizontalPolicy(QSizePolicy::Ignored);
+                label->setSizePolicy(policy);
+                target->addWidget(label);
+                return label;
+            };
+
+            _brush_grup_box = new QGroupBox(tr("Grass · Shift + left drag"), this);
+            auto* actions = new QVBoxLayout(_brush_grup_box);
+            _paint_exclusion = new QRadioButton(tr("Remove grass and block regrowth"), _brush_grup_box);
+            _paint_exclusion->setObjectName("grassExclude");
+            brush.restore = new QRadioButton(tr("Allow grass again"), _brush_grup_box);
+            brush.restore->setObjectName("grassRestore");
+            brush.restore->setToolTip(tr("Clear the exclusion. Grass appears where the active layer has a grass set."));
+            _paint_effect = new QRadioButton(tr("Add or replace grass from a layer"), _brush_grup_box);
+            _paint_effect->setObjectName("grassPaint");
+            _paint_exclusion->setChecked(true);
+            actions->addWidget(_paint_exclusion);
+            actions->addWidget(brush.restore);
+            actions->addWidget(_paint_effect);
+            auto* hint = addNote(actions, {});
+            hint->setMinimumHeight(fontMetrics().lineSpacing() * 3);
+            auto describeAction = [this, hint]
+            {
+                if (_paint_exclusion->isChecked())
+                    hint->setText(tr("Blocks growth until restored. Ctrl + left click removes the block."));
+                else if (_cellBrush->restore->isChecked())
+                    hint->setText(tr("Removes the block. Grass grows if the layer has a grass set."));
+                else
+                    hint->setText(tr("Left click terrain to sample a layer. Paint where it exists. Blocks stay in place."));
+            };
+            for (auto* mode : {_paint_exclusion, brush.restore, _paint_effect})
+                connect(mode, &QRadioButton::toggled, this, describeAction);
+            describeAction();
+
+            brush.picker = new QPushButton(tr("Pick grass layer"), _brush_grup_box);
+            brush.picker->setObjectName("grassPicker");
+            brush.picker->setCheckable(true);
+            brush.picker->setToolTip(tr("Sample the next cell without changing brush mode. Esc cancels."));
+            actions->addWidget(brush.picker);
+            connect(brush.picker, &QPushButton::toggled, this, [this](bool on) {
+                _cellBrush->picker->setText(on ? tr("Click terrain · Esc to cancel") : tr("Pick grass layer"));
+                clearCellPreview();
+            });
+            brush.layers = new QComboBox(_brush_grup_box);
+            brush.layers->setObjectName("grassSource");
+            brush.layers->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            brush.layers->setMinimumContentsLength(12);
+            brush.layers->addItem(tr("No layer sampled"));
+            brush.layers->setEnabled(false);
+            actions->addWidget(brush.layers);
+            connect(brush.layers, qOverload<int>(&QComboBox::activated), this, [this](int)
+            {
+                cancelGrassPick();
+                clearCellPreview();
+                _cellBrush->result->setText(tr("Selected %1 for Add or replace.").arg(_cellBrush->layers->currentText()));
+            });
+            layout->addWidget(_brush_grup_box);
+
+            _effect_radius_slider = new Tools::UiCommon::ExtendedSlider(this);
+            _effect_radius_slider->setObjectName("grassRadius");
+            _effect_radius_slider->setTabletSupportEnabled(false);
+            _effect_radius_slider->setRange(0, 100);
+            _effect_radius_slider->setSingleStep(0.5);
+            _effect_radius_slider->setDecimals(2);
+            _effect_radius_slider->setValue(0);
+            _effect_radius_slider->setPrefix(tr("Radius (yd)"));
+            layout->addWidget(_effect_radius_slider);
+            auto* single = new QPushButton(tr("Paint one cell (reset radius)"), this);
+            single->setObjectName("grassSingleCell");
+            connect(single, &QPushButton::clicked, this, [this] { _effect_radius_slider->setValue(0); });
+            layout->addWidget(single);
+
+            auto* preview = new QGroupBox(tr("Preview"), this);
+            auto* previewLayout = new QVBoxLayout(preview);
+            brush.grid = new QCheckBox(tr("Show grass grid (8 × 8 per chunk)"), preview);
+            brush.grid->setObjectName("grassGrid");
+            brush.grid->setChecked(true);
+            previewLayout->addWidget(brush.grid);
+            brush.mask = new QCheckBox(tr("Show blocked and allowed cells"), preview);
+            brush.mask->setObjectName("grassMask");
+            brush.mask->setChecked(true);
+            brush.details = new QCheckBox(tr("Show grass models"), preview);
+            brush.details->setObjectName("grassDetails");
+            brush.details->setChecked(_map_view->getWorld()->renderer()->_draw_detail_doodads);
+            previewLayout->addWidget(brush.mask);
+            auto* legend = addNote(previewLayout, tr("Red = blocked · Green = allowed · Amber = skipped by brush. Allowed cells need a grass set to grow."));
+            legend->setMinimumHeight(fontMetrics().lineSpacing() * 3);
+            connect(brush.mask, &QCheckBox::toggled, legend, &QWidget::setVisible);
+            previewLayout->addWidget(brush.details);
+            connect(brush.grid, &QCheckBox::toggled, this, [this]
+            {
+                updateTerrainUniformParams();
+                _map_view->update();
+            });
+            connect(brush.mask, &QCheckBox::toggled, this, [this]
+            {
+                _cellBrush->clearHighlights(_map_view->getWorld());
+                updateTerrainUniformParams();
+                _map_view->update();
+            });
+            connect(brush.details, &QCheckBox::toggled, this, [this](bool visible)
+            {
+                _map_view->getWorld()->renderer()->_draw_detail_doodads = visible;
+                _map_view->update();
+            });
+            brush.hover = addNote(previewLayout, tr("Move over terrain to check which cells can change."));
+            brush.hover->setObjectName("grassPreview");
+            brush.hover->setMinimumHeight(fontMetrics().lineSpacing() * 3);
+            layout->addWidget(preview);
+            brush.result = addNote(layout, tr("Changes affect cells only. Undo with Ctrl + Z."));
+            brush.result->setObjectName("grassResult");
+            brush.result->setMinimumHeight(fontMetrics().lineSpacing() * 4);
+            layout->addStretch();
+        }
+
         GroundEffectsTool::GroundEffectsTool(texturing_tool* texturing_tool, MapView* map_view, QWidget* parent)
             : QWidget(parent, Qt::Window), _texturing_tool(texturing_tool), _map_view(map_view)
         {
+            auto* app = Application::NoggitApplication::instance();
+            if (app->hasClientData() && app->clientData()->version() == BlizzardArchive::ClientVersion::RETAIL)
+            {
+                setupCellBrush();
+                return;
+            }
             setWindowTitle("Ground Effects Tool");
             setMinimumSize(750, 600);
             // Qt::Tool keeps the window above the noggit main window only;
@@ -327,8 +524,9 @@ namespace Noggit
             {
                 auto preview_group = new QGroupBox("Render Detail Doodads", this);
                 preview_group->setCheckable(true);
-                preview_group->setChecked(true);
-                preview_group->setToolTip("Renders the detail doodads exactly where the client will place them.\
+                auto* renderer = _map_view->getWorld()->renderer();
+                preview_group->setChecked(renderer->_draw_detail_doodads);
+                preview_group->setToolTip("Preview ground details generated from the terrain layers and client data.\
                 \nStays active until unchecked, even with this window closed.");
                 right_side_layout->addWidget(preview_group);
 
@@ -337,14 +535,14 @@ namespace Noggit
 
                 auto preview_density_spin = new QSpinBox(this);
                 preview_density_spin->setRange(16, 256);
-                preview_density_spin->setValue(16);
-                preview_density_spin->setToolTip("The client's groundEffectDensity CVar: cell picks per chunk. Client default is 16.");
+                preview_density_spin->setValue(renderer->_detail_doodad_density);
+                preview_density_spin->setToolTip("Number of cell picks per chunk (groundEffectDensity).");
                 preview_layout->addRow("Density : ", preview_density_spin);
 
                 auto preview_distance_spin = new QSpinBox(this);
                 preview_distance_spin->setRange(0, 2000);
-                preview_distance_spin->setValue(300);
-                preview_distance_spin->setToolTip("Draw distance in yards. The client uses groundEffectDist, default 70, max 140.");
+                preview_distance_spin->setValue(static_cast<int>(renderer->_detail_doodad_distance));
+                preview_distance_spin->setToolTip("Draw distance in yards (groundEffectDist).");
                 preview_layout->addRow("Draw distance : ", preview_distance_spin);
 
                 connect(preview_group, &QGroupBox::clicked, [this](bool checked)
@@ -566,6 +764,221 @@ namespace Noggit
             updateSetsList();
         }
 
+        void GroundEffectsTool::pickCellSource(glm::vec3 const& position)
+        {
+            auto& brush = *_cellBrush;
+            auto cell = _map_view->getWorld()->groundEffectCellAt(position);
+            decltype(brush.samples) samples;
+            GroundEffectBrush::Source active;
+            if (cell)
+            {
+                auto* textures = cell->chunk->getTextureSet();
+                samples = textures->groundEffectSources(cell->x, cell->z);
+                auto slot = textures->getDoodadActiveLayerIdAt(cell->x, cell->z);
+                if (slot < textures->num())
+                    active = textures->groundEffectSource(slot);
+            }
+            brush.samples.clear();
+            brush.layers->clear();
+            if (samples.empty())
+            {
+                brush.layers->addItem(tr("No layer sampled"));
+                brush.layers->setEnabled(false);
+                brush.result->setText(tr("No unique grass layer here. Pick another cell."));
+                return;
+            }
+
+            brush.samples = std::move(samples);
+            brush.layers->setEnabled(true);
+            for (auto const& source : brush.samples)
+            {
+                auto path = QString::fromStdString(source.texture).replace('\\', '/');
+                auto name = path.isEmpty() ? tr("File %1").arg(source.fileDataID) : QFileInfo(path).fileName();
+                brush.layers->addItem(tr("Set %1  ·  %2").arg(source.effectID).arg(name));
+                int const index = brush.layers->count() - 1;
+                brush.layers->setItemData(index, path, Qt::ToolTipRole);
+                if (active == source)
+                    brush.layers->setCurrentIndex(index);
+            }
+            brush.result->setText((_paint_effect->isChecked()
+                ? tr("Picked %1. Shift + drag to paint. Blocks stay in place.")
+                : tr("Picked %1. Choose Add or replace to paint this layer."))
+                .arg(brush.layers->currentText()));
+        }
+
+        bool GroundEffectsTool::cancelGrassPick()
+        {
+            if (!_cellBrush || !_cellBrush->picker->isChecked()) return false;
+            _cellBrush->picker->setChecked(false);
+            return true;
+        }
+
+        void GroundEffectsTool::clearCellPreview()
+        {
+            if (!_cellBrush) return;
+            _cellBrush->clearHighlights(_map_view->getWorld());
+            if (_cellBrush->hover) _cellBrush->hover->clear();
+        }
+
+        void GroundEffectsTool::finishCellStroke()
+        {
+            if (!_cellBrush || !_cellBrush->strokeCtrl.has_value())
+                return;
+            _cellBrush->strokeCtrl.reset();
+            _cellBrush->lastPoint.reset();
+            if (NOGGIT_CUR_ACTION && (NOGGIT_CUR_ACTION->getFlags() & ActionFlags::eCHUNK_GROUND_EFFECT))
+                NOGGIT_ACTION_MGR->endAction();
+        }
+
+        void GroundEffectsTool::visitCell(QPoint const& screen, CellInput input, bool ctrl)
+        {
+            using GroundEffectBrush::Mode;
+            auto& brush = *_cellBrush;
+            if (brush.picker->isChecked() && input == CellInput::Press)
+                input = CellInput::Pick;
+            if (input == CellInput::Pick && !brush.picker->isChecked() && !_paint_effect->isChecked())
+                input = CellInput::Preview;
+            bool const preview = input == CellInput::Preview;
+            if (input == CellInput::Drag && brush.strokeCtrl != ctrl)
+            {
+                finishCellStroke();
+                return;
+            }
+            if (input == CellInput::Press)
+            {
+                finishCellStroke();
+                brush.changed = 0;
+                brush.strokeCtrl = ctrl;
+            }
+            auto* feedback = preview ? brush.hover : brush.result;
+            if (!preview) clearCellPreview();
+            // Recast at the event position. The viewport retains its last valid cursor over sky.
+            auto hits = _map_view->intersect_result(true, screen);
+            auto const* terrain = hits.empty() ? nullptr : std::get_if<selected_chunk_type>(&hits.front().second);
+            if (!terrain || !_map_view->rect().contains(screen))
+            {
+                brush.lastPoint.reset();
+                brush.clearHighlights(_map_view->getWorld());
+                feedback->setText(tr("Point at loaded terrain."));
+                return;
+            }
+            glm::vec3 const position = terrain->position;
+            if (input == CellInput::Pick)
+            {
+                cancelGrassPick();
+                pickCellSource(position);
+                return;
+            }
+
+            if (brush.picker->isChecked())
+            {
+                feedback->setText(tr("Click a grass cell to sample it."));
+                return;
+            }
+            if (ctrl && !_paint_exclusion->isChecked())
+            {
+                brush.clearHighlights(_map_view->getWorld());
+                feedback->setText(tr("Use Shift + left click for this mode. Ctrl restores only in Remove mode."));
+                return;
+            }
+            Mode const mode = _paint_effect->isChecked() ? Mode::Source
+                               : ctrl || brush.restore->isChecked() ? Mode::Restore : Mode::Exclude;
+            GroundEffectBrush::Source source;
+            if (mode == Mode::Source)
+            {
+                int const index = brush.layers->currentIndex();
+                if (index < 0 || static_cast<std::size_t>(index) >= brush.samples.size())
+                {
+                    brush.clearHighlights(_map_view->getWorld());
+                    feedback->setText(tr("Left click terrain to pick a grass layer first."));
+                    return;
+                }
+                source = brush.samples[index];
+            }
+            if (!preview && NOGGIT_CUR_ACTION && !(NOGGIT_CUR_ACTION->getFlags() & ActionFlags::eCHUNK_GROUND_EFFECT))
+                return;
+            auto startAction = [this, ctrl]
+            {
+                NOGGIT_ACTION_MGR->beginAction(_map_view, ActionFlags::eCHUNK_GROUND_EFFECT,
+                    ActionModalityControllers::eLMB | (ctrl ? ActionModalityControllers::eCTRL : ActionModalityControllers::eSHIFT));
+            };
+            auto* world = _map_view->getWorld();
+            float const size = radius();
+            if (preview && brush.unchanged(world, {screen, position, size, mode, brush.layers->currentIndex(), {}}))
+                return;
+            GroundEffectBrush::Result result;
+            auto previous = std::move(brush.highlighted);
+            brush.highlighted.clear();
+            auto highlight = [&brush](MapChunk* chunk, std::uint64_t skipped)
+            {
+                if (!brush.mask->isChecked()) return;
+                unsigned const index = chunk->px * 16u + chunk->py;
+                chunk->mt->renderer()->setSkippedGrassCells(index, skipped);
+                brush.highlighted.push_back({chunk->mt->index, index});
+            };
+            if (preview)
+            {
+                result = world->paintGroundEffectCells(position, size, mode, source, true, {}, highlight);
+            }
+            else
+            {
+                // Fill gaps between mouse samples, without bridging discontinuous terrain hits.
+                auto const start = brush.lastPoint.value_or(position);
+                auto const offset = position - start;
+                float const length = std::hypot(offset.x, offset.z);
+                float const spacing = std::max(UNITSIZE * 0.5f, size * 0.5f);
+                int const steps = length > CHUNKSIZE * 2.f ? 1 : std::max(1, static_cast<int>(std::ceil(length / spacing)));
+                for (int step = 1; step <= steps; ++step)
+                {
+                    auto const point = step == steps ? position : start + offset * (float(step) / steps);
+                    // Display just the current footprint, not the intermediate drag samples.
+                    if (step == steps)
+                        result = world->paintGroundEffectCells(point, size, mode, source, false, startAction, highlight);
+                    else
+                        result = world->paintGroundEffectCells(point, size, mode, source, false, startAction);
+                    brush.changed += result.changed;
+                }
+                brush.lastPoint = position;
+                _map_view->update();
+            }
+
+            for (auto const& old : previous)
+                if (world->mapIndex.tileLoaded(old.tile)
+                    && std::none_of(brush.highlighted.begin(), brush.highlighted.end(), [&](auto const& mark) {
+                        return mark.tile == old.tile && mark.chunk == old.chunk;
+                    }))
+                    world->mapIndex.getTile(old.tile)->renderer()->setSkippedGrassCells(old.chunk, 0);
+            QStringList status;
+            if (preview)
+            {
+                if (auto cell = world->groundEffectCellAt(position))
+                {
+                    auto* textures = cell->chunk->getTextureSet();
+                    auto const slot = textures->getDoodadActiveLayerIdAt(cell->x, cell->z);
+                    auto const active = slot < textures->num() ? textures->groundEffectSource(slot) : GroundEffectBrush::Source{};
+                    QString const state = textures->getDoodadDisabledAt(cell->x, cell->z) ? tr("excluded") : tr("allowed");
+                    status << tr("Cell %1, %2  ·  %3  ·  %4").arg(cell->x).arg(cell->z).arg(state)
+                        .arg(active.valid() ? tr("set %1").arg(active.effectID) : tr("no set"));
+                }
+                status << tr("%1 cells would change").arg(result.changed);
+            }
+            else
+            {
+                status << tr("Changed this stroke — %1 cells").arg(brush.changed);
+            }
+            QStringList reasons;
+            if (result.unchanged) reasons << tr("%1 already set").arg(result.unchanged);
+            if (result.blocked) reasons << tr("%1 excluded").arg(result.blocked);
+            if (result.missing) reasons << tr("%1 missing layer or set").arg(result.missing);
+            if (result.uncovered) reasons << tr("%1 without texture coverage").arg(result.uncovered);
+            if (result.ambiguous) reasons << tr("%1 duplicate layers").arg(result.ambiguous);
+            if (result.unsupported) reasons << tr("%1 unsupported").arg(result.unsupported);
+            if (result.unloaded) reasons << tr("%1 unloaded tiles").arg(result.unloaded);
+            if (!reasons.empty())
+                status << tr("Under brush — %1").arg(reasons.join(", "));
+            feedback->setText(status.join("\n"));
+        }
+
         void GroundEffectsTool::updateTerrainUniformParams()
         {
             if (_map_view->getWorld()->renderer()->getTerrainParamsUniformBlock()->draw_groundeffectid_overlay != render_active_sets_overlay())
@@ -578,9 +991,13 @@ namespace Noggit
                 _map_view->getWorld()->renderer()->getTerrainParamsUniformBlock()->draw_groundeffect_layerid_overlay = render_placement_map_overlay();
                 _map_view->getWorld()->renderer()->markTerrainParamsUniformBlockDirty();
             }
-            if (_map_view->getWorld()->renderer()->getTerrainParamsUniformBlock()->draw_noeffectdoodad_overlay != render_exclusion_map_overlay())
+            // Terrain overlay bits: legacy 1, Retail permissions 2, cell boundaries 4.
+            int overlay = render_exclusion_map_overlay() ? (_cellBrush ? 2 : 1) : 0;
+            if (_cellBrush && isVisible() && _cellBrush->grid->isChecked())
+                overlay |= 4;
+            if (_map_view->getWorld()->renderer()->getTerrainParamsUniformBlock()->draw_noeffectdoodad_overlay != overlay)
             {
-                _map_view->getWorld()->renderer()->getTerrainParamsUniformBlock()->draw_noeffectdoodad_overlay = render_exclusion_map_overlay();
+                _map_view->getWorld()->renderer()->getTerrainParamsUniformBlock()->draw_noeffectdoodad_overlay = overlay;
                 _map_view->getWorld()->renderer()->markTerrainParamsUniformBlockDirty();
             }
         }
@@ -873,6 +1290,7 @@ namespace Noggit
 
         void GroundEffectsTool::refreshOverlayForChunksInRange(glm::vec3 const& pos, float radius)
         {
+            if (_cellBrush) return;
             _map_view->getWorld()->for_all_chunks_in_range(pos, radius
                 , [&](MapChunk* chunk)
                 {
@@ -883,6 +1301,7 @@ namespace Noggit
 
         void GroundEffectsTool::TextureChanged()
         {
+            if (_cellBrush) return; // the sampled source is independent of the texture palette
             // TODO : Maybe load saved sets for the new texture.
             _loaded_effects.clear();
             _ground_effect_cache.clear();
@@ -902,18 +1321,17 @@ namespace Noggit
 
         bool GroundEffectsTool::render_active_sets_overlay() const
         {
-          return isVisible() && !render_exclusion_map_overlay() && _render_active_sets->isChecked() && render_mode();
+          return !_cellBrush && isVisible() && !render_exclusion_map_overlay() && _render_active_sets->isChecked() && render_mode();
         }
 
         bool GroundEffectsTool::render_placement_map_overlay() const
         {
-          return isVisible() && !render_exclusion_map_overlay() && _render_placement_map->isChecked() && render_mode();
+          return !_cellBrush && isVisible() && !render_exclusion_map_overlay() && _render_placement_map->isChecked() && render_mode();
         }
 
         bool GroundEffectsTool::render_exclusion_map_overlay() const
         {
-          // return isVisible() && _render_exclusion_map->isChecked() && render_mode();
-          return isVisible() && brush_mode() == ground_effect_brush_mode::exclusion;
+          return isVisible() && (_cellBrush ? _cellBrush->mask->isChecked() : brush_mode() == ground_effect_brush_mode::exclusion);
         }
 
         void GroundEffectsTool::change_radius(float change)
@@ -925,6 +1343,13 @@ namespace Noggit
         //Close event triggers, hide event.
         void GroundEffectsTool::hideEvent(QHideEvent* event)
         {
+          if (_cellBrush)
+          {
+            cancelGrassPick();
+            clearCellPreview();
+            finishCellStroke();
+            emit cellBrushVisible(false);
+          }
           if (_map_view->_world)
           {
             _map_view->getWorld()->renderer()->getTerrainParamsUniformBlock()->draw_groundeffectid_overlay = false;
@@ -938,6 +1363,7 @@ namespace Noggit
 
         void GroundEffectsTool::setDoodadSlotFromBrowser(QString doodad_path)
         {
+            if (_cellBrush) return;
             // the dbc stores a bare filename that the client resolves under
             // world/nodxt/detail/ (hardcoded prefix) - a model anywhere else
             // could never render, in noggit or in game
@@ -1023,7 +1449,9 @@ namespace Noggit
 
         ground_effect_brush_mode GroundEffectsTool::brush_mode() const
         {
-            if (!_brush_grup_box->isChecked())
+            if (_cellBrush && _cellBrush->restore->isChecked())
+                return ground_effect_brush_mode::restore;
+            if (!_cellBrush && !_brush_grup_box->isChecked())
             {
                 return ground_effect_brush_mode::none;
             }
@@ -1040,7 +1468,7 @@ namespace Noggit
 
         bool GroundEffectsTool::render_mode() const
         {
-          return _render_group_box->isChecked();
+          return _cellBrush ? (_cellBrush->grid->isChecked() || _cellBrush->mask->isChecked()) : _render_group_box->isChecked();
         }
 
         void GroundEffectsTool::delete_renderer()
@@ -1052,11 +1480,18 @@ namespace Noggit
         void GroundEffectsTool::showEvent(QShowEvent* event)
         {
           QWidget::showEvent(event);
+          if (_cellBrush)
+          {
+            QSignalBlocker const guard(_cellBrush->details);
+            _cellBrush->details->setChecked(_map_view->getWorld()->renderer()->_draw_detail_doodads);
+            emit cellBrushVisible(true);
+          }
           updateTerrainUniformParams();
         }
 
         std::optional<ground_effect_set> GroundEffectsTool::getSelectedGroundEffect()
         {
+            if (_cellBrush) return std::nullopt;
             int index = _effect_sets_list->currentIndex().row();
             if (_loaded_effects.empty() || !_effect_sets_list->count() || index == -1)
             {

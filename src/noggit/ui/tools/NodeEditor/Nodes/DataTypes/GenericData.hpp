@@ -12,8 +12,6 @@
 #include <external/libnoise/src/noise/noise.h>
 
 #include <noggit/ui/FontAwesome.hpp>
-#include <noggit/MapChunk.h>
-#include <noggit/MapTile.h>
 #include <noggit/SceneObject.hpp>
 
 #include <type_traits>
@@ -38,6 +36,9 @@
 #include <QLabel>
 #include <QColor>
 #include <QImage>
+
+class MapChunk;
+class MapTile;
 
 using QtNodes::NodeDataType;
 using QtNodes::NodeData;

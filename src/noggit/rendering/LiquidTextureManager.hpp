@@ -4,14 +4,20 @@
 #define NOGGIT_LIQUIDTEXTUREMANAGER_HPP
 
 #include <noggit/ContextObject.hpp>
+#include <noggit/client_data/RetailLiquidProfile.hpp>
 
 #include <opengl/types.hpp>
 
 #include <external/tsl/robin_map.h>
 #include <external/glm/vec2.hpp>
+#include <external/glm/vec4.hpp>
 
 #include <tuple>
-#include <unordered_set>
+#include <array>
+#include <map>
+#include <vector>
+
+namespace OpenGL::Scoped { struct use_program; }
 
 /*
 template<typename ... Args>
@@ -38,15 +44,33 @@ namespace Noggit::Rendering
     void upload();
     void unload();
 
-    tsl::robin_map<unsigned, std::tuple<GLuint, glm::vec2, int, unsigned>> const& getTextureFrames() { return _texture_frames_map; };
-    bool firstMissingRetailProfile(unsigned id) { return _reported_missing_retail_profiles.insert(id).second; }
+    // Called after visibility filtering. Resolve only materials actually drawn.
+    void bindMaterial(unsigned id, OpenGL::Scoped::use_program& shader,
+                      bool wmo = true, bool ocean = false);
 
   private:
     bool _uploaded = false;
 
     // liquidTypeRecID : (array, (animation_x, animation_y), liquid_type)
     tsl::robin_map<unsigned, std::tuple<GLuint, glm::vec2, int, unsigned>> _texture_frames_map;
-    std::unordered_set<unsigned> _reported_missing_retail_profiles;
+    struct Material
+    {
+      std::array<GLuint, 6> arrays{};
+      std::array<int, 6> counts{};
+      glm::vec2 animation{1.f, 0.f};
+      int kind = 0;
+      int native = 0;
+      std::vector<glm::vec4> values;
+      std::size_t draws = 0;
+    };
+    Material loadMaterial(unsigned id, bool ocean);
+    GLuint uploadFrames(std::vector<ClientData::Liquid::Frame> const& frames);
+    // A WMO can request ocean shading for a type also drawn by the ADT.
+    std::map<std::pair<unsigned, bool>, Material> _materials;
+    std::map<std::vector<ClientData::Liquid::Frame>, GLuint> _arrays;
+    GLuint _wmo_params = 0;
+    bool _retail = false;
+    int _debug_view = 0;
 
     Noggit::NoggitRenderContext _context;
   };

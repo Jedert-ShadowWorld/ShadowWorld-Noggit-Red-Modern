@@ -1,4 +1,5 @@
 // Executes the production upload/unload methods against a recording resource cache.
+#include <optional>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -53,15 +54,20 @@ struct ModelRender {
  struct PreviewSkin{};
  Model* _model;
  std::array<glm::vec3,8> _vertex_box_points{};
+ struct { void reset() {} } _shared_mesh;
  Resource _buffers,_vertex_arrays,_preview_index_buffers;
  std::array<PreviewSkin,2> _preview_skins{};
  unsigned _bone_matrices_buf_tex=0,_bone_matrices_buffer=1,_vertices_buffer=2,_box_vbo=3,_indices_buffer=4,_box_indices_buffer=5;
  std::vector<std::uint16_t> _box_indices;
- std::vector<int> _render_passes;
+ struct Pass { std::optional<int> terrain_decal; };
+ std::vector<Pass> _render_passes{Pass{}};
  bool _bone_matrices_dirty=false,_uploaded=false,_vao_setup=false,_single_vao_setup=false;
  int _last_preview_animtime=-1;
  unsigned decalClassifications=0;
- void classifyPreviewDecals(std::vector<int> const&){++decalClassifications;}
+ void classifyPreviewDecals(std::vector<Pass>& passes,bool primary){
+  ++decalClassifications;
+  if(primary) passes.front().terrain_decal=1;
+ }
  void upload();void unload();
 };
 // ACTUAL_LIFECYCLE
@@ -78,7 +84,9 @@ int main(){try{
   renderer.upload();
   require(model._textures.size()==3,"Reupload lost or duplicated M2 texture resources");
   for(unsigned i=0;i<3;++i)require(model._textures[i].key.path==names[i]&&model._textures[i].key.id==ids[i],"M2 reupload changed exact resource key");
+  require(renderer._render_passes.front().terrain_decal.has_value()==retail,"Wrong decal upload context");
   renderer.unload();
+  require(!renderer._render_passes.front().terrain_decal,"Projected decal survived GL context unload");
   require(model._textures.empty()&&!renderer._uploaded,"Unload retained texture resource handles");
  }
  require(renderer.decalClassifications==(retail?3u:0u),"Retail decal classification leaked into legacy rendering");

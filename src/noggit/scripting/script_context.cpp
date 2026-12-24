@@ -6,7 +6,6 @@
 #include <noggit/scripting/script_object.hpp>
 
 #include <noggit/MapView.h>
-#include <noggit/World.h>
 #include <QScopeGuard>
 
 #include <vector>
